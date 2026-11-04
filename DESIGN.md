@@ -131,7 +131,19 @@ A clip is its own video, with its own files and fingerprints.
 - Cropped clips are supported; dimensions describe the actual file, while any description of the crop or source time range can be added manually.
 - Clip files receive a `[clip]` filename tag even when their source is unknown.
 
-Rules for treating differently cropped or trimmed versions as the same clip versus separate videos remain open.
+Different encodes or crops of the same excerpt can be files under the same clip video, provided they still represent the same excerpt. A different excerpt or substantial edit is a separate video. Tiny timing differences need not force separation. The user decides these boundaries manually; dimensions or automatic timing thresholds do not determine content identity.
+
+Source time ranges can be recorded as optional free-text notes, without parsing or frame-accurate tracking. Crop descriptions belong in file notes rather than a dedicated field, since files of the same clip may have different crops.
+
+Clips of clips are allowed. Link to the video actually excerpted without automatically inferring an original source.
+
+Combined parts and compilations are still under discussion; their representation and component relationships are not yet finalized.
+
+## Relationship safeguards
+
+- Prevent cycles in both video source relationships and file parent relationships, including direct self-links.
+- Block deletion of a video or file while other records depend on it. The user must explicitly remove or change those relationships first.
+- Rejecting a file does not delete it or break its relationships.
 
 ## Identification workflow
 
@@ -232,7 +244,7 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 3. Finalize remaining renaming rules, resolution labels, codec labels, and undo scope.
 4. Decide which additional metadata fields are required.
 5. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-6. Define clip boundaries, any combined-content cases, and safeguards for ancestry edits or deletion.
+6. Define combined-content cases and component relationships.
 7. Specify rejection propagation for ancestry chains, multiple encodes, and later changes of assessment.
 8. Decide server connection setup and access protection, backups, and behavior if a connection or operation fails midway.
 
