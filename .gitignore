@@ -1,0 +1,28 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+
+# IDE & Editor specific files
+.idea/
+.vscode/
+
+# Logs & Databases
+*.log
+*.sqlite3
+
+# Environment Variables & Local Secrets
+.env
+.env.local
+.env.*.local

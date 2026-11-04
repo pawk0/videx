@@ -1,0 +1,239 @@
+# Videx — high-level design
+
+Status: working design, with open decisions listed below.  
+Last updated: 2026-11-04
+
+## Purpose
+
+Videx is a personal video catalog inspired by AniDB's file-identification workflow. It records which video a file represents, its technical properties, where it was found, and whether it is worth keeping. Records remain useful after the corresponding files have been deleted.
+
+The catalog primarily contains independent videos, sometimes related by a shared title or part number. It does not require a series/season/episode hierarchy.
+
+This document describes intended behavior, not an implementation or a finalized database schema. Recommendations that still need agreement are separated from established decisions.
+
+## Glossary
+
+| Term                | Meaning in Videx                                                                                                                                                                                                                             |
+|---------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Video               | A logical piece of content, independent of its encoding, filename, or storage location. It may have multiple files or none yet.                                                                                                              |
+| File                | A particular byte-level version of content, represented by a catalog record. Byte-identical copies share one file record; a re-encode or remux is a different file. A provisional record may not yet have a fingerprint or video assignment. |
+| Local copy          | A physical instance of a file on disk. Multiple local copies can correspond to one catalog file. Videx does not track their locations or continued existence.                                                                                |
+| Filename            | The name of a local copy, including its extension but excluding folders. One catalog file can have many encountered filenames.                                                                                                               |
+| Fingerprint         | The full hash and its algorithm, accompanied by byte size for exact file identification. It identifies bytes, not the logical video.                                                                                                         |
+| Identity tag        | The compact filename marker, such as `[vx-v42-3fa9c1d2]`, referring to a video assignment and a hash prefix. It is a lookup hint, not a full fingerprint.                                                                                    |
+| Origin              | A link or website name recording where a file was obtained or content was found. It is distinct from a parent file.                                                                                                                          |
+| Parent file         | The exact file from which another file was derived, linked manually.                                                                                                                                                                         |
+| Clip / source video | A clip is a video representing an excerpt, possibly cropped. Its optional source video identifies the content it came from without claiming an exact parent file.                                                                            |
+| Group               | An optional association of related videos, without a season or episode hierarchy.                                                                                                                                                            |
+
+Use **file record** when emphasizing the database entry and **local copy** when discussing operations on disk. Use **origin**, **parent file**, or **source video** rather than the ambiguous word “source” when the distinction matters.
+
+## Application structure
+
+- **Local desktop collector and renamer:** runs on the same computer as the selected files. Reads metadata, computes hashes, communicates with the server, presents results and rename previews, and performs approved renames locally.
+- **Browser-based catalog:** provides browsing, manual entry, editing, review, and lists of videos or files needing attention.
+- **Server:** uses FastAPI and SQLite. The server and database may run on another computer; the database is managed by the server rather than shared directly with collectors.
+
+A server connection is required for collector operations. An offline queue is not part of the initial design.
+
+The collector sends metadata and filenames, not video contents or folder paths. Local paths are used temporarily to operate on selected files and are not retained in the catalog.
+
+Communication between the collector and server is part of the initial scope. An API for external services and third-party integrations remains out of scope.
+
+## Scope and boundaries
+
+- Personal use, without public contributions or moderation.
+- Video information is entered manually, either ahead of time or while identifying a file.
+- Only explicitly selected files or folders are examined. Subfolders are included only when the user enables that option. No background folder watching or automatic library discovery.
+- No persistent file paths, disk inventory, or flag recording whether a local copy still exists.
+- Deleting a file from disk does not remove its catalog record.
+- Encoding and downloading happen outside Videx. Videx records their results and relationships.
+- Automatic metadata imports and external integrations are deferred.
+
+## Catalog concepts
+
+### Video and optional grouping
+
+A **Video** represents one piece of content. Its descriptive information includes a name, optional subtitle, optional part number, and notes.
+
+An optional **Group** associates related videos without imposing season or episode semantics. Parts can be separate videos in the same group.
+
+Videos may exist without any files. In particular, a known source of a clip can have a minimal placeholder video record, with more information added later.
+
+Each file can be saved before identification and assigned to one video later. Whether combined videos need special treatment remains open.
+
+### File and fingerprint
+
+A **File** represents a particular byte-level version of a video. Different encodes are separate files under the same video. A byte-identical download from another source reuses the existing file record.
+
+File information includes size, duration, container, codec, dimensions, bitrate, audio and subtitle information, notes, and the user's assessment. Required versus optional fields are not finalized.
+
+Fingerprints record the hash algorithm and full hash. File size accompanies the fingerprint. Filename tags contain only a compact lookup identifier, not the authoritative full fingerprint.
+
+### Origins and filenames
+
+An origin requires a URL or website name and may contain both, optional notes, and the date it was added. Allow multiple origins for the same file. This supports recognizing releases already checked, including rejected ones obtained elsewhere. Do not track origin availability or availability dates, and do not check links automatically.
+
+Keep the filename encountered at each origin when known. The same file may have different names at different origins.
+
+Record encountered filenames for each file, not just names produced by the renamer. This includes the initial name, names observed on subsequent collection runs or repeat downloads, and names entered manually. When an exact match is found under another name, associate that encountered name with the existing file record.
+
+Retain distinct filenames without their folders, whether or not the file is renamed or is eligible for renaming. Preserve names before and after successful renames; a proposed name is not recorded as an actual rename unless the operation succeeds. Renaming must not discard previously encountered names. Do not track repeated encounters, encounter counts, or first/last-seen dates. Seeing the same filename again does not create another history entry; actual rename history is separate from encounters.
+
+A link that has not been downloaded can be stored as an origin attached to a video, without creating a file record. Once a collected file is confirmed to come from that link, associate the origin with the file as well. A shared video assignment alone does not establish this connection.
+
+### File ancestry
+
+A file can have an optional parent file recording the exact file from which it was derived, such as the source of a re-encode or a locally cut clip.
+
+- Parent links are always assigned explicitly by the user.
+- Suggestions may assist selection but must never create links automatically.
+- The parent's metadata, hashes, and origins remain available after its physical file is deleted.
+- A clip's parent file can belong to a different video from the clip itself.
+- The parent should describe the actual source used, including the unusual case of encoding from an existing encode.
+
+This relationship records derivation, not merely replacement by a better download.
+
+A derived file keeps its own origins separate. Show the parent's origins through the parent link, clearly labeled as belonging to the parent rather than copied or attributed to the child.
+
+Do not automatically inherit flaws. Show the parent's flaws as context and assess the child independently; for example, cropping might remove a watermark.
+
+## Assessment and replacement
+
+The working status set is:
+
+| Status        | Meaning                                                                            |
+|---------------|------------------------------------------------------------------------------------|
+| Unreviewed    | Recorded, but no keep/reject assessment has been made yet.                         |
+| Kept          | An accepted version.                                                               |
+| Needs upgrade | Accepted for now, but a better version is wanted.                                  |
+| Superseded    | A source replaced by an encode made from it.                                       |
+| Rejected      | A version no longer wanted, including one replaced by a better downloaded release. |
+
+These statuses express assessment, not physical presence on disk. New files default to unreviewed. Exact duplicates retain their existing status. Identification and assessment are independent: an identified file can remain unreviewed, and an unidentified file can be rejected while retaining its fingerprint and notes.
+
+Each file has a separate optional free-text flaws field, shown in the needs-upgrade list, without managed flaw labels. Keep flaws after rejection. Videos and files also have optional general notes: video notes describe the content, while file notes describe the particular version, such as encoding settings. There is no separate assessment-reason field; explanations can be written in general notes when useful.
+
+When a better downloaded version replaces an old version, the old version is marked rejected. Keep its full record so it can be recognized if encountered again.
+
+When an own encode is rejected **because a better version was acquired**, its superseded source is also rejected, provided that source has no other kept or needs-upgrade encodes. Other rejection reasons leave the source unchanged. For example, a failed encode does not by itself make the source unsuitable.
+
+The parent link remains regardless of status. Handling this rule across longer ancestry chains and later status reversals remains to be specified.
+
+## Clips
+
+A clip is its own video, with its own files and fingerprints.
+
+- Clip identity is explicit and independent of knowing its source.
+- An optional video-level source link records which video the clip comes from without claiming knowledge of the exact source file.
+- A known source not yet cataloged is represented by a placeholder video, rather than only a text note.
+- If the exact source file is known, the file-parent relationship can also be recorded.
+- Cropped clips are supported; dimensions describe the actual file, while any description of the crop or source time range can be added manually.
+- Clip files receive a `[clip]` filename tag even when their source is unknown.
+
+Rules for treating differently cropped or trimmed versions as the same clip versus separate videos remain open.
+
+## Identification workflow
+
+The desktop collector supports a file picker and drag-and-drop, including multiple files and explicitly selected folders. An include-subfolders checkbox defaults to off.
+
+A batch shows progress and a result for each file. A failure on one file does not stop processing the others. Renaming is a separate preview-and-confirm step.
+
+1. Select local files in the collector, or enter available information manually in the catalog.
+2. Extract or enter metadata and obtain a fingerprint where possible.
+3. Use any identity tag to look up a candidate record.
+4. Verify exact file identity using the full hash and size.
+5. If there is no exact match, show possible matches for manual review.
+6. Assign the file to an existing video or create a video, or save it unidentified for later review. Record its assessment and origin as available.
+
+Filename tags and technical similarity are hints, not proof. A changed file may retain its old tag and even its size. A conflicting tag must be flagged rather than trusted.
+
+Probable matches never establish content identity or parentage automatically. Exact duplicate recognition reuses the existing file record and preserves its assessment while allowing additional origins and filenames to be recorded.
+
+Manual file entry allows incomplete metadata but requires at least a filename, an origin, or a full hash. Without a full hash, the entry is provisional: it cannot be used for exact matching or receive a hash-based identity tag. A link for something not yet downloaded belongs on the video as an origin instead of creating a file record.
+
+Possible matches use filename/title similarity and duration to suggest videos. Codec, resolution, and size provide supporting context; differences do not exclude another encode of the same video. Exact ranking and thresholds remain implementation details to refine.
+
+When a collected file appears related to a provisional record, offer to complete that record with user confirmation. Never merge records automatically based only on filename or metadata similarity.
+
+Each selected file is fully hashed. A tag lookup may display a candidate while hashing; verification then confirms exact identity or flags a conflict. There is no mode that trusts a filename tag to skip hashing in the initial version.
+
+### Identity tags
+
+The agreed format is `[vx-v42-3fa9c1d2]`:
+
+- `vx` identifies the application's tag.
+- `v42` is a permanent video number within the catalog. It does not change when a title is edited and is never reused after deletion.
+- BLAKE3 is implied by this tag format; the algorithm remains explicitly recorded in the database.
+- The final component starts with 8 hexadecimal characters from the full BLAKE3 file hash. Extend the prefix when necessary to distinguish files in the catalog. Existing shorter tags remain lookup hints, with full hashes resolving ambiguity.
+
+Unidentified files can be saved, but identity-tag renaming waits until a video is assigned.
+
+Video numbers refer to this catalog. Backups preserve the mapping; hashes cannot reconstruct titles or relationships after database loss. Renamed or edited files are checked again rather than trusting their tags.
+
+## Renaming
+
+Renaming is optional and requires a preview. The original descriptive name is retained, with tags added or corrected.
+
+Established behavior:
+
+- Only kept and needs-upgrade files are eligible for renaming, after video assignment and full-hash verification. Skip unreviewed, superseded, and rejected files.
+- Identify both the video and the particular file through an identity tag.
+- Support resolution and codec labels, including the accepted display conventions AV1/x265/x264.
+- Add `[vertical]` for vertical video and `[clip]` for clips.
+- Recognize correct existing quality tags rather than duplicating them. Preserve their position in the original filename; do not move them simply to enforce a preferred order.
+- Preserve correct equivalent codec labels, including `[HEVC]`, `[H.265]`, and `[H265]`, rather than replacing them with `[x265]`.
+- Repeated runs must not stack tags or repeatedly change an already-correct name.
+- When a destination filename already exists, warn and skip that file, continuing with the remaining batch. Do not overwrite or automatically add a numeric suffix.
+- Retain filename history without retaining folder paths.
+
+Newly appended tags are adjacent, without spaces between them, with one separating space after the descriptive name. The identity tag is last, immediately before the extension. Existing correct quality tags and their surrounding text are preserved in place, rather than reformatted to match the appended layout.
+
+Example with all tags appended:
+
+```text
+original name [1080p][AV1][vertical][clip][vx-v42-3fa9c1d2].mkv
+```
+
+The proposed resolution policy is orientation-independent and accounts for cropped content; exact buckets are undecided. Display orientation should account for rotation metadata.
+
+Only generate a resolution tag when dimensions fit a configured standard bucket within its tolerance. Otherwise omit it; never fall back to a raw-dimensions tag such as `[1080x1080]`. Exact dimensions remain in the catalog.
+
+Dedicated interlaced filename labels are out of scope for the initial version. The recommendation is to omit the resolution tag for known interlaced footage rather than label it progressive; this recommendation and treatment of unknown scan type await confirmation.
+
+Further identity-tag edge cases, codec mapping, and handling of conflicting existing tags remain to be finalized. If undo is provided after a session ends, the user must select the file again because its path is not stored.
+
+## Catalog views
+
+The catalog should support:
+
+- Browsing videos and their file variants, origins, assessments, and ancestry.
+- An Unidentified view for saved files not yet assigned to a video.
+- Recognizing previously rejected files and seeing their notes and flaws.
+- Finding needs-upgrade files together with their flaws and known sources.
+- Finding clips with unknown sources and inspecting known source videos.
+
+Exact screens, filters, and additional views remain to be designed.
+
+## Hashing
+
+Use **BLAKE3 with a full 256-bit digest**, computed over the entire file, including container metadata. Start with one algorithm while retaining the algorithm name with every hash.
+
+BLAKE3 is the confirmed hashing algorithm, chosen for efficient hashing of large files without compatibility constraints.
+
+Only a shortened identifier appears in filenames. Prefix ambiguity must be handled explicitly; a short prefix is not sufficient for exact identification. Remuxing or re-encoding produces a different file identity.
+
+Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
+
+## Remaining decisions
+
+1. Finish examining identity-tag details and edge cases against the agreed baseline.
+2. Refine probable-match ranking and thresholds as needed during implementation.
+3. Finalize remaining renaming rules, resolution labels, codec labels, and undo scope.
+4. Decide which additional metadata fields are required.
+5. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
+6. Define clip boundaries, any combined-content cases, and safeguards for ancestry edits or deletion.
+7. Specify rejection propagation for ancestry chains, multiple encodes, and later changes of assessment.
+8. Decide server connection setup and access protection, backups, and behavior if a connection or operation fails midway.
+
+Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
