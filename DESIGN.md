@@ -1,7 +1,7 @@
 # Videx — high-level design
 
 Status: working design, with open decisions listed below.  
-Last updated: 2026-11-04
+Last updated: 2026-11-05
 
 ## Purpose
 
@@ -60,7 +60,7 @@ An optional **Group** associates related videos without imposing season or episo
 
 Videos may exist without any files. In particular, a known source of a clip can have a minimal placeholder video record, with more information added later.
 
-Each file can be saved before identification and assigned to one video later. Whether combined videos need special treatment remains open.
+Each file can be saved before identification and assigned to one video later. Combined parts and compilations have their own video records, as described below.
 
 ### File and fingerprint
 
@@ -137,7 +137,19 @@ Source time ranges can be recorded as optional free-text notes, without parsing 
 
 Clips of clips are allowed. Link to the video actually excerpted without automatically inferring an original source.
 
-Combined parts and compilations are still under discussion; their representation and component relationships are not yet finalized.
+## Combined parts and compilations
+
+Support both downloaded compilations and combinations assembled by the user. A combined work has its own video record and files. For example, Part 1, Part 2, and Parts 1+2 combined are three videos. The combined file belongs only to the combined video and receives its identity tag; the separate parts retain their own records and tags.
+
+A combined video can have an optional ordered list of component videos, assigned manually:
+
+- List the known parts, clips, or videos in their playback order.
+- The list may be incomplete; unknown components do not require invented records.
+- Optional notes describe excerpts or edits without requiring timestamps or an editing timeline.
+- Component video pages show which combined videos include them.
+- Composition alone does not reject or supersede component files, establish exact file ancestry, or change assessments.
+
+Component relationships describe content, not which exact files were used. This works even when only the source videos of a downloaded compilation are recognizable. Recording multiple exact parent files for self-assembled combinations remains a separate decision; the current single-parent model must not imply that one arbitrarily chosen input was the sole source.
 
 ## Relationship safeguards
 
@@ -244,7 +256,7 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 3. Finalize remaining renaming rules, resolution labels, codec labels, and undo scope.
 4. Decide which additional metadata fields are required.
 5. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-6. Define combined-content cases and component relationships.
+6. Decide how to record multiple exact parent files for self-assembled combinations and apply relationship safeguards to component lists.
 7. Specify rejection propagation for ancestry chains, multiple encodes, and later changes of assessment.
 8. Decide server connection setup and access protection, backups, and behavior if a connection or operation fails midway.
 
