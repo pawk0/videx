@@ -48,9 +48,16 @@ The expected deployment is a homelab, with Caddy routing an HTTPS subdomain to t
 - The server's listening port is configurable through an environment variable.
 - The collector accepts a configurable server base URL using either a domain or an IP address with a port, including the connection scheme (HTTP or HTTPS).
 - Use simple API-key authentication for collector-to-server requests. No multi-user account system is required.
+- Configure the server's API key through an environment variable.
+- Enter the server URL and API key in collector settings. Save the key using the operating system's credential store.
+- The browser catalog has a sign-in page accepting the same API key, then uses a browser session. No separate username or password is required.
 - Caddy provides HTTPS for the proxied deployment.
 
-Browser authentication behavior and API-key configuration/storage details remain to be settled. Connection-loss, retry, and partial-rename recovery rules also remain open; persistent offline collection is still out of scope.
+Credential storage is available on Windows through its credential facilities and on Linux through desktop secret services such as GNOME Keyring or KWallet. Linux availability depends on the installed services and user session; it must not be assumed on every installation. Behavior when no usable credential store is available remains to be settled. A session-only key, without saving it, is the proposed fallback.
+
+Platform reference: [keyring supported backends](https://keyring.readthedocs.io/en/stable/).
+
+Connection-loss, retry, and partial-rename recovery rules also remain open; persistent offline collection is still out of scope.
 
 ## Scope and boundaries
 
@@ -310,6 +317,6 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 2. Finalize exact resolution buckets, tolerances, and remaining codec mappings.
 3. Decide which additional metadata fields are required.
 4. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-5. Finalize browser authentication and API-key configuration/storage, backups, and behavior if a connection or operation fails midway.
+5. Finalize the credential-store fallback, backups, and behavior if a connection or operation fails midway.
 
 Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
