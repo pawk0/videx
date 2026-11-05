@@ -41,6 +41,17 @@ The collector sends metadata and filenames, not video contents or folder paths. 
 
 Communication between the collector and server is part of the initial scope. An API for external services and third-party integrations remains out of scope.
 
+### Server deployment and access
+
+The expected deployment is a homelab, with Caddy routing an HTTPS subdomain to the Videx server's internal address and port. The application must also support direct connections; deployment does not require a particular domain. Whether access is limited to the local network or exposed more broadly is not yet decided.
+
+- The server's listening port is configurable through an environment variable.
+- The collector accepts a configurable server base URL using either a domain or an IP address with a port, including the connection scheme (HTTP or HTTPS).
+- Use simple API-key authentication for collector-to-server requests. No multi-user account system is required.
+- Caddy provides HTTPS for the proxied deployment.
+
+Browser authentication behavior and API-key configuration/storage details remain to be settled. Connection-loss, retry, and partial-rename recovery rules also remain open; persistent offline collection is still out of scope.
+
 ## Scope and boundaries
 
 - Personal use, without public contributions or moderation.
@@ -299,6 +310,6 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 2. Finalize exact resolution buckets, tolerances, and remaining codec mappings.
 3. Decide which additional metadata fields are required.
 4. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-5. Decide server connection setup and access protection, backups, and behavior if a connection or operation fails midway.
+5. Finalize browser authentication and API-key configuration/storage, backups, and behavior if a connection or operation fails midway.
 
 Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
