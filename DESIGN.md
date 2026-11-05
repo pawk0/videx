@@ -22,7 +22,8 @@ This document describes intended behavior, not an implementation or a finalized 
 | Fingerprint         | The full hash and its algorithm, accompanied by byte size for exact file identification. It identifies bytes, not the logical video.                                                                                                         |
 | Identity tag        | The compact filename marker, such as `[vx-v42-3fa9c1d2]`, referring to a video assignment and a hash prefix. It is a lookup hint, not a full fingerprint.                                                                                    |
 | Origin              | A link or website name recording where a file was obtained or content was found. It is distinct from a parent file.                                                                                                                          |
-| Parent file         | The exact file from which another file was derived, linked manually.                                                                                                                                                                         |
+| Parent file         | An exact input file used to derive another file, linked manually. A derived file can have multiple parents. |
+| Derivation type     | How a derived file was produced: re-encode, clip extraction, or assembly. Distinguishes file ancestry workflows from content composition. |
 | Clip / source video | A clip is a video representing an excerpt, possibly cropped. Its optional source video identifies the content it came from without claiming an exact parent file.                                                                            |
 | Group               | An optional association of related videos, without a season or episode hierarchy.                                                                                                                                                            |
 
@@ -84,9 +85,12 @@ A link that has not been downloaded can be stored as an origin attached to a vid
 
 ### File ancestry
 
-A file can have an optional parent file recording the exact file from which it was derived, such as the source of a re-encode or a locally cut clip.
+A file can have zero, one, or multiple parent files recording the exact inputs used to derive it. An ordinary re-encode or clip extraction has one parent; an assembly can have multiple parents. Unknown exact inputs may be left unlinked.
+
+Record the derivation type as re-encode, clip extraction, or assembly to distinguish these workflows. This describes work done outside Videx, not an encoding or editing feature of the application.
 
 - Parent links are always assigned explicitly by the user.
+- Record each actual input file once in the parent list, even if its content is used more than once. Never infer exact parent files from component videos.
 - Suggestions may assist selection but must never create links automatically.
 - The parent's metadata, hashes, and origins remain available after its physical file is deleted.
 - A clip's parent file can belong to a different video from the clip itself.
@@ -118,7 +122,7 @@ When a better downloaded version replaces an old version, the old version is mar
 
 When an own encode is rejected **because a better version was acquired**, its superseded source is also rejected, provided that source has no other kept or needs-upgrade encodes. Other rejection reasons leave the source unchanged. For example, a failed encode does not by itself make the source unsuitable.
 
-The parent link remains regardless of status. Handling this rule across longer ancestry chains and later status reversals remains to be specified.
+Parent links remain regardless of status. Automatic source rejection is limited to the agreed re-encode replacement workflow; it must not propagate through assembly or clip-extraction relationships to their inputs. Assembly alone never changes input statuses, since those files may remain valuable independently. Handling re-encode replacement across longer ancestry chains and later status reversals remains to be specified.
 
 ## Clips
 
@@ -144,16 +148,20 @@ Support both downloaded compilations and combinations assembled by the user. A c
 A combined video can have an optional ordered list of component videos, assigned manually:
 
 - List the known parts, clips, or videos in their playback order.
+- The same component video may appear more than once, representing repeated excerpts or uses.
 - The list may be incomplete; unknown components do not require invented records.
 - Optional notes describe excerpts or edits without requiring timestamps or an editing timeline.
 - Component video pages show which combined videos include them.
 - Composition alone does not reject or supersede component files, establish exact file ancestry, or change assessments.
 
-Component relationships describe content, not which exact files were used. This works even when only the source videos of a downloaded compilation are recognizable. Recording multiple exact parent files for self-assembled combinations remains a separate decision; the current single-parent model must not imply that one arbitrarily chosen input was the sole source.
+Component relationships describe content, not which exact files were used. This works even when only the source videos of a downloaded compilation are recognizable; unknown parent files remain unlinked. For self-assembled combinations, manually record all known exact input files as parents with the assembly derivation type.
+
+Re-encoding an assembled file creates another file under the same combined video, retaining that video's component list. The re-encode has one direct parent: the assembled file. Its earlier inputs remain accessible through ancestry rather than being added as direct parents of the re-encode.
 
 ## Relationship safeguards
 
-- Prevent cycles in both video source relationships and file parent relationships, including direct self-links.
+- Prevent cycles in file parent relationships, including direct self-links.
+- Prevent cycles across video component and clip-source relationships together, including chains that mix the two relationship types and direct self-links. Repeated components in an ordered list are permitted provided they do not create a cycle.
 - Block deletion of a video or file while other records depend on it. The user must explicitly remove or change those relationships first.
 - Rejecting a file does not delete it or break its relationships.
 
@@ -256,8 +264,7 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 3. Finalize remaining renaming rules, resolution labels, codec labels, and undo scope.
 4. Decide which additional metadata fields are required.
 5. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-6. Decide how to record multiple exact parent files for self-assembled combinations and apply relationship safeguards to component lists.
-7. Specify rejection propagation for ancestry chains, multiple encodes, and later changes of assessment.
-8. Decide server connection setup and access protection, backups, and behavior if a connection or operation fails midway.
+6. Specify rejection propagation for re-encode ancestry chains, multiple encodes, and later changes of assessment, preserving the exclusion of assembly and clip-extraction inputs.
+7. Decide server connection setup and access protection, backups, and behavior if a connection or operation fails midway.
 
 Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
