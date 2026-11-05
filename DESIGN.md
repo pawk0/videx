@@ -53,7 +53,7 @@ The expected deployment is a homelab, with Caddy routing an HTTPS subdomain to t
 - The browser catalog has a sign-in page accepting the same API key, then uses a browser session. No separate username or password is required.
 - Caddy provides HTTPS for the proxied deployment.
 
-Credential storage is available on Windows through its credential facilities and on Linux through desktop secret services such as GNOME Keyring or KWallet. Linux availability depends on the installed services and user session; it must not be assumed on every installation. Behavior when no usable credential store is available remains to be settled. A session-only key, without saving it, is the proposed fallback.
+Credential storage is available on Windows through its credential facilities and on Linux through desktop secret services such as GNOME Keyring or KWallet. Linux availability depends on the installed services and user session; it must not be assumed on every installation. If no usable credential store is available, allow the user to enter the API key for the current collector session only. Keep it in memory without saving it to disk or falling back to a plain-text file; it must be entered again after the collector closes. Clearly indicate when the key is not being saved.
 
 Platform reference: [keyring supported backends](https://keyring.readthedocs.io/en/stable/).
 
@@ -317,6 +317,6 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 2. Finalize exact resolution buckets, tolerances, and remaining codec mappings.
 3. Decide which additional metadata fields are required.
 4. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-5. Finalize the credential-store fallback, backups, and behavior if a connection or operation fails midway.
+5. Finalize backups and behavior if a connection or operation fails midway.
 
 Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
