@@ -225,7 +225,7 @@ Renaming is optional and requires a preview. The original descriptive name is re
 
 Established behavior:
 
-- Only kept and needs-upgrade files are eligible for renaming, after video assignment and full-hash verification. Skip unreviewed, superseded, and rejected files.
+- Only kept and needs-upgrade files are eligible for normal tag-generating renames, after video assignment and full-hash verification. Skip unreviewed, superseded, and rejected files for that operation. Explicit filename restoration is a separate action described below.
 - Identify both the video and the particular file through an identity tag.
 - Support resolution and codec labels, including the accepted display conventions AV1/x265/x264.
 - Add `[vertical]` for vertical video and `[clip]` for clips.
@@ -234,6 +234,14 @@ Established behavior:
 - Repeated runs must not stack tags or repeatedly change an already-correct name.
 - When a destination filename already exists, warn and skip that file, continuing with the remaining batch. Do not overwrite or automatically add a numeric suffix.
 - Retain filename history without retaining folder paths.
+- Correct incorrect recognized tags in the preview while preserving unrelated filename text.
+- Replace a stale identity tag after full-hash verification and video assignment. This never creates ancestry links automatically.
+- If multiple or malformed `vx` tags are present, warn and skip renaming until the user resolves the ambiguity.
+- Preserve an already-valid longer hash prefix rather than shortening it on a subsequent run.
+- If a proposed filename is invalid or excessively long, warn and skip; do not truncate the descriptive name automatically.
+- If technical metadata is missing, omit tags that cannot be determined. An otherwise eligible file can still receive its identity tag.
+
+Catalog edits never trigger immediate renaming. Their effects appear only when the user selects a local copy and requests a rename preview.
 
 Newly appended tags are adjacent, without spaces between them, with one separating space after the descriptive name. The identity tag is last, immediately before the extension. Existing correct quality tags and their surrounding text are preserved in place, rather than reformatted to match the appended layout.
 
@@ -247,9 +255,21 @@ The proposed resolution policy is orientation-independent and accounts for cropp
 
 Only generate a resolution tag when dimensions fit a configured standard bucket within its tolerance. Otherwise omit it; never fall back to a raw-dimensions tag such as `[1080x1080]`. Exact dimensions remain in the catalog.
 
-Dedicated interlaced filename labels are out of scope for the initial version. The recommendation is to omit the resolution tag for known interlaced footage rather than label it progressive; this recommendation and treatment of unknown scan type await confirmation.
+Dedicated interlaced filename labels are out of scope for the initial version. Omit the resolution tag for interlaced footage or unknown scan type, retaining other applicable tags.
 
-Further identity-tag edge cases, codec mapping, and handling of conflicting existing tags remain to be finalized. If undo is provided after a session ends, the user must select the file again because its path is not stored.
+Exact resolution buckets, tolerances, and remaining codec mappings still need to be finalized.
+
+### Restore previous filename
+
+Provide an explicit restoration action:
+
+1. Select the local copy and verify its full hash. After a session ends, selecting the file again is required because paths are not stored.
+2. Choose a previous filename from that file's recorded rename history.
+3. Preview and confirm the restoration.
+4. If the destination name is occupied or invalid, warn and skip without overwriting.
+5. Record a successful restoration as another rename event, preserving the names before and after it.
+
+Restoration is allowed regardless of current assessment status, including rejected or superseded. It restores the chosen historical name rather than regenerating tags; the kept/needs-upgrade restriction applies only to normal tag-generating renames.
 
 ## Catalog views
 
@@ -275,11 +295,10 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 
 ## Remaining decisions
 
-1. Finish examining identity-tag details and edge cases against the agreed baseline.
-2. Refine probable-match ranking and thresholds as needed during implementation.
-3. Finalize remaining renaming rules, resolution labels, codec labels, and undo scope.
-4. Decide which additional metadata fields are required.
-5. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-6. Decide server connection setup and access protection, backups, and behavior if a connection or operation fails midway.
+1. Refine probable-match ranking and thresholds as needed during implementation.
+2. Finalize exact resolution buckets, tolerances, and remaining codec mappings.
+3. Decide which additional metadata fields are required.
+4. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
+5. Decide server connection setup and access protection, backups, and behavior if a connection or operation fails midway.
 
 Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
