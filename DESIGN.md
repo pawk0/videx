@@ -118,11 +118,27 @@ These statuses express assessment, not physical presence on disk. New files defa
 
 Each file has a separate optional free-text flaws field, shown in the needs-upgrade list, without managed flaw labels. Keep flaws after rejection. Videos and files also have optional general notes: video notes describe the content, while file notes describe the particular version, such as encoding settings. There is no separate assessment-reason field; explanations can be written in general notes when useful.
 
-When a better downloaded version replaces an old version, the old version is marked rejected. Keep its full record so it can be recognized if encountered again.
+Status changes use explicit actions:
 
-When an own encode is rejected **because a better version was acquired**, its superseded source is also rejected, provided that source has no other kept or needs-upgrade encodes. Other rejection reasons leave the source unchanged. For example, a failed encode does not by itself make the source unsuitable.
+| Action | Behavior |
+| --- | --- |
+| Add a parent link | Record ancestry only, without changing statuses. |
+| Keep encode and supersede source | Mark an accepted re-encode kept and its direct source superseded. Keeping both is also allowed instead. |
+| Reject normally | Reject only the selected file, leaving parent statuses unchanged. |
+| Replace with… | Select a different file assigned to the same video, mark that replacement kept, reject the old file, and apply the direct-source rule below when the old file is a re-encode. |
+| Change an assessment later | Edit statuses explicitly. Restoring an encode to kept does not automatically restore its source. |
 
-Parent links remain regardless of status. Automatic source rejection is limited to the agreed re-encode replacement workflow; it must not propagate through assembly or clip-extraction relationships to their inputs. Assembly alone never changes input statuses, since those files may remain valuable independently. Handling re-encode replacement across longer ancestry chains and later status reversals remains to be specified.
+The replacement action expresses that a better version was acquired, without requiring an assessment-reason field or interpreting notes. Show all proposed status changes before applying the replacement. Retain rejected files' full records so they can be recognized again.
+
+When replacing a re-encode, reject its direct parent only if all of these conditions hold:
+
+- The parent is linked through the re-encode derivation workflow.
+- The parent is currently superseded.
+- The parent has no other kept or needs-upgrade encodes.
+
+Do not propagate this change further up the ancestry chain or across assembly or clip-extraction relationships. For example, in Original → Encode A → Encode B, replacing B may reject A if eligible, but never automatically changes Original. Ordinary rejection, such as rejecting a failed encode, never changes a parent's status.
+
+Parent links remain regardless of status. Assembly alone never changes input statuses, since those files may remain valuable independently. Replacing content across different video records, such as separate parts with a compilation or a clip with a different edit, requires manual assessment changes rather than the Replace with action.
 
 ## Clips
 
@@ -264,7 +280,6 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 3. Finalize remaining renaming rules, resolution labels, codec labels, and undo scope.
 4. Decide which additional metadata fields are required.
 5. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-6. Specify rejection propagation for re-encode ancestry chains, multiple encodes, and later changes of assessment, preserving the exclusion of assembly and clip-extraction inputs.
-7. Decide server connection setup and access protection, backups, and behavior if a connection or operation fails midway.
+6. Decide server connection setup and access protection, backups, and behavior if a connection or operation fails midway.
 
 Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
