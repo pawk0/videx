@@ -1,7 +1,7 @@
 # Videx — high-level design
 
 Status: working design, with open decisions listed below.  
-Last updated: 2026-11-05
+Last updated: 2026-11-09
 
 ## Purpose
 
@@ -22,8 +22,8 @@ This document describes intended behavior, not an implementation or a finalized 
 | Fingerprint         | The full hash and its algorithm, accompanied by byte size for exact file identification. It identifies bytes, not the logical video.                                                                                                         |
 | Identity tag        | The compact filename marker, such as `[vx-v42-3fa9c1d2]`, referring to a video assignment and a hash prefix. It is a lookup hint, not a full fingerprint.                                                                                    |
 | Origin              | A link or website name recording where a file was obtained or content was found. It is distinct from a parent file.                                                                                                                          |
-| Parent file         | An exact input file used to derive another file, linked manually. A derived file can have multiple parents. |
-| Derivation type     | How a derived file was produced: re-encode, clip extraction, or assembly. Distinguishes file ancestry workflows from content composition. |
+| Parent file         | An exact input file used to derive another file, linked manually. A derived file can have multiple parents.                                                                                                                                  |
+| Derivation type     | How a derived file was produced: re-encode, clip extraction, or assembly. Distinguishes file ancestry workflows from content composition.                                                                                                    |
 | Clip / source video | A clip is a video representing an excerpt, possibly cropped. Its optional source video identifies the content it came from without claiming an exact parent file.                                                                            |
 | Group               | An optional association of related videos, without a season or episode hierarchy.                                                                                                                                                            |
 
@@ -57,7 +57,23 @@ Credential storage is available on Windows through its credential facilities and
 
 Platform reference: [keyring supported backends](https://keyring.readthedocs.io/en/stable/).
 
-Connection-loss, retry, and partial-rename recovery rules also remain open; persistent offline collection is still out of scope.
+### Atomicity and connection failures
+
+Collection uses per-file atomicity: save a file's metadata, hash, encountered filename, and submitted origin in one database transaction. Either all submitted changes for that file are saved or none are. Previously completed files in a batch remain saved when a later file fails; the whole batch is not rolled back.
+
+A failed or uncertain save can be retried without creating duplicate records or associations. A connection timeout can mean that the server committed the save but its response was lost; do not assume that a timeout proves no changes occurred.
+
+An explicit action that deliberately affects several files, such as Replace with, remains one atomic database transaction covering all its status changes, including any eligible parent. Per-file collection does not split those actions into separate updates.
+
+Local renames and remote catalog updates are separate operations and cannot share that database transaction. Use a simple per-file sequence for normal renames and filename restoration:
+
+1. Rename one local copy after the approved preview.
+2. Report the result and record the successful rename in the catalog.
+3. Proceed to the next file only after the server confirms recording the result.
+
+If the local rename succeeds but reporting fails, stop the batch and display that the rename succeeded locally but its catalog update is pending. Retain the pending result in memory and allow reporting to be retried while the collector stays open, without renaming the file again or duplicating the history event. Do not automatically undo successful renames because reporting failed. A failure of the local rename itself must not be recorded as a successful rename.
+
+No server-side prepared-rename records or persistent local recovery queue are required. A crash can therefore leave a successful rename missing from catalog history. Selecting the file again recovers its identity and current filename, but may not reconstruct the lost rename event. This limitation is accepted for the initial version. Paths remain temporary and persistent offline collection stays out of scope.
 
 ## Scope and boundaries
 
@@ -317,6 +333,6 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 2. Finalize exact resolution buckets, tolerances, and remaining codec mappings.
 3. Decide which additional metadata fields are required.
 4. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-5. Finalize backups and behavior if a connection or operation fails midway.
+5. Finalize backups.
 
 Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
