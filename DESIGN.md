@@ -300,13 +300,38 @@ Example with all tags appended:
 original name [1080p][AV1][vertical][clip][vx-v42-3fa9c1d2].mkv
 ```
 
-The proposed resolution policy is orientation-independent and accounts for cropped content; exact buckets are undecided. Display orientation should account for rotation metadata.
+### Resolution and codec labels
 
-Only generate a resolution tag when dimensions fit a configured standard bucket within its tolerance. Otherwise omit it; never fall back to a raw-dimensions tag such as `[1080x1080]`. Exact dimensions remain in the catalog.
+Use a configurable resolution table with these initial values:
+
+| Tag | Standard landscape dimensions |
+| --- | --- |
+| `[360p]` | 640×360 |
+| `[480p]` | 854×480 or 640×480 |
+| `[720p]` | 1280×720 or 960×720 |
+| `[1080p]` | 1920×1080 or 1440×1080 |
+| `[1440p]` | 2560×1440 |
+| `[2160p]` | 3840×2160 |
+
+Resolution matching is orientation-independent and uses display dimensions accounting for rotation metadata. Swapped dimensions match the same bucket and receive `[vertical]`. A standard-size match allows 2% tolerance per dimension relative to the table entry.
+
+For cropped widescreen footage, also accept a long side matching a widescreen entry within the same tolerance when the remaining side is shorter than its standard short side. For example, 1920×800 receives `[1080p]`. Apply this shortcut only to the widescreen entries, not the 4:3 alternatives (640×480, 960×720, and 1440×1080).
+
+Only generate a resolution tag when the matching rules identify one bucket. If no bucket fits or the result is ambiguous, omit it; never fall back to a raw-dimensions tag such as `[1080x1080]`. Exact dimensions remain in the catalog.
 
 Dedicated interlaced filename labels are out of scope for the initial version. Omit the resolution tag for interlaced footage or unknown scan type, retaining other applicable tags.
 
-Exact resolution buckets, tolerances, and remaining codec mappings still need to be finalized.
+Use these labels when adding a new codec tag:
+
+| Detected codec | New tag |
+| --- | --- |
+| AV1 | `[AV1]` |
+| H.264 / AVC | `[x264]` |
+| H.265 / HEVC | `[x265]` |
+| VP9 | `[VP9]` |
+| Other or unknown | Omit initially |
+
+The x264/x265 labels are naming conventions, not claims about which encoder produced the file. Preserve correct existing equivalent codec tags rather than normalizing them. Resolution and codec tags describe properties, not visual quality; they do not establish whether a file was upscaled or how well it was compressed.
 
 ### Restore previous filename
 
@@ -345,8 +370,7 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 ## Remaining decisions
 
 1. Refine probable-match ranking and thresholds as needed during implementation.
-2. Finalize exact resolution buckets, tolerances, and remaining codec mappings.
-3. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-4. Decide whether any application-level backup or pre-upgrade backup facility is needed in addition to the infrastructure backups.
+2. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
+3. Decide whether any application-level backup or pre-upgrade backup facility is needed in addition to the infrastructure backups.
 
 Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
