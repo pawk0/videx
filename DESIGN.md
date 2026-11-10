@@ -1,6 +1,7 @@
 # Videx — high-level design
 
-Status: working design, with open decisions listed below.  
+Status: agreed high-level design; implementation details remain to be worked out.
+
 Last updated: 2026-11-10
 
 ## Purpose
@@ -9,7 +10,7 @@ Videx is a personal video catalog inspired by AniDB's file-identification workfl
 
 The catalog primarily contains independent videos. Related parts can be named as separate videos and referenced as components of a combined video, without a group or series/season/episode hierarchy.
 
-This document describes intended behavior, not an implementation or a finalized database schema. Recommendations that still need agreement are separated from established decisions.
+This document records the agreed intended behavior, not an implementation or a finalized database schema. Implementation and deployment details are identified separately below.
 
 ## Glossary
 
@@ -82,7 +83,7 @@ Deployment must place the catalog database and required deployment configuration
 
 Restoring the server does not undo local file renames performed by collectors. A restored catalog may lack records or rename history created after the backup. Selecting local copies again can recover their fingerprints and encountered filenames, but cannot reconstruct all lost descriptions or relationships.
 
-A dedicated Videx backup command, browser download button, and automatic pre-upgrade database backup were proposed but have not been adopted; any need for these remains separate from the established infrastructure backup plan.
+All application-level backup features are deferred, including a dedicated backup command, browser download button, built-in scheduler, and automatic pre-upgrade database backups. The initial deployment relies on the external Proxmox backup workflow.
 
 ## Scope and boundaries
 
@@ -116,11 +117,15 @@ Fingerprints record the hash algorithm and full hash. File size accompanies the 
 
 An origin requires a URL or website name and may contain both, optional notes, and the date it was added. Allow multiple origins for the same file. This supports recognizing releases already checked, including rejected ones obtained elsewhere. Do not track origin availability or availability dates, and do not check links automatically.
 
-Keep the filename encountered at each origin when known. The same file may have different names at different origins.
+Reuse an existing origin association when the same file is submitted with the same URL, or with the same website name when no URL is available. Trim surrounding URL whitespace but preserve the URL itself, including query parameters. Do not infer that different URLs represent the same download.
+
+Keep the filenames encountered at each origin when known. The same file can have multiple distinct filenames at one origin and different names at different origins. Associate a filename with an origin only when supplied or confirmed by the user; collecting a local copy alone does not establish where it came from.
 
 Record encountered filenames for each file, not just names produced by the renamer. This includes the initial name, names observed on subsequent collection runs or repeat downloads, and names entered manually. When an exact match is found under another name, associate that encountered name with the existing file record.
 
 Retain distinct filenames without their folders, whether or not the file is renamed or is eligible for renaming. Preserve names before and after successful renames; a proposed name is not recorded as an actual rename unless the operation succeeds. Renaming must not discard previously encountered names. Do not track repeated encounters, encounter counts, or first/last-seen dates. Seeing the same filename again does not create another history entry; actual rename history is separate from encounters.
+
+Encountered names are a set of known filenames. Rename history separately records changes Videx actually performed: the file, previous filename, new filename, and completion time for each successful rename or restoration, without folder paths. Failed renames appear in collector results but not successful rename history. Retrying a result submission after connection trouble must record the successful operation only once.
 
 A link that has not been downloaded can be stored as an origin attached to a video, without creating a file record. Once a collected file is confirmed to come from that link, associate the origin with the file as well. A shared video assignment alone does not establish this connection.
 
@@ -367,10 +372,8 @@ Only a shortened identifier appears in filenames. Prefix ambiguity must be handl
 
 Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 
-## Remaining decisions
+## Implementation and deployment details
 
-1. Refine probable-match ranking and thresholds as needed during implementation.
-2. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-3. Decide whether any application-level backup or pre-upgrade backup facility is needed in addition to the infrastructure backups.
+The high-level product decisions in this document are settled. Refine probable-match ranking and thresholds during implementation using real filenames and metadata; these matches remain suggestions requiring user confirmation.
 
-Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
+Desktop UI framework selection, detailed screen layouts, database schemas, and endpoint definitions follow this design. Deployment determines network exposure and verifies backup coverage and restoration as described above.
