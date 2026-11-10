@@ -1,7 +1,7 @@
 # Videx — high-level design
 
 Status: working design, with open decisions listed below.  
-Last updated: 2026-11-09
+Last updated: 2026-11-10
 
 ## Purpose
 
@@ -74,6 +74,16 @@ Local renames and remote catalog updates are separate operations and cannot shar
 If the local rename succeeds but reporting fails, stop the batch and display that the rename succeeded locally but its catalog update is pending. Retain the pending result in memory and allow reporting to be retried while the collector stays open, without renaming the file again or duplicating the history event. Do not automatically undo successful renames because reporting failed. A failure of the local rename itself must not be recorded as a successful rename.
 
 No server-side prepared-rename records or persistent local recovery queue are required. A crash can therefore leave a successful rename missing from catalog history. Selecting the file again recovers its identity and current filename, but may not reconstruct the lost rename event. This limitation is accepted for the initial version. Paths remain temporary and persistent offline collection stays out of scope.
+
+### Backups and restoration
+
+The server is expected to run in a VM or LXC container backed up through Proxmox Backup Server alongside the user's other workloads. This infrastructure backup is the primary backup mechanism; scheduling and retention are managed outside Videx.
+
+Deployment must place the catalog database and required deployment configuration within the storage covered by those backups. Backup coverage, database consistency, and a successful restore should be verified as part of deployment rather than assumed from the existence of a VM/container backup job.
+
+Restoring the server does not undo local file renames performed by collectors. A restored catalog may lack records or rename history created after the backup. Selecting local copies again can recover their fingerprints and encountered filenames, but cannot reconstruct all lost descriptions or relationships.
+
+A dedicated Videx backup command, browser download button, and automatic pre-upgrade database backup were proposed but have not been adopted; any need for these remains separate from the established infrastructure backup plan.
 
 ## Scope and boundaries
 
@@ -333,6 +343,6 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 2. Finalize exact resolution buckets, tolerances, and remaining codec mappings.
 3. Decide which additional metadata fields are required.
 4. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-5. Finalize backups.
+5. Decide whether any application-level backup or pre-upgrade backup facility is needed in addition to the infrastructure backups.
 
 Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
