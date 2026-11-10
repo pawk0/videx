@@ -7,7 +7,7 @@ Last updated: 2026-11-10
 
 Videx is a personal video catalog inspired by AniDB's file-identification workflow. It records which video a file represents, its technical properties, where it was found, and whether it is worth keeping. Records remain useful after the corresponding files have been deleted.
 
-The catalog primarily contains independent videos, sometimes related by a shared title or part number. It does not require a series/season/episode hierarchy.
+The catalog primarily contains independent videos. Related parts can be named as separate videos and referenced as components of a combined video, without a group or series/season/episode hierarchy.
 
 This document describes intended behavior, not an implementation or a finalized database schema. Recommendations that still need agreement are separated from established decisions.
 
@@ -25,7 +25,6 @@ This document describes intended behavior, not an implementation or a finalized 
 | Parent file         | An exact input file used to derive another file, linked manually. A derived file can have multiple parents.                                                                                                                                  |
 | Derivation type     | How a derived file was produced: re-encode, clip extraction, or assembly. Distinguishes file ancestry workflows from content composition.                                                                                                    |
 | Clip / source video | A clip is a video representing an excerpt, possibly cropped. Its optional source video identifies the content it came from without claiming an exact parent file.                                                                            |
-| Group               | An optional association of related videos, without a season or episode hierarchy.                                                                                                                                                            |
 
 Use **file record** when emphasizing the database entry and **local copy** when discussing operations on disk. Use **origin**, **parent file**, or **source video** rather than the ambiguous word “source” when the distinction matters.
 
@@ -97,11 +96,9 @@ A dedicated Videx backup command, browser download button, and automatic pre-upg
 
 ## Catalog concepts
 
-### Video and optional grouping
+### Video
 
-A **Video** represents one piece of content. Its descriptive information includes a name, optional subtitle, optional part number, and notes.
-
-An optional **Group** associates related videos without imposing season or episode semantics. Parts can be separate videos in the same group.
+A **Video** represents one piece of content. Its descriptive information consists of a name and notes. There are no separate subtitle, group, or part-number fields. Descriptive subtitles or part numbers can be included in the name when useful. Clip/source and ordered component relationships remain supported.
 
 Videos may exist without any files. In particular, a known source of a clip can have a minimal placeholder video record, with more information added later.
 
@@ -111,7 +108,7 @@ Each file can be saved before identification and assigned to one video later. Co
 
 A **File** represents a particular byte-level version of a video. Different encodes are separate files under the same video. A byte-identical download from another source reuses the existing file record.
 
-File information includes size, duration, container, codec, dimensions, bitrate, audio and subtitle information, notes, and the user's assessment. Required versus optional fields are not finalized.
+File information includes size, duration, container, video codec, dimensions, bitrate, notes, and the user's assessment. Do not store structured audio or subtitle tracks or their metadata. Relevant observations can be recorded in notes or flaws. Required versus optional technical fields are not finalized.
 
 Fingerprints record the hash algorithm and full hash. File size accompanies the fingerprint. Filename tags contain only a compact lookup identifier, not the authoritative full fingerprint.
 
