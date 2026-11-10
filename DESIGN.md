@@ -98,7 +98,7 @@ A dedicated Videx backup command, browser download button, and automatic pre-upg
 
 ### Video
 
-A **Video** represents one piece of content. Its descriptive information consists of a name and notes. There are no separate subtitle, group, or part-number fields. Descriptive subtitles or part numbers can be included in the name when useful. Clip/source and ordered component relationships remain supported.
+A **Video** represents one piece of content. Its descriptive information consists of a required name and optional notes. There are no separate subtitle, group, or part-number fields. Descriptive subtitles or part numbers can be included in the name when useful. Clip/source and ordered component relationships remain supported and are optional.
 
 Videos may exist without any files. In particular, a known source of a clip can have a minimal placeholder video record, with more information added later.
 
@@ -108,7 +108,7 @@ Each file can be saved before identification and assigned to one video later. Co
 
 A **File** represents a particular byte-level version of a video. Different encodes are separate files under the same video. A byte-identical download from another source reuses the existing file record.
 
-File information includes size, duration, container, video codec, dimensions, bitrate, notes, and the user's assessment. Do not store structured audio or subtitle tracks or their metadata. Relevant observations can be recorded in notes or flaws. Required versus optional technical fields are not finalized.
+File information includes size, duration, container, video codec, dimensions, bitrate, notes, and the user's assessment. Automatically collected files require a full BLAKE3 hash, byte size, and encountered filename. Other technical metadata is optional and stored when available; unknown values remain empty. Manual entries may be incomplete as described in the identification workflow. Do not store structured audio or subtitle tracks or their metadata. Relevant observations can be recorded in notes or flaws.
 
 Fingerprints record the hash algorithm and full hash. File size accompanies the fingerprint. Filename tags contain only a compact lookup identifier, not the authoritative full fingerprint.
 
@@ -241,6 +241,14 @@ Probable matches never establish content identity or parentage automatically. Ex
 
 Manual file entry allows incomplete metadata but requires at least a filename, an origin, or a full hash. Without a full hash, the entry is provisional: it cannot be used for exact matching or receive a hash-based identity tag. A link for something not yet downloaded belongs on the video as an origin instead of creating a file record.
 
+Collection failure and metadata update rules:
+
+- If hashing fails, report that file as failed without automatically creating a partial file record. Manual provisional entry remains available.
+- If hashing succeeds but media inspection fails, save the fingerprint, size, encountered filename, and any available technical metadata, with a warning. The file can still be assigned to a video and assessed.
+- If the file changes during collection, discard the collected result and require a retry rather than combining a hash and metadata from different versions. Do not alter an existing catalog record using that discarded result.
+- Fill empty technical metadata fields automatically when extraction supplies values. When extracted values conflict with existing metadata, show the differences for review before replacement.
+- Extraction never overwrites notes, flaws, statuses, or relationships.
+
 Possible matches use filename/title similarity and duration to suggest videos. Codec, resolution, and size provide supporting context; differences do not exclude another encode of the same video. Exact ranking and thresholds remain implementation details to refine.
 
 When a collected file appears related to a provisional record, offer to complete that record with user confirmation. Never merge records automatically based only on filename or metadata similarity.
@@ -338,8 +346,7 @@ Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 
 1. Refine probable-match ranking and thresholds as needed during implementation.
 2. Finalize exact resolution buckets, tolerances, and remaining codec mappings.
-3. Decide which additional metadata fields are required.
-4. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
-5. Decide whether any application-level backup or pre-upgrade backup facility is needed in addition to the infrastructure backups.
+3. Finalize any remaining filename/origin association and rename-history details; availability and repeated-encounter tracking are excluded.
+4. Decide whether any application-level backup or pre-upgrade backup facility is needed in addition to the infrastructure backups.
 
 Implementation frameworks for the desktop UI, detailed screen layouts, schemas, and endpoint definitions follow these product decisions.
