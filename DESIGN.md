@@ -71,12 +71,12 @@ An explicit action that deliberately affects several files, such as Replace with
 Local renames and remote catalog updates are separate operations and cannot share that database transaction. Use a simple per-file sequence for normal renames and filename restoration:
 
 1. Rename one local copy after the approved preview.
-2. Report the result and record the successful rename in the catalog.
+2. Report the result and record the successful rename using the retention rules under [Origins and filenames](#origins-and-filenames).
 3. Proceed to the next file only after the server confirms recording the result.
 
 If the local rename succeeds but reporting fails, stop the batch and display that the rename succeeded locally but its catalog update is pending. Retain the pending result in memory and allow reporting to be retried while the collector stays open, without renaming the file again or duplicating the history event. Do not automatically undo successful renames because reporting failed. A failure of the local rename itself must not be recorded as a successful rename.
 
-No server-side prepared-rename records or persistent local recovery queue are required. A crash can therefore leave a successful rename missing from catalog history. Selecting the file again recovers its identity and current filename, but may not reconstruct the lost rename event. This limitation is accepted for the initial version. Paths remain temporary and persistent offline collection stays out of scope.
+No server-side prepared-rename records or persistent local recovery queue are required. A crash can therefore leave a successful rename missing from catalog history. Selecting the file again recovers its identity and current filename, but may not reconstruct the lost rename event. This limitation is accepted for the initial version; persistent offline collection stays out of scope.
 
 ### Backups and restoration
 
@@ -110,15 +110,17 @@ Each file can be saved before identification and assigned to one video later. Co
 
 ### File and fingerprint
 
-A **File** represents a particular byte-level version of a video. Different encodes are separate files under the same video. A byte-identical download from another source reuses the existing file record.
+A **File** represents a particular byte-level version of a video. Different encodes or remuxes are separate files under the same video. A byte-identical download from another source reuses the existing file record.
 
-File information includes size, duration, container, video codec, stored pixel dimensions, display dimensions, rotation, pixel aspect ratio, scan type, bitrate, notes, and the user's assessment. Automatically collected files require a full BLAKE3 hash, byte size, and encountered filename. Other technical metadata is optional and stored when available; unknown values remain empty. Manual entries may be incomplete as described in the identification workflow. Do not store structured audio or subtitle tracks or their metadata. Relevant observations can be recorded in notes or flaws.
+Use **BLAKE3 with a full 256-bit digest**, computed over the entire file, including container metadata. BLAKE3 is chosen for efficient hashing of large files without compatibility constraints. Start with this one algorithm while retaining its name with every hash. Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
+
+A complete fingerprint consists of the hash algorithm, full hash, and byte size; exact file matching uses all three. A record missing either hash or size remains provisional and cannot establish an exact match or receive a hash-based identity tag. Video assignment and assessment are independent of fingerprint completeness. [Identity tags](#identity-tags) contain only lookup hints, not authoritative fingerprints.
+
+File information includes size, duration, container, video codec, stored pixel dimensions, display dimensions, rotation, pixel aspect ratio, scan type, bitrate, notes, and the user's assessment. Automatically collected files require a complete fingerprint and encountered filename. Other technical metadata is optional and stored when available; unknown values remain empty. Manual entries may be incomplete as described in the [identification workflow](#identification-workflow). Do not store structured audio or subtitle tracks or their metadata. Relevant observations can be recorded in notes or flaws.
 
 Select one primary video stream automatically for video metadata and filename tags. Exclude cover-art and attached-picture streams. Among the remaining video streams, choose the stream marked as default; if several are marked default, choose the first in container stream order. If none is marked default, choose the first remaining video stream in that order. Codec, dimensions, rotation, pixel aspect ratio, and scan type must all describe that same stream, rather than mixing properties from different streams. If no eligible stream is available, leave those fields empty and warn; fingerprint collection can still succeed. A stream-selection interface and a full track inventory are outside the initial scope.
 
 Keep stored pixel dimensions separate from display dimensions. Derive display dimensions by applying the pixel aspect ratio and then rotation to the selected stream's stored dimensions. Record scan type as progressive or interlaced when established; leave it empty when unknown or indeterminate. Unknown values must not be silently treated as progressive. If display dimensions cannot be determined reliably, leave them empty and use the existing uncertain-tag rules.
-
-Complete fingerprints require the hash algorithm, full hash, and byte size. A file record missing either the full hash or byte size remains provisional, regardless of whether it is assigned to a video. Filename tags contain only a compact lookup identifier, not the authoritative full fingerprint.
 
 ### Origins and filenames
 
@@ -128,11 +130,12 @@ Reuse an existing origin association when the same file is submitted with the sa
 
 Keep the filenames encountered at each origin when known. The same file can have multiple distinct filenames at one origin and different names at different origins. Associate a filename with an origin only when supplied or confirmed by the user; collecting a local copy alone does not establish where it came from.
 
-Record encountered filenames for each file, not just names produced by the renamer. This includes the initial name, names observed on subsequent collection runs or repeat downloads, and names entered manually. When an exact match is found under another name, associate that encountered name with the existing file record.
+Retain filenames without folder paths in two distinct forms:
 
-Retain distinct filenames without their folders, whether or not the file is renamed or is eligible for renaming. Preserve names before and after successful renames; a proposed name is not recorded as an actual rename unless the operation succeeds. Renaming must not discard previously encountered names. Do not track repeated encounters, encounter counts, or first/last-seen dates. Seeing the same filename again does not create another history entry; actual rename history is separate from encounters.
+- **Encountered filenames:** a set of distinct known names for each file, including the initial name, names observed during later collection runs or repeat downloads, manually entered names, and names before and after successful renames or restorations. Exact matches add names to the existing file record. Retention does not depend on rename eligibility, and renaming never discards earlier names. Do not record repeated encounters, encounter counts, or first/last-seen dates.
+- **Rename history:** events for changes Videx actually performed, each recording the file, previous filename, new filename, and completion time. Proposed or failed renames do not create successful rename events; failures appear in collector results. Encountering an existing name again does not create an event, but a new successful rename or restoration does.
 
-Encountered names are a set of known filenames. Rename history separately records changes Videx actually performed: the file, previous filename, new filename, and completion time for each successful rename or restoration, without folder paths. Failed renames appear in collector results but not successful rename history. Retrying a result submission after connection trouble must record the successful operation only once.
+Recording and retry behavior follows [Atomicity and connection failures](#atomicity-and-connection-failures).
 
 A link that has not been downloaded can be stored as an origin attached to a video, without creating a file record. Once a collected file is confirmed to come from that link, associate the origin with the file as well. A shared video assignment alone does not establish this connection.
 
@@ -262,7 +265,7 @@ A batch shows progress and a result for each file. A failure on one file does no
 1. Select local files in the collector, or enter available information manually in the catalog.
 2. Extract or enter metadata and obtain a fingerprint where possible.
 3. Use any identity tag to look up a candidate record.
-4. Verify exact file identity using the full hash and size.
+4. Verify exact file identity against the complete fingerprint defined under [File and fingerprint](#file-and-fingerprint).
 5. If there is no exact match, show possible matches for manual review.
 6. Assign the file to an existing video or create a video, or save it unidentified for later review. Record its assessment and origin as available.
 
@@ -270,7 +273,7 @@ Filename tags and technical similarity are hints, not proof. A changed file may 
 
 Probable matches never establish content identity or parentage automatically. Exact duplicate recognition reuses the existing file record and preserves its assessment while allowing additional origins and filenames to be recorded.
 
-Manual file entry allows incomplete metadata but requires at least a filename, an origin, or a full hash. A complete fingerprint requires both the full hash and byte size, with the hash algorithm recorded. If either hash or size is missing, the entry is provisional: it cannot establish an exact match or receive a hash-based identity tag. Video assignment and assessment are independent of fingerprint completeness. A link for something not yet downloaded belongs on the video as an origin instead of creating a file record.
+Manual file entry allows incomplete metadata but requires at least a filename, an origin, or a full hash. Entries without a complete fingerprint follow the provisional-record rules under [File and fingerprint](#file-and-fingerprint). A link for something not yet downloaded belongs on the video as an origin instead of creating a file record.
 
 Collection failure and metadata update rules:
 
@@ -309,7 +312,7 @@ The agreed format is `[vx-v42-3fa9c1d2]`:
 
 Unidentified files can be saved, but identity-tag renaming waits until a video is assigned.
 
-Video numbers refer to this catalog. Backups preserve the mapping; hashes cannot reconstruct titles or relationships after database loss. Renamed or edited files are checked again rather than trusting their tags.
+Video numbers refer to this catalog. Backups preserve the mapping; hashes cannot reconstruct titles or relationships after database loss. Verification follows the [identification workflow](#identification-workflow).
 
 ## Renaming
 
@@ -325,7 +328,7 @@ Established behavior:
 - Preserve correct equivalent codec labels, including `[HEVC]`, `[H.265]`, and `[H265]`, rather than replacing them with `[x265]`.
 - Repeated runs must not stack tags or repeatedly change an already-correct name.
 - When a destination filename already exists, warn and skip that file, continuing with the remaining batch. Do not overwrite or automatically add a numeric suffix.
-- Retain filename history without retaining folder paths.
+- Record successful renames according to [Origins and filenames](#origins-and-filenames) and the [reporting sequence](#atomicity-and-connection-failures).
 - Correct recognized descriptive tags when metadata or explicit catalog classification establishes that they are wrong: replace them with the correct supported tag, or remove them when no tag applies. For example, remove `[vertical]` for confirmed landscape footage and `[clip]` when the video is explicitly classified as not a clip. Show all changes in the preview and preserve unrelated filename text.
 - Preserve existing descriptive tags whose correctness cannot be determined, in their original positions, and show a warning. Missing metadata is not evidence that an existing tag is wrong. If conflicting descriptive tags cannot be resolved from the available information, warn and skip renaming that file until the conflict is resolved. Identity tags remain subject to the full-fingerprint verification and ambiguity rules below.
 - Replace a stale identity tag after full-hash verification and video assignment. This never creates ancestry links automatically.
@@ -391,7 +394,7 @@ Provide an explicit restoration action:
 2. Choose a previous filename from that file's recorded rename history.
 3. Preview and confirm the restoration.
 4. If the destination name is occupied or invalid, warn and skip without overwriting.
-5. Record a successful restoration as another rename event, preserving the names before and after it.
+5. Report and record the successful restoration using the same [reporting sequence](#atomicity-and-connection-failures) and [retention rules](#origins-and-filenames) as a normal rename.
 
 Restoration is allowed regardless of current assessment status, including rejected or superseded. It restores the chosen historical name rather than regenerating tags; the kept/needs-upgrade restriction applies only to normal tag-generating renames.
 
@@ -406,16 +409,6 @@ The catalog should support:
 - Finding clips with unknown sources and inspecting known source videos.
 
 Exact screens, filters, and additional views remain to be designed.
-
-## Hashing
-
-Use **BLAKE3 with a full 256-bit digest**, computed over the entire file, including container metadata. Start with one algorithm while retaining the algorithm name with every hash.
-
-BLAKE3 is the confirmed hashing algorithm, chosen for efficient hashing of large files without compatibility constraints.
-
-Only a shortened identifier appears in filenames. Prefix ambiguity must be handled explicitly; a short prefix is not sufficient for exact identification. Remuxing or re-encoding produces a different file identity.
-
-Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
 
 ## Implementation and deployment details
 
