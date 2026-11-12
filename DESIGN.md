@@ -2,7 +2,7 @@
 
 Status: agreed high-level design; implementation details remain to be worked out.
 
-Last updated: 2026-11-11
+Last updated: 2026-11-12
 
 ## Purpose
 
@@ -10,25 +10,25 @@ Videx is a personal video catalog inspired by AniDB's file-identification workfl
 
 The catalog primarily contains independent videos. Related parts can be named as separate videos and referenced as components of a combined video, without a group or series/season/episode hierarchy.
 
-This document records the agreed intended behavior, not an implementation or a finalized database schema. Implementation and deployment details are identified separately below.
+This document records the agreed intended behavior, not an implementation or a finalized database schema. Hosting, configuration, and operational validation are covered in [deployment notes](DEPLOYMENT.md).
 
 ## Glossary
 
-| Term                | Meaning in Videx                                                                                                                                                                                                                               |
-|---------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Video               | A logical piece of content, independent of its encoding, filename, or storage location. It may have multiple files or none yet.                                                                                                                |
-| File                | A particular byte-level version of content, represented by a catalog record. Byte-identical copies share one file record; a re-encode or remux is a different file. A record is provisional while its full hash or byte size is missing; video assignment is independent.   |
-| Local copy          | A physical instance of a file on disk. Multiple local copies can correspond to one catalog file. Videx does not track their locations or continued existence.                                                                                  |
-| Filename            | The name of a local copy, including its extension but excluding folders. One catalog file can have many encountered filenames.                                                                                                                 |
-| Fingerprint         | The full hash and its algorithm, accompanied by byte size for exact file identification. It identifies bytes, not the logical video.                                                                                                           |
-| Identity tag        | The compact filename marker, such as `[vx-v42-3fa9c1d2]`, referring to a video assignment and a hash prefix. It is a lookup hint, not a full fingerprint.                                                                                      |
-| Origin              | A link or website name recording where a file was obtained or content was found. It is distinct from a parent file.                                                                                                                            |
-| Parent file         | An exact input file used to derive another file, linked manually. A derived file can have multiple parents.                                                                                                                                    |
-| Derivation          | Producing a new file from existing input files, for example by re-encoding, extracting a clip, or combining content. Videx records this work and any known exact inputs; the work happens outside Videx.                                       |
-| Derivation type     | One classification on the output file describing how it was produced: re-encode, remux, clip extraction, assembly, or other / unknown. It determines the allowed number of known parents.                                                      |
-| Assembly            | A derivation operation that combines parts or excerpts into one output file. Known exact input files are recorded as parents.                                                                                                                  |
-| Compilation         | A video combining multiple pieces of content. It has its own video record and may list component videos in playback order. It can be downloaded or assembled by the user; identifying its components does not establish its exact input files. |
-| Clip / source video | A clip is a video representing an excerpt, possibly cropped. Its optional source video identifies the content it came from without claiming an exact parent file.                                                                              |
+| Term                | Meaning in Videx                                                                                                                                                                                                                                                          |
+|---------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Video               | A logical piece of content, independent of its encoding, filename, or storage location. It may have multiple files or none yet.                                                                                                                                           |
+| File                | A particular byte-level version of content, represented by a catalog record. Byte-identical copies share one file record; a re-encode or remux is a different file. A record is provisional while its full hash or byte size is missing; video assignment is independent. |
+| Local copy          | A physical instance of a file on disk. Multiple local copies can correspond to one catalog file. Videx does not track their locations or continued existence.                                                                                                             |
+| Filename            | The name of a local copy, including its extension but excluding folders. One catalog file can have many encountered filenames.                                                                                                                                            |
+| Fingerprint         | The full hash and its algorithm, accompanied by byte size for exact file identification. It identifies bytes, not the logical video.                                                                                                                                      |
+| Identity tag        | The compact filename marker, such as `[vx-v42-3fa9c1d2]`, referring to a video assignment and a hash prefix. It is a lookup hint, not a full fingerprint.                                                                                                                 |
+| Origin              | A link or website name recording where a file was obtained or content was found. It is distinct from a parent file.                                                                                                                                                       |
+| Parent file         | An exact input file used to derive another file, linked manually. A derived file can have multiple parents.                                                                                                                                                               |
+| Derivation          | Producing a new file from existing input files, for example by re-encoding, extracting a clip, or combining content. Videx records this work and any known exact inputs; the work happens outside Videx.                                                                  |
+| Derivation type     | One classification on the output file describing how it was produced: re-encode, remux, clip extraction, assembly, or other / unknown. It determines the allowed number of known parents.                                                                                 |
+| Assembly            | A derivation operation that combines parts or excerpts into one output file. Known exact input files are recorded as parents.                                                                                                                                             |
+| Compilation         | A video combining multiple pieces of content. It has its own video record and may list component videos in playback order. It can be downloaded or assembled by the user; identifying its components does not establish its exact input files.                            |
+| Clip / source video | A clip is a video representing an excerpt, possibly cropped. Its optional source video identifies the content it came from without claiming an exact parent file.                                                                                                         |
 
 Use **file record** when emphasizing the database entry and **local copy** when discussing operations on disk. Use **origin**, **parent file**, or **source video** rather than the ambiguous word “source” when the distinction matters.
 
@@ -44,21 +44,17 @@ The collector sends metadata and filenames, not video contents or folder paths. 
 
 Communication between the collector and server is part of the initial scope. An API for external services and third-party integrations remains out of scope.
 
-### Server deployment and access
+### Access and credentials
 
-The expected deployment is a homelab, with Caddy routing an HTTPS subdomain to the Videx server's internal address and port. The application must also support direct connections; deployment does not require a particular domain. Whether access is limited to the local network or exposed more broadly is not yet decided.
+The application supports direct and reverse-proxied connections without requiring a particular domain. See [deployment notes](DEPLOYMENT.md) for the intended hosting setup and configuration.
 
-- The server's listening port is configurable through an environment variable.
+- The server's listening port and API key are configurable.
 - The collector accepts a configurable server base URL using either a domain or an IP address with a port, including the connection scheme (HTTP or HTTPS).
 - Use simple API-key authentication for collector-to-server requests. No multi-user account system is required.
-- Configure the server's API key through an environment variable.
 - Enter the server URL and API key in collector settings. Save the key using the operating system's credential store.
 - The browser catalog has a sign-in page accepting the same API key, then uses a browser session. No separate username or password is required.
-- Caddy provides HTTPS for the proxied deployment.
 
-Credential storage is available on Windows through its credential facilities and on Linux through desktop secret services such as GNOME Keyring or KWallet. Linux availability depends on the installed services and user session; it must not be assumed on every installation. If no usable credential store is available, allow the user to enter the API key for the current collector session only. Keep it in memory without saving it to disk or falling back to a plain-text file; it must be entered again after the collector closes. Clearly indicate when the key is not being saved.
-
-Platform reference: [keyring supported backends](https://keyring.readthedocs.io/en/stable/).
+Do not assume a usable credential store is available on every installation. If none is available, allow the user to enter the API key for the current collector session only. Keep it in memory without saving it to disk or falling back to a plain-text file; it must be entered again after the collector closes. Clearly indicate when the key is not being saved.
 
 ### Atomicity and connection failures
 
@@ -80,13 +76,11 @@ No server-side prepared-rename records or persistent local recovery queue are re
 
 ### Backups and restoration
 
-The server is expected to run in a VM or LXC container backed up through Proxmox Backup Server alongside the user's other workloads. This infrastructure backup is the primary backup mechanism; scheduling and retention are managed outside Videx.
-
-Deployment must place the catalog database and required deployment configuration within the storage covered by those backups. Backup coverage, database consistency, and a successful restore should be verified as part of deployment rather than assumed from the existence of a VM/container backup job.
+Videx relies on external infrastructure backups, with scheduling and retention managed outside the application. The intended backup setup and required deployment validation are described in [deployment notes](DEPLOYMENT.md#backup-and-restore-validation).
 
 Restoring the server does not undo local file renames performed by collectors. A restored catalog may lack records or rename history created after the backup. Selecting local copies again can recover their fingerprints and encountered filenames, but cannot reconstruct all lost descriptions or relationships.
 
-All application-level backup features are deferred, including a dedicated backup command, browser download button, built-in scheduler, and automatic pre-upgrade database backups. The initial deployment relies on the external Proxmox backup workflow.
+All application-level backup features are deferred, including a dedicated backup command, browser download button, built-in scheduler, and automatic pre-upgrade database backups.
 
 ## Scope and boundaries
 
@@ -283,7 +277,7 @@ Collection failure and metadata update rules:
 - Fill empty technical metadata fields automatically when extraction supplies values. When extracted values conflict with existing metadata, show the differences for review before replacement.
 - Extraction never overwrites notes, flaws, statuses, or relationships.
 
-Possible matches use filename/title similarity and duration to suggest videos. Codec, resolution, and size provide supporting context; differences do not exclude another encode of the same video. Exact ranking and thresholds remain implementation details to refine.
+Possible matches use filename/title similarity and duration to suggest videos. Codec, resolution, and size provide supporting context; differences do not exclude another encode of the same video. Exact ranking and thresholds remain implementation details to refine using real filenames and metadata.
 
 When a collected file appears related to a provisional record, offer to complete that record with user confirmation, supplying the full hash and byte size. A matching manually entered hash without size may suggest a candidate but does not bypass this confirmation. Never merge records automatically based only on filename or metadata similarity.
 
@@ -409,9 +403,3 @@ The catalog should support:
 - Finding clips with unknown sources and inspecting known source videos.
 
 Exact screens, filters, and additional views remain to be designed.
-
-## Implementation and deployment details
-
-The high-level product decisions in this document are settled. Refine probable-match ranking and thresholds during implementation using real filenames and metadata; these matches remain suggestions requiring user confirmation.
-
-Desktop UI framework selection, detailed screen layouts, database schemas, and endpoint definitions follow this design. Deployment determines network exposure and verifies backup coverage and restoration as described above.
