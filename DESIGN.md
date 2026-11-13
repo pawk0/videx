@@ -2,7 +2,7 @@
 
 Status: agreed high-level design; implementation details remain to be worked out.
 
-Last updated: 2026-11-12
+Last updated: 2026-11-13
 
 ## Purpose
 
@@ -11,6 +11,8 @@ Videx is a personal video catalog inspired by AniDB's file-identification workfl
 The catalog primarily contains independent videos. Related parts can be named as separate videos and referenced as components of a combined video, without a group or series/season/episode hierarchy.
 
 This document records the agreed intended behavior, not an implementation or a finalized database schema. Hosting, configuration, and operational validation are covered in [deployment notes](DEPLOYMENT.md).
+
+The proposed tables, constraints, and transaction rules are in the [database schema draft](SCHEMA.md). That draft remains subject to review.
 
 ## Glossary
 
@@ -34,9 +36,11 @@ Use **file record** when emphasizing the database entry and **local copy** when 
 
 ## Application structure
 
-- **Local desktop collector and renamer:** runs on the same computer as the selected files. Reads metadata, computes hashes, communicates with the server, presents results and rename previews, and performs approved renames locally.
-- **Browser-based catalog:** provides browsing, manual entry, editing, review, and lists of videos or files needing attention.
+- **Local desktop collector and renamer:** implemented in Python using PySide6 with Qt Widgets. Runs on the same computer as the selected files. Reads metadata, computes hashes, communicates with the server, presents results and rename previews, and performs approved renames locally.
+- **Browser-based catalog:** uses server-rendered Jinja templates with HTMX for interactive updates. Provides browsing, manual entry, editing, review, and lists of videos or files needing attention.
 - **Server:** uses FastAPI and SQLite. The server and database may run on another computer; the database is managed by the server rather than shared directly with collectors.
+
+Use SQLAlchemy directly for database models, relationships, and queries, with Alembic for versioned schema migrations. Define API requests and responses separately using Pydantic; shared API contracts must not require the collector to import database models. Application services coordinate business rules and transactions for browser and collector operations.
 
 A server connection is required for collector operations. An offline queue is not part of the initial design.
 
@@ -53,6 +57,7 @@ The application supports direct and reverse-proxied connections without requirin
 - Use simple API-key authentication for collector-to-server requests. No multi-user account system is required.
 - Enter the server URL and API key in collector settings. Save the key using the operating system's credential store.
 - The browser catalog has a sign-in page accepting the same API key, then uses a browser session. No separate username or password is required.
+- After sign-in, the browser retains a random session token rather than the API key. Sessions are stored server-side and expire seven days after sign-in, without sliding renewal. Logout revokes the session immediately, and changing the configured API key invalidates existing sessions. Protect browser state-changing requests against cross-site request forgery, including sign-in and logout. These sessions do not replace collector API-key authentication.
 
 Do not assume a usable credential store is available on every installation. If none is available, allow the user to enter the API key for the current collector session only. Keep it in memory without saving it to disk or falling back to a plain-text file; it must be entered again after the collector closes. Clearly indicate when the key is not being saved.
 
@@ -61,6 +66,8 @@ Do not assume a usable credential store is available on every installation. If n
 Collection uses per-file atomicity: save a file's metadata, hash, encountered filename, and submitted origin in one database transaction. Either all submitted changes for that file are saved or none are. Previously completed files in a batch remain saved when a later file fails; the whole batch is not rolled back.
 
 A failed or uncertain save can be retried without creating duplicate records or associations. A connection timeout can mean that the server committed the save but its response was lost; do not assume that a timeout proves no changes occurred.
+
+For retryable mutations, retain compact server-side operation receipts indefinitely in the initial version, committed atomically with the changes. Receipts record operation identity, a request digest, and a minimal result, not paths, full requests, or encounter timestamps. Keep them after catalog-record deletion so an old retry acknowledges the original operation without recreating deleted data. Gradual receipt-storage growth is accepted; any future expiry policy must define how expired retries are rejected.
 
 An explicit action that deliberately affects several files, such as Replace with, remains one atomic database transaction covering all its status changes, including any eligible parent. Per-file collection does not split those actions into separate updates.
 
@@ -73,6 +80,12 @@ Local renames and remote catalog updates are separate operations and cannot shar
 If the local rename succeeds but reporting fails, stop the batch and display that the rename succeeded locally but its catalog update is pending. Retain the pending result in memory and allow reporting to be retried while the collector stays open, without renaming the file again or duplicating the history event. Do not automatically undo successful renames because reporting failed. A failure of the local rename itself must not be recorded as a successful rename.
 
 No server-side prepared-rename records or persistent local recovery queue are required. A crash can therefore leave a successful rename missing from catalog history. Selecting the file again recovers its identity and current filename, but may not reconstruct the lost rename event. This limitation is accepted for the initial version; persistent offline collection stays out of scope.
+
+### Preview validity
+
+Replacement, merge, fingerprint-correction, normal-rename, and filename-restoration previews use server-signed tokens identifying exactly the reviewed operation. Previews expire 30 minutes after issuance. Before starting an operation, recheck the relevant catalog state; a change or expiry requires a refreshed preview and explicit confirmation. A long rename batch pauses before the next local rename if its preview has expired, leaving completed renames intact.
+
+Preview expiry never prevents an authenticated retry from acknowledging an already-completed operation, or prevents reporting a local rename that already succeeded. A successful rename report records completed work rather than authorizing another rename; do not repeat or undo the local rename because its preview expired.
 
 ### Backups and restoration
 
@@ -110,17 +123,19 @@ Use **BLAKE3 with a full 256-bit digest**, computed over the entire file, includ
 
 A complete fingerprint consists of the hash algorithm, full hash, and byte size; exact file matching uses all three. A record missing either hash or size remains provisional and cannot establish an exact match or receive a hash-based identity tag. Video assignment and assessment are independent of fingerprint completeness. [Identity tags](#identity-tags) contain only lookup hints, not authoritative fingerprints.
 
-File information includes size, duration, container, video codec, stored pixel dimensions, display dimensions, rotation, pixel aspect ratio, scan type, bitrate, notes, and the user's assessment. Automatically collected files require a complete fingerprint and encountered filename. Other technical metadata is optional and stored when available; unknown values remain empty. Manual entries may be incomplete as described in the [identification workflow](#identification-workflow). Do not store structured audio or subtitle tracks or their metadata. Relevant observations can be recorded in notes or flaws.
+File information includes size, duration, container, video codec, width, height, scan type, overall file bitrate, notes, and the user's assessment. Automatically collected files require a complete fingerprint and encountered filename. Other technical metadata is optional and stored when available; unknown values remain empty. Manual entries may be incomplete as described in the [identification workflow](#identification-workflow). Do not store structured audio or subtitle tracks or their metadata. Relevant observations can be recorded in notes or flaws.
 
-Select one primary video stream automatically for video metadata and filename tags. Exclude cover-art and attached-picture streams. Among the remaining video streams, choose the stream marked as default; if several are marked default, choose the first in container stream order. If none is marked default, choose the first remaining video stream in that order. Codec, dimensions, rotation, pixel aspect ratio, and scan type must all describe that same stream, rather than mixing properties from different streams. If no eligible stream is available, leave those fields empty and warn; fingerprint collection can still succeed. A stream-selection interface and a full track inventory are outside the initial scope.
+Select one primary video stream automatically for video metadata and filename tags. Exclude cover-art and attached-picture streams. Among the remaining video streams, choose the stream marked as default; if several are marked default, choose the first in container stream order. If none is marked default, choose the first remaining video stream in that order. Codec, width, height, and scan type must all describe that same stream, rather than mixing properties from different streams. If no eligible stream is available, leave those fields empty and warn; fingerprint collection can still succeed. A stream-selection interface and a full track inventory are outside the initial scope.
 
-Keep stored pixel dimensions separate from display dimensions. Derive display dimensions by applying the pixel aspect ratio and then rotation to the selected stream's stored dimensions. Record scan type as progressive or interlaced when established; leave it empty when unknown or indeterminate. Unknown values must not be silently treated as progressive. If display dimensions cannot be determined reliably, leave them empty and use the existing uncertain-tag rules.
+Store only width and height for dimensions, as positive whole-pixel integers; do not retain separate encoded dimensions, pixel aspect ratio, or rotation fields. Width and height describe the final displayed orientation and proportions. During inspection, apply pixel aspect ratio and rotation from the selected stream before producing width and height; those inputs remain temporary. Round final dimensions once to the nearest whole pixel, with exact halves rounded up, without rounding intermediate calculations. Manual dimension input must be positive integers. If the resulting dimensions cannot be determined reliably or round to a nonpositive value, leave both empty and use the existing uncertain-tag rules. Record scan type as progressive or interlaced when established; leave it empty when unknown or indeterminate. Unknown values must not be silently treated as progressive. Bitrate describes the overall file, including all streams and container overhead, rather than only the selected video stream.
+
+Duration is stored as nonnegative integer microseconds and displayed in a readable time format. Unknown duration remains empty; storage precision does not imply equivalent measurement accuracy.
 
 ### Origins and filenames
 
-An origin requires a URL or website name and may contain both, optional notes, and the date it was added. Allow multiple origins for the same file. This supports recognizing releases already checked, including rejected ones obtained elsewhere. Do not track origin availability or availability dates, and do not check links automatically.
+An origin has one of three kinds: website name, web URL, or magnet link, with a required name or full link as its value. Each video/file association may have an optional readable label (such as a website or release name), optional notes, and the date it was added. Share the exact origin kind/value while keeping labels, notes, and added dates specific to each association; editing one association must not silently change others. Allow multiple origins for the same file, including a release-page URL and a magnet link as separate origins. This supports recognizing releases already checked, including rejected ones obtained elsewhere. Do not track origin availability or availability dates, and do not check links automatically.
 
-Reuse an existing origin association when the same file is submitted with the same URL, or with the same website name when no URL is available. Trim surrounding URL whitespace but preserve the URL itself, including query parameters. Do not infer that different URLs represent the same download.
+Reuse an existing origin association when the same owner is submitted with the same kind and exact value after trimming surrounding whitespace. Comparison is case-sensitive, including website names. Preserve full web URLs and magnet links, including parameter order, casing, query parameters, and trailing slashes. Do not infer that different links represent the same download or torrent; torrent-aware deduplication is outside the initial scope. An origin never establishes the byte-level identity of an individual file. Correcting a value changes only the selected association, with explicit resolution if that owner already has the destination origin.
 
 Keep the filenames encountered at each origin when known. The same file can have multiple distinct filenames at one origin and different names at different origins. Associate a filename with an origin only when supplied or confirmed by the user; collecting a local copy alone does not establish where it came from.
 
@@ -131,7 +146,7 @@ Retain filenames without folder paths in two distinct forms:
 
 Recording and retry behavior follows [Atomicity and connection failures](#atomicity-and-connection-failures).
 
-A link that has not been downloaded can be stored as an origin attached to a video, without creating a file record. Once a collected file is confirmed to come from that link, associate the origin with the file as well. A shared video assignment alone does not establish this connection.
+Any origin kind can be attached to a video before a file is collected, without creating a file record. Once a collected file is confirmed to come from that origin, associate it with the file as well. Carry labels or notes across only when explicitly requested. A shared video assignment alone does not establish this connection.
 
 ### File ancestry
 
@@ -212,7 +227,9 @@ Parent links remain regardless of status. Assembly alone never changes input sta
 A clip is its own video, with its own files and fingerprints.
 
 - Clip identity is explicit and independent of knowing its source.
+- Clip classification has three states: unknown, clip, and not a clip; new videos default to unknown. The interface can present these as Unknown / Yes / No. A filename tag may suggest classification but never sets it automatically. Unknown classification preserves an existing `[clip]` tag with a warning and does not generate a new one; explicit not-a-clip classification removes it in the rename preview.
 - An optional video-level source link records which video the clip comes from without claiming knowledge of the exact source file.
+- A source-video link requires clip classification. Changing to unknown or not a clip requires explicitly removing that link in the same action.
 - A known source not yet cataloged is represented by a placeholder video, rather than only a text note.
 - If the exact source file is known, the file-parent relationship can also be recorded.
 - Cropped clips are supported; dimensions describe the actual file, while any description of the crop or source time range can be added manually.
@@ -246,6 +263,7 @@ Re-encoding an assembled file creates another file under the same combined video
 - Prevent cycles in file parent relationships, including direct self-links.
 - Prevent cycles across video component and clip-source relationships together, including chains that mix the two relationship types and direct self-links. Repeated components in an ordered list are permitted provided they do not create a cycle.
 - Block deletion of a video or file while other records depend on it. The user must explicitly remove or change those relationships first.
+- Specifically, block video deletion while files are assigned to it or other videos reference it as a clip source or component; block file deletion while other files reference it as a parent. After these dependencies are resolved, deleting a video removes its own component entries and origin associations, but not the component videos. Deleting a file record removes its encountered filenames, origin associations, rename history, and outgoing parent links, but not its parent files. Preserve origins used by other records. Catalog deletion never deletes files from disk, and deleted video numbers are never reused.
 - Rejecting a file does not delete it or break its relationships.
 
 Extracting a clip from a compilation is allowed: the clip may link to the compilation as its source video. With that source link present, the compilation cannot also list the clip as a component, because those two links would form a cycle. This restriction is accepted for the initial version.
@@ -268,6 +286,8 @@ Filename tags and technical similarity are hints, not proof. A changed file may 
 Probable matches never establish content identity or parentage automatically. Exact duplicate recognition reuses the existing file record and preserves its assessment while allowing additional origins and filenames to be recorded.
 
 Manual file entry allows incomplete metadata but requires at least a filename, an origin, or a full hash. Entries without a complete fingerprint follow the provisional-record rules under [File and fingerprint](#file-and-fingerprint). A link for something not yet downloaded belongs on the video as an origin instead of creating a file record.
+
+Complete fingerprints are read-only during ordinary metadata editing. Provide an explicit Correct fingerprint action to fix a manually entered hash or size mistake, with a before/after preview and confirmation. The corrected fingerprint must remain complete. If it already belongs to another record, block the correction without merging or changing either record. Correction describes the same file accurately; it must never substitute a different file's bytes into an existing record. A collected local file with different bytes remains a separate file record. General merging of complete file records remains outside the initial scope.
 
 Collection failure and metadata update rules:
 
@@ -360,7 +380,7 @@ Use a configurable resolution table with these initial values:
 | `[1440p]` | 2560×1440                     |
 | `[2160p]` | 3840×2160                     |
 
-Resolution matching is orientation-independent and uses the primary video stream's display dimensions, accounting for pixel aspect ratio and rotation as described under File and fingerprint. Swapped dimensions match the same bucket. Add `[vertical]` when display height exceeds display width, independently of whether a resolution bucket matches; square footage is not vertical. A standard-size match allows 2% tolerance per dimension relative to the table entry.
+Resolution matching is orientation-independent and uses the recorded width and height, which already account for display proportions and orientation as described under File and fingerprint. Swapped dimensions match the same bucket. Add `[vertical]` when height exceeds width, independently of whether a resolution bucket matches; square footage is not vertical. A standard-size match allows 2% tolerance per dimension relative to the table entry.
 
 For cropped widescreen footage, also accept a long side matching a widescreen entry within the same tolerance when the remaining side is shorter than its standard short side. For example, 1920×800 receives `[1080p]`. Apply this shortcut only to the widescreen entries, not the 4:3 alternatives (640×480, 960×720, and 1440×1080).
 
