@@ -14,6 +14,8 @@ This document records the agreed intended behavior, not an implementation or a f
 
 The proposed tables, constraints, and transaction rules are in the [database schema draft](SCHEMA.md). That draft remains subject to review.
 
+The proposed endpoints, payloads, errors, retry behavior, and preview/confirmation flows are in the [API contracts draft](API.md). That draft also remains subject to review.
+
 ## Glossary
 
 | Term                | Meaning in Videx                                                                                                                                                                                                                                                          |
