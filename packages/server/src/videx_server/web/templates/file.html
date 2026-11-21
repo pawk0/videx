@@ -55,7 +55,7 @@
 </details>
 
 <h2>Origins</h2>
-{{ origin_list("files", file.id, file.revision, file.origins, user) }}
+{{ origin_list("files", file.id, file.revision, file.origins, user, all_filenames=file.filenames) }}
 <details class="panel">
   <summary>Attach origin</summary>
   <form method="post" action="/files/{{ file.id }}/origins" class="grid">

@@ -3,7 +3,7 @@
 <input type="hidden" name="operation_id" value="{{ new_op() }}">
 {% if revision is not none %}<input type="hidden" name="expected_revision" value="{{ revision }}">{% endif %}
 {%- endmacro %}
-{% macro origin_list(owners, owner_id, revision, origins, user, editable=True) -%}
+{% macro origin_list(owners, owner_id, revision, origins, user, editable=True, all_filenames=[]) -%}
 {% if origins %}
 <table>
   <thead><tr><th>Kind</th><th>Locator</th><th>Label</th><th>Notes</th><th>Added</th>{% if owners == "files" %}<th>Names here</th>{% endif %}{% if editable %}<th></th>{% endif %}</tr></thead>
@@ -25,6 +25,47 @@
     </td>
     {% endif %}
   </tr>
+  {% if editable %}
+  <tr class="origin-manage">
+    <td colspan="{{ 7 if owners == 'files' else 6 }}">
+      <details>
+        <summary>Edit {{ o.kind }} origin</summary>
+        <div class="origin-forms">
+          <form method="post" action="/{{ owners }}/{{ owner_id }}/origins/{{ o.origin_id }}/edit" class="grid">
+            {{ hidden(user, revision) }}
+            <h3 class="full">Label and notes</h3>
+            <label>Label <input name="label" value="{{ o.label or '' }}"></label>
+            <label class="full">Notes <textarea name="notes" rows="2">{{ o.notes or "" }}</textarea></label>
+            <button type="submit">Save details</button>
+          </form>
+          <form method="post" action="/{{ owners }}/{{ owner_id }}/origins/{{ o.origin_id }}/correct" class="grid">
+            {{ hidden(user, revision) }}
+            <h3 class="full">Correct the locator</h3>
+            <p class="full muted">Moves only this association to the corrected kind and value. Other records using the old locator are unaffected. If this {{ "file" if owners == "files" else "video" }} already has the corrected origin, its label and notes are replaced with the values below{% if owners == "files" %} and the name links are combined{% endif %}.</p>
+            <label>Kind <select name="kind">{% for k in ORIGIN_KINDS %}<option{% if k == o.kind %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></label>
+            <label class="full">Value <input name="value" value="{{ o.value }}" required></label>
+            <label>Label <input name="label" value="{{ o.label or '' }}"></label>
+            <label class="full">Notes <textarea name="notes" rows="2">{{ o.notes or "" }}</textarea></label>
+            <button type="submit">Correct origin</button>
+          </form>
+          {% if owners == "files" %}
+          <form method="post" action="/files/{{ owner_id }}/origins/{{ o.origin_id }}/filenames">
+            {{ hidden(user, revision) }}
+            <h3>Names encountered at this origin</h3>
+            {% if all_filenames %}
+            {% for n in o.filenames %}<input type="hidden" name="linked" value="{{ n }}">{% endfor %}
+            <fieldset>
+              {% for n in all_filenames %}<label class="check"><input type="checkbox" name="filenames" value="{{ n }}"{% if n in o.filenames %} checked{% endif %}> {{ n }}</label>{% endfor %}
+            </fieldset>
+            <button type="submit">Save name links</button>
+            {% else %}<p class="muted">This file has no recorded names to link.</p>{% endif %}
+          </form>
+          {% endif %}
+        </div>
+      </details>
+    </td>
+  </tr>
+  {% endif %}
   {% endfor %}
   </tbody>
 </table>

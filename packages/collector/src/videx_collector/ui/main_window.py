@@ -6,16 +6,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import override
 
+from pydantic import ValidationError
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QProgressBar,
@@ -38,6 +41,8 @@ from videx_collector.credentials import KeyStore
 from videx_collector.renaming import RenameItem
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
+from videx_contracts.api.previews import CollectionOrigin
+from videx_contracts.common import OriginInput
 
 STATE_LABELS = {
     "queued": "Queued",
@@ -48,6 +53,7 @@ STATE_LABELS = {
     "failed": "Failed",
 }
 COLUMNS = ["File", "Status", "Catalog", "Identification", "Details"]
+ORIGIN_KIND_LABELS = {"website": "Website name", "url": "Web URL", "magnet": "Magnet link"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +91,21 @@ class MainWindow(QMainWindow):
         self.subfolders.setChecked(False)
         clear = QPushButton("Clear")
         clear.clicked.connect(self.clear)
+        self.origin_kind = QComboBox()
+        for kind, label in ORIGIN_KIND_LABELS.items():
+            self.origin_kind.addItem(label, kind)
+        self.origin_value = QLineEdit()
+        self.origin_value.setPlaceholderText("Origin (optional): website name, URL, or magnet link")
+        self.origin_label = QLineEdit()
+        self.origin_label.setPlaceholderText("Label (optional)")
+        self.origin_filenames = QCheckBox("Filenames came from this origin")
+        self.origin_filenames.setChecked(True)
+        self.origin_filenames.setToolTip(
+            "Record each file's current name as a name encountered at this origin."
+        )
+        origin_tip = "Attached to every file saved by the next Collect. Leave empty for none."
+        for widget in (self.origin_kind, self.origin_value, self.origin_label):
+            widget.setToolTip(origin_tip)
         self.collect_button = QPushButton("Collect")
         self.collect_button.clicked.connect(self.collect)
         self.retry_button = QPushButton("Retry / review")
@@ -115,6 +136,12 @@ class MainWindow(QMainWindow):
             selection.addWidget(widget)
         selection.addStretch(1)
         selection.addWidget(self.collect_button)
+        origin = QHBoxLayout()
+        origin.addWidget(QLabel("Origin:"))
+        origin.addWidget(self.origin_kind)
+        origin.addWidget(self.origin_value, 3)
+        origin.addWidget(self.origin_label, 1)
+        origin.addWidget(self.origin_filenames)
         actions = QHBoxLayout()
         for widget in (
             self.retry_button,
@@ -127,6 +154,7 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout()
         layout.addLayout(top)
         layout.addLayout(selection)
+        layout.addLayout(origin)
         layout.addWidget(self.table, 1)
         layout.addLayout(actions)
         layout.addWidget(self.progress)
@@ -254,19 +282,46 @@ class MainWindow(QMainWindow):
 
     def _busy(self, busy: bool) -> None:
         self.running = busy
-        for button in (
+        for widget in (
             self.collect_button,
             self.retry_button,
             self.rename_button,
             self.restore_button,
+            self.origin_kind,
+            self.origin_value,
+            self.origin_label,
+            self.origin_filenames,
         ):
-            button.setEnabled(not busy)
+            widget.setEnabled(not busy)
         self.progress.setVisible(busy)
+
+    def batch_origins(self) -> list[CollectionOrigin]:
+        """The origin entered for this batch; raises ValueError when it is invalid."""
+        value = self.origin_value.text().strip()
+        if not value:
+            return []
+        fields: dict[str, str] = {"kind": str(self.origin_kind.currentData()), "value": value}
+        label = self.origin_label.text().strip()
+        if label:
+            fields["label"] = label  # Omitted, not null: keeps an existing association's label.
+        try:
+            origin = OriginInput.model_validate(fields)
+        except ValidationError as exc:
+            messages = "; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors())
+            raise ValueError(messages) from exc
+        return [
+            CollectionOrigin(origin=origin, associate_filename=self.origin_filenames.isChecked())
+        ]
 
     def collect(self) -> None:
         targets = [i for i in self.items if i.state in ("queued", "failed")]
         if not targets:
             self.status.setText("Nothing to collect.")
+            return
+        try:
+            origins = self.batch_origins()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Videx", f"The origin is not valid: {exc}")
             return
         client = self.client()
         if client is None:
@@ -283,7 +338,7 @@ class MainWindow(QMainWindow):
                 def read(done: int, total: int) -> None:
                     emit(BytesRead(done, total))
 
-                item = collect_one(client, path, ffprobe, progress=read)
+                item = collect_one(client, path, ffprobe, progress=read, origins=origins)
                 results.append(item)
                 emit(item)
             client.close()

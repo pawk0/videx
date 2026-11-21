@@ -74,3 +74,7 @@ fieldset { border: 1px solid var(--line); border-radius: 6px; margin: .6rem 0; }
 .confirm { margin-top: 1.5rem; display: flex; gap: 1rem; align-items: center; }
 .status.s-ready strong { color: var(--accent); }
 .status.s-blocked strong, .status.s-needs_resolution strong { color: var(--warn); }
+tr.origin-manage > td { border-top: none; padding-top: 0; }
+tr.origin-manage summary { cursor: pointer; font-size: .9em; color: var(--muted, inherit); }
+.origin-forms { display: grid; gap: 1rem; margin: .6rem 0 1rem; }
+.origin-forms h3 { margin: 0; font-size: 1em; }

@@ -568,6 +568,59 @@ async def origin_edit(request: Request, owners: str, owner_id: int, origin_id: i
     return see_other(f"/{owners}/{owner_id}")
 
 
+@router.post("/{owners}/{owner_id}/origins/{origin_id}/correct")
+async def origin_correct(request: Request, owners: str, owner_id: int, origin_id: int) -> Response:
+    if owners not in ("files", "videos"):
+        return HTMLResponse(status_code=404)
+    owner = "file" if owners == "files" else "video"
+    _, form = await checked_form(request)
+    command = build(
+        c.OriginCorrect,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "destination": {"kind": form.get("kind") or "", "value": form.get("value") or ""},
+            "label": form.text("label"),
+            "notes": form.text("notes"),
+        },
+    )
+    services = services_of(request)
+    await mutate(
+        request,
+        f"{owner}.origin.correct.v1",
+        {f"{owner}_id": owner_id, "origin_id": origin_id},
+        command,
+        lambda session: origins.correct(
+            session, owner, owner_id, origin_id, command, services.now()
+        ),
+    )
+    return see_other(f"/{owners}/{owner_id}")
+
+
+@router.post("/files/{file_id}/origins/{origin_id}/filenames")
+async def origin_filenames(request: Request, file_id: int, origin_id: int) -> Response:
+    """Checkbox form: `linked` lists the links shown when rendered, `filenames` the checked ones."""
+    _, form = await checked_form(request)
+    linked, checked = form.all("linked"), form.all("filenames")
+    command = build(
+        c.OriginFilenames,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "add": [n for n in dict.fromkeys(checked) if n not in linked],
+            "remove": [n for n in dict.fromkeys(linked) if n not in checked],
+        },
+    )
+    await mutate(
+        request,
+        "file.origin.filenames.v1",
+        {"file_id": file_id, "origin_id": origin_id},
+        command,
+        lambda session: origins.change_filenames(session, file_id, origin_id, command),
+    )
+    return see_other(f"/files/{file_id}")
+
+
 @router.post("/{owners}/{owner_id}/origins/{origin_id}/remove")
 async def origin_remove(request: Request, owners: str, owner_id: int, origin_id: int) -> Response:
     if owners not in ("files", "videos"):

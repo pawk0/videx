@@ -181,3 +181,66 @@ def test_web_errors_render_html(client: TestClient, api: Api) -> None:
     assert response.status_code == 409
     assert "text/html" in response.headers["content-type"]
     assert "delete_blocked" in response.text
+
+
+def test_origin_forms_edit_correct_and_link_names(client: TestClient, api: Api) -> None:
+    file_id = api.mutate(
+        "POST",
+        "/files",
+        filenames=["a.mkv", "b.mkv"],
+        origins=[{"kind": "website", "value": "Site", "label": "old"}],
+    )["file_id"]
+    origin_id = api.file(file_id)["origins"][0]["origin_id"]
+    csrf = sign_in(client)
+    page = client.get(f"/files/{file_id}").text
+    assert f"/files/{file_id}/origins/{origin_id}/correct" in page
+    assert f"/files/{file_id}/origins/{origin_id}/filenames" in page
+
+    def post(path: str, **data: object) -> None:
+        revision = api.file(file_id)["revision"]
+        body = {"csrf_token": csrf, "operation_id": str(uuid.uuid4())}
+        body["expected_revision"] = str(revision)
+        response = client.post(path, data={**body, **data}, follow_redirects=False)
+        assert response.status_code == 303, response.text
+
+    base = f"/files/{file_id}/origins/{origin_id}"
+    post(f"{base}/edit", label="new label", notes="some notes")
+    origin = api.file(file_id)["origins"][0]
+    assert (origin["label"], origin["notes"]) == ("new label", "some notes")
+
+    post(f"{base}/filenames", filenames=["a.mkv", "b.mkv"])
+    assert api.file(file_id)["origins"][0]["filenames"] == ["a.mkv", "b.mkv"]
+    post(f"{base}/filenames", linked=["a.mkv", "b.mkv"], filenames=["b.mkv"])
+    assert api.file(file_id)["origins"][0]["filenames"] == ["b.mkv"]
+
+    post(f"{base}/correct", kind="url", value="https://example.com/r", label="fixed", notes="")
+    [corrected] = api.file(file_id)["origins"]
+    assert corrected["kind"] == "url" and corrected["value"] == "https://example.com/r"
+    assert corrected["label"] == "fixed" and corrected["notes"] is None
+    assert corrected["filenames"] == ["b.mkv"]
+
+
+def test_video_origin_correct_form(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="V")["video_id"]
+    api.mutate(
+        "POST",
+        f"/videos/{video}/origins",
+        expected_revision=1,
+        origin={"kind": "website", "value": "Typo"},
+    )
+    detail = api.video(video)
+    csrf = sign_in(client)
+    assert "/filenames" not in client.get(f"/videos/{video}").text
+    response = client.post(
+        f"/videos/{video}/origins/{detail['origins'][0]['origin_id']}/correct",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "expected_revision": str(detail["revision"]),
+            "kind": "website",
+            "value": "Fixed",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+    assert [o["value"] for o in api.video(video)["origins"]] == ["Fixed"]

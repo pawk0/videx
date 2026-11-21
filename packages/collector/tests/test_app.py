@@ -2,6 +2,7 @@ import gc
 import time
 from pathlib import Path
 
+import pytest
 from keyring.backends.fail import Keyring
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QLineEdit
@@ -55,3 +56,23 @@ def test_background_task_results_reach_the_ui_after_garbage_collection() -> None
         _ = gc.collect()
         time.sleep(0.01)
     assert sorted(delivered, key=str) == sorted(range(20), key=str)
+
+
+def test_batch_origin_is_validated_and_omits_empty_label(tmp_path: Path) -> None:
+    _ = QApplication.instance() or QApplication([])
+    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
+    window = MainWindow(KeyStore(backend=Keyring()), settings)
+    assert window.batch_origins() == []
+    window.origin_kind.setCurrentIndex(window.origin_kind.findData("url"))
+    window.origin_value.setText("  not a url ")
+    with pytest.raises(ValueError, match="HTTP"):
+        window.batch_origins()
+    window.origin_value.setText(" https://example.com/x ")
+    [origin] = window.batch_origins()
+    assert origin.origin.value == "https://example.com/x"
+    assert "label" not in origin.origin.model_fields_set
+    assert origin.associate_filename
+    window.origin_filenames.setChecked(False)
+    window.origin_label.setText("Page")
+    [origin] = window.batch_origins()
+    assert origin.origin.label == "Page" and not origin.associate_filename

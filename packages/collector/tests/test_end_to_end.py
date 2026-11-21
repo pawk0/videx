@@ -15,8 +15,8 @@ from videx_collector.collecting import collect_one, resolve_review
 from videx_collector.inspection import Inspection
 from videx_collector.renaming import RenameItem, preview_item, report_pending, run_batch
 from videx_contracts.api.commands import AssessmentSet, VideoCreate
-from videx_contracts.api.previews import Resolution
-from videx_contracts.common import PrimaryVideo, TechnicalMetadata
+from videx_contracts.api.previews import CollectionOrigin, Resolution
+from videx_contracts.common import OriginInput, PrimaryVideo, TechnicalMetadata
 from videx_contracts.wire import to_wire
 from videx_server.app import build_services, create_app
 
@@ -233,3 +233,24 @@ def test_uncertain_outcome_is_raised_on_transport_failure() -> None:
     )
     with pytest.raises(UncertainOutcome):
         client.server_info()
+
+
+def test_collect_attaches_confirmed_origin(
+    tmp_path: Path, client: VidexClient, inspected: list[str]
+) -> None:
+    del inspected
+    path = tmp_path / "Release.mkv"
+    path.write_bytes(b"\x01" * 4096)
+    origin = CollectionOrigin(
+        origin=OriginInput(kind="url", value="https://example.com/release", label="Release page"),
+        associate_filename=True,
+    )
+    item = collect_one(client, path, origins=[origin])
+    assert item.state == "saved" and item.result is not None, item.message
+    [saved] = client.file(item.result.file_id).origins
+    assert (saved.kind, saved.value, saved.label) == (
+        "url",
+        "https://example.com/release",
+        "Release page",
+    )
+    assert saved.filenames == ["Release.mkv"]

@@ -14,6 +14,7 @@ from videx_collector.hashing import FileChangedError, HashError, HashResult, has
 from videx_collector.inspection import UNKNOWN, Inspection, InspectionError, inspect
 from videx_contracts.api.previews import (
     CollectionInput,
+    CollectionOrigin,
     CollectionResult,
     CollectionSave,
     Conflict,
@@ -80,7 +81,9 @@ def collect_one(
     ffprobe: str | None = None,
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    origins: list[CollectionOrigin] | None = None,
 ) -> CollectedFile:
+    """Collect one file; `origins` are user-confirmed origins sent with the save."""
     item = CollectedFile(path)
     try:
         item.hashed = hash_file(path, progress, cancelled)
@@ -113,6 +116,7 @@ def collect_one(
         fingerprint=fingerprint,
         filename=path.name,
         technical=technical,
+        origins=origins or [],
     )
     save(client, item)
     return item
