@@ -254,3 +254,13 @@ def test_collect_attaches_confirmed_origin(
         "Release page",
     )
     assert saved.filenames == ["Release.mkv"]
+
+
+def test_cancelled_collection_leaves_the_file_queued(
+    tmp_path: Path, client: VidexClient, inspected: list[str]
+) -> None:
+    path = tmp_path / "Cancelled.mkv"
+    path.write_bytes(b"\x00" * 4096)
+    item = collect_one(client, path, cancelled=lambda: True)
+    assert item.state == "queued" and item.result is None and item.command is None
+    assert "Cancelled" in item.message

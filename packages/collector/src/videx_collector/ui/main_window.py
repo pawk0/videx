@@ -1,18 +1,33 @@
 """Main collector window: select files, collect, review, rename."""
 
+import json
+import subprocess
+import sys
+import threading
+import time
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import override
+from typing import cast, override
 
 from pydantic import ValidationError
-from PySide6.QtCore import QSettings
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtCore import QByteArray, QPoint, QSettings, QStringListModel, Qt, QThreadPool, QUrl
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QDesktopServices,
+    QDragEnterEvent,
+    QDropEvent,
+    QGuiApplication,
+    QKeySequence,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
@@ -20,6 +35,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -29,9 +45,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from videx_collector.client import VidexClient
+from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.collecting import (
+    VIDEO_EXTENSIONS,
     CollectedFile,
+    CollectState,
     collect_one,
     expand_selection,
     resolve_review,
@@ -42,10 +60,10 @@ from videx_collector.renaming import RenameItem
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
 from videx_contracts.api.previews import CollectionOrigin
-from videx_contracts.api.resources import Suggestion
+from videx_contracts.api.resources import IdentificationResult, Suggestion
 from videx_contracts.common import OriginInput
 
-STATE_LABELS = {
+STATE_LABELS: dict[CollectState, str] = {
     "queued": "Queued",
     "saved": "Saved",
     "review": "Needs review",
@@ -53,8 +71,32 @@ STATE_LABELS = {
     "uncertain": "Unconfirmed — retry",
     "failed": "Failed",
 }
+# Sort order for the Status column: what needs attention first.
+STATE_ORDER: dict[CollectState, int] = {
+    "failed": 0,
+    "uncertain": 1,
+    "review": 2,
+    "merge_required": 3,
+    "queued": 4,
+    "saved": 5,
+}
+# Light backgrounds with a fixed dark text color, so cells stay readable in dark themes too.
+STATE_COLORS: dict[CollectState, str] = {
+    "saved": "#d6efd8",
+    "review": "#fdf0c2",
+    "merge_required": "#fdf0c2",
+    "uncertain": "#ffdcb8",
+    "failed": "#f7cfcf",
+}
+STATE_TEXT_COLOR = "#1b1b1b"
 COLUMNS = ["File", "Status", "Catalog", "Identification", "Details"]
 ORIGIN_KIND_LABELS = {"website": "Website name", "url": "Web URL", "magnet": "Magnet link"}
+VIDEO_FILE_FILTER = (
+    "Video files (" + " ".join(f"*{ext}" for ext in sorted(VIDEO_EXTENSIONS)) + ");;All files (*)"
+)
+RECENT_ORIGINS_LIMIT = 20
+ITEM_INDEX_ROLE = Qt.ItemDataRole.UserRole
+STOP_WAIT_MS = 35_000  # Longer than the HTTP timeout, so an in-flight save can finish.
 
 
 def suggestions_tooltip(suggestions: list[Suggestion]) -> str:
@@ -67,6 +109,57 @@ def suggestions_tooltip(suggestions: list[Suggestion]) -> str:
     return "\n".join(lines)
 
 
+def format_bytes(value: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1000:
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1000
+    return f"{value:.2f} TB"
+
+
+def format_duration(seconds: float) -> str:
+    seconds = max(0, round(seconds))
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes, seconds = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes} min {seconds:02d} s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes:02d} min"
+
+
+def catalog_file_id(item: CollectedFile) -> int | None:
+    """The catalog file this row refers to: the saved record, or an exact match found earlier."""
+    if item.result is not None:
+        return item.result.file_id
+    if item.identification is not None and item.identification.exact_match is not None:
+        return item.identification.exact_match.id
+    return None
+
+
+def reveal_in_file_manager(path: Path) -> None:
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer", f"/select,{path}"])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(path)])
+    else:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+
+
+class SortItem(QTableWidgetItem):
+    """A cell that sorts by an explicit key instead of its display text."""
+
+    def __init__(self, text: str, key: tuple[int, str]) -> None:
+        super().__init__(text)
+        self.key = key
+
+    @override
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        if isinstance(other, SortItem):
+            return self.key < other.key
+        return super().__lt__(other)
+
+
 @dataclass(frozen=True, slots=True)
 class FileStarted:
     index: int
@@ -75,9 +168,16 @@ class FileStarted:
 
 
 @dataclass(frozen=True, slots=True)
-class BytesRead:
+class BatchProgress:
     done: int
     total: int
+    elapsed: float
+
+
+@dataclass(frozen=True, slots=True)
+class Refreshed:
+    results: list[tuple[CollectedFile, IdentificationResult]]
+    errors: list[str]
 
 
 class MainWindow(QMainWindow):
@@ -88,25 +188,36 @@ class MainWindow(QMainWindow):
         self.settings = settings or QSettings("Videx", "Collector")
         self.keys = keys or KeyStore()
         self.items: list[CollectedFile] = []
-        self.selected_paths: list[Path] = []
         self.running = False
+        self.cancel_event = threading.Event()
+        self.current_file = ""
 
         self.server_label = QLabel()
         settings_button = QPushButton("Settings…")
         settings_button.clicked.connect(self.open_settings)
-        add_files = QPushButton("Add files…")
-        add_files.clicked.connect(self.add_files)
-        add_folder = QPushButton("Add folder…")
-        add_folder.clicked.connect(self.add_folder)
+        self.add_files_button = QPushButton("Add files…")
+        self.add_files_button.clicked.connect(self.add_files)
+        self.add_folder_button = QPushButton("Add folder…")
+        self.add_folder_button.clicked.connect(self.add_folder)
         self.subfolders = QCheckBox("Include subfolders")
-        self.subfolders.setChecked(False)
-        clear = QPushButton("Clear")
-        clear.clicked.connect(self.clear)
+        self.subfolders.setChecked(self._setting_bool("include_subfolders", False))
+        self.subfolders.toggled.connect(self._save_subfolders)
+        self.clear_button = QPushButton("Clear")
+        self.clear_button.clicked.connect(self.clear)
         self.origin_kind = QComboBox()
         for kind, label in ORIGIN_KIND_LABELS.items():
             self.origin_kind.addItem(label, kind)
+        saved_kind = self.origin_kind.findData(self._setting_str("origin/kind"))
+        if saved_kind >= 0:
+            self.origin_kind.setCurrentIndex(saved_kind)
+        self.origin_kind.currentIndexChanged.connect(self._save_origin_kind)
         self.origin_value = QLineEdit()
         self.origin_value.setPlaceholderText("Origin (optional): website name, URL, or magnet link")
+        self.recent_origins = QStringListModel(self._recent_origins(), self)
+        completer = QCompleter(self.recent_origins, self)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.origin_value.setCompleter(completer)
         self.origin_label = QLineEdit()
         self.origin_label.setPlaceholderText("Label (optional)")
         self.origin_filenames = QCheckBox("Filenames came from this origin")
@@ -119,12 +230,21 @@ class MainWindow(QMainWindow):
             widget.setToolTip(origin_tip)
         self.collect_button = QPushButton("Collect")
         self.collect_button.clicked.connect(self.collect)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setToolTip("Stop after the current read; unsaved files stay queued.")
+        self.cancel_button.clicked.connect(self.cancel)
+        self.cancel_button.setVisible(False)
         self.retry_button = QPushButton("Retry / review")
         self.retry_button.clicked.connect(self.retry_selected)
         self.rename_button = QPushButton("Rename…")
         self.rename_button.clicked.connect(self.rename_selected)
         self.restore_button = QPushButton("Restore name…")
         self.restore_button.clicked.connect(self.restore_selected)
+        self.refresh_button = QPushButton("Refresh status")
+        self.refresh_button.setToolTip(
+            "Ask the catalog again about collected files, without reading them again."
+        )
+        self.refresh_button.clicked.connect(self.refresh_status)
         self.open_button = QPushButton("Open in catalog")
         self.open_button.clicked.connect(self.open_in_catalog)
 
@@ -132,9 +252,28 @@ class MainWindow(QMainWindow):
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(True)
+        header.setSortIndicatorClearable(True)
+        header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)  # Start in the order added.
+        self.table.setSortingEnabled(True)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._context_menu)
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._header_menu)
+        self.table.cellDoubleClicked.connect(self._open_cell)
+        self.remove_action = QAction("Remove from list", self.table)
+        self.remove_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Delete))
+        self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        self.remove_action.triggered.connect(self.remove_selected)
+        self.table.addAction(self.remove_action)
+        self.auto_size_columns = True
+        header_state = self.settings.value("window/table_header")
+        if isinstance(header_state, QByteArray) and header.restoreState(header_state):
+            self.auto_size_columns = False
         self.progress = QProgressBar()
+        self.progress.setRange(0, 1000)
         self.progress.setVisible(False)
         self.status = QLabel("Drop files or folders here, or use Add files / Add folder.")
         self.status.setWordWrap(True)
@@ -143,10 +282,16 @@ class MainWindow(QMainWindow):
         top.addWidget(self.server_label, 1)
         top.addWidget(settings_button)
         selection = QHBoxLayout()
-        for widget in (add_files, add_folder, self.subfolders, clear):
+        for widget in (
+            self.add_files_button,
+            self.add_folder_button,
+            self.subfolders,
+            self.clear_button,
+        ):
             selection.addWidget(widget)
         selection.addStretch(1)
         selection.addWidget(self.collect_button)
+        selection.addWidget(self.cancel_button)
         origin = QHBoxLayout()
         origin.addWidget(QLabel("Origin:"))
         origin.addWidget(self.origin_kind)
@@ -158,6 +303,7 @@ class MainWindow(QMainWindow):
             self.retry_button,
             self.rename_button,
             self.restore_button,
+            self.refresh_button,
             self.open_button,
         ):
             actions.addWidget(widget)
@@ -173,20 +319,57 @@ class MainWindow(QMainWindow):
         root = QWidget()
         root.setLayout(layout)
         self.setCentralWidget(root)
-        self.resize(1100, 620)
+        geometry = self.settings.value("window/geometry")
+        if not (isinstance(geometry, QByteArray) and self.restoreGeometry(geometry)):
+            self.resize(1100, 620)
         self._update_server_label()
 
     # ------------------------------------------------------------ configuration
 
+    def _setting_str(self, key: str) -> str:
+        value = self.settings.value(key, "")
+        return value if isinstance(value, str) else ""
+
+    def _setting_bool(self, key: str, default: bool) -> bool:
+        value = self.settings.value(key, default)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):  # INI files store booleans as text.
+            return value.lower() == "true"
+        return default
+
+    def _save_subfolders(self, checked: bool) -> None:
+        self.settings.setValue("include_subfolders", checked)
+
+    def _save_origin_kind(self, _index: int) -> None:
+        self.settings.setValue("origin/kind", self.origin_kind.currentData())
+
     @property
     def server_url(self) -> str:
-        value = self.settings.value("server_url", "")
-        return value if isinstance(value, str) else ""
+        return self._setting_str("server_url")
 
     @property
     def ffprobe(self) -> str | None:
-        value = self.settings.value("ffprobe", "")
-        return value if isinstance(value, str) and value else None
+        return self._setting_str("ffprobe") or None
+
+    @property
+    def last_folder(self) -> str:
+        return self._setting_str("last_folder")
+
+    def _recent_origins(self) -> list[str]:
+        try:
+            values: object = json.loads(self._setting_str("origin/recent") or "[]")
+        except ValueError:
+            return []
+        if not isinstance(values, list):
+            return []
+        return [v for v in cast(list[object], values) if isinstance(v, str)][:RECENT_ORIGINS_LIMIT]
+
+    def remember_origin(self, value: str) -> None:
+        recent = [value, *(v for v in self.recent_origins.stringList() if v != value)]
+        recent = recent[:RECENT_ORIGINS_LIMIT]
+        self.recent_origins.setStringList(recent)
+        self.settings.setValue("origin/recent", json.dumps(recent))
 
     def _update_server_label(self) -> None:
         key = (
@@ -216,6 +399,37 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Videx", str(exc))
             return None
 
+    # ------------------------------------------------------------ closing
+
+    @override
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self.running:
+            answer = QMessageBox.question(
+                self,
+                "Videx",
+                "Work is still running. Stop it and close? Files not saved yet stay unsaved.",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.cancel_event.set()
+            self.status.setText("Stopping…")
+            QThreadPool.globalInstance().waitForDone(STOP_WAIT_MS)
+        unconfirmed = sum(1 for i in self.items if i.state == "uncertain")
+        if unconfirmed and not self.running:
+            answer = QMessageBox.question(
+                self,
+                "Videx",
+                f"{unconfirmed} file(s) have saves the server has not confirmed. Closing "
+                "forgets them, and they may need collecting again. Close anyway?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        self.settings.setValue("window/geometry", self.saveGeometry())
+        self.settings.setValue("window/table_header", self.table.horizontalHeader().saveState())
+        super().closeEvent(event)
+
     # ------------------------------------------------------------ selection
 
     @override
@@ -230,12 +444,17 @@ class MainWindow(QMainWindow):
         event.acceptProposedAction()
 
     def add_files(self) -> None:
-        names, _ = QFileDialog.getOpenFileNames(self, "Select video files")
+        names, _ = QFileDialog.getOpenFileNames(
+            self, "Select video files", self.last_folder, VIDEO_FILE_FILTER
+        )
+        if names:
+            self.settings.setValue("last_folder", str(Path(names[0]).parent))
         self.add_paths([Path(n) for n in names])
 
     def add_folder(self) -> None:
-        name = QFileDialog.getExistingDirectory(self, "Select a folder")
+        name = QFileDialog.getExistingDirectory(self, "Select a folder", self.last_folder)
         if name:
+            self.settings.setValue("last_folder", name)
             self.add_paths([Path(name)])
 
     def add_paths(self, paths: list[Path]) -> None:
@@ -254,14 +473,27 @@ class MainWindow(QMainWindow):
             self.items = []
             self.refresh_table()
 
+    def remove_selected(self) -> None:
+        if self.running:
+            return
+        selected = {id(i) for i in self.selected_items()}
+        if not selected:
+            return
+        self.items = [i for i in self.items if id(i) not in selected]
+        self.status.setText(f"{len(self.items)} file(s) selected.")
+        self.refresh_table()
+
     # ------------------------------------------------------------ table
 
     def refresh_table(self) -> None:
+        self.table.setSortingEnabled(False)  # Rows would move while they are filled.
         self.table.setRowCount(len(self.items))
         for row, item in enumerate(self.items):
             catalog = ""
+            catalog_key = sys.maxsize
             if item.result is not None:
                 catalog = f"#{item.result.file_id}"
+                catalog_key = item.result.file_id
             hint = ""
             hint_tip = ""
             if item.identification is not None:
@@ -279,35 +511,125 @@ class MainWindow(QMainWindow):
                 if ident.identity_hint.status not in ("absent", "consistent"):
                     hint += f" · tag {ident.identity_hint.status}"
             details = "; ".join([m for m in [item.message, *item.warnings] if m])
-            for col, value in enumerate(
-                [item.path.name, STATE_LABELS[item.state], catalog, hint, details]
-            ):
-                cell = QTableWidgetItem(value)
-                tip = str(item.path) if col == 0 else ((hint_tip or value) if col == 3 else value)
-                cell.setToolTip(tip)
+            cells = [
+                SortItem(item.path.name, (0, item.path.name.casefold())),
+                SortItem(STATE_LABELS[item.state], (STATE_ORDER[item.state], "")),
+                SortItem(catalog, (catalog_key, "")),
+                SortItem(hint, (0 if hint else 1, hint.casefold())),
+                SortItem(details, (0 if details else 1, details.casefold())),
+            ]
+            cells[0].setData(ITEM_INDEX_ROLE, row)
+            cells[0].setToolTip(str(item.path))
+            cells[1].setToolTip(cells[1].text())
+            cells[2].setToolTip(catalog)
+            cells[3].setToolTip(hint_tip or hint)
+            cells[4].setToolTip(details)
+            if color := STATE_COLORS.get(item.state):
+                cells[1].setBackground(QColor(color))
+                cells[1].setForeground(QColor(STATE_TEXT_COLOR))
+            for col, cell in enumerate(cells):
                 self.table.setItem(row, col, cell)
-        self.table.resizeColumnsToContents()
+        self.table.setSortingEnabled(True)  # Re-applies the current sort, if any.
+        if self.auto_size_columns:
+            self.table.resizeColumnsToContents()
+
+    def _item_at(self, row: int) -> CollectedFile | None:
+        cell = self.table.item(row, 0)
+        if cell is None:
+            return None
+        index = cell.data(ITEM_INDEX_ROLE)
+        if isinstance(index, int) and 0 <= index < len(self.items):
+            return self.items[index]
+        return None
 
     def selected_items(self) -> list[CollectedFile]:
         rows = sorted({index.row() for index in self.table.selectionModel().selectedRows()})
-        return [self.items[r] for r in rows if r < len(self.items)]
+        return [item for r in rows if (item := self._item_at(r)) is not None]
 
-    # ------------------------------------------------------------ collection
+    def _context_menu(self, pos: QPoint) -> None:
+        selected = self.selected_items()
+        if not selected:
+            return
+        first = selected[0]
+        menu = QMenu(self)
+        open_action = menu.addAction("Open in catalog")
+        open_action.setEnabled(bool(self.server_url) and catalog_file_id(first) is not None)
+        open_action.triggered.connect(lambda: self._open_item(first))
+        reveal = menu.addAction("Show in folder")
+        reveal.triggered.connect(lambda: reveal_in_file_manager(first.path))
+        menu.addSeparator()
+        copy_path = menu.addAction("Copy path")
+        copy_path.triggered.connect(lambda: self._copy([str(i.path) for i in selected]))
+        hashes = [i.hashed.fingerprint.full_hash for i in selected if i.hashed is not None]
+        copy_hash = menu.addAction("Copy hash")
+        copy_hash.setEnabled(bool(hashes))
+        copy_hash.triggered.connect(lambda: self._copy(hashes))
+        menu.addSeparator()
+        retry = menu.addAction("Retry / review")
+        retry.setEnabled(
+            not self.running and len(selected) == 1 and first.state in ("review", "uncertain")
+        )
+        retry.triggered.connect(self.retry_selected)
+        rename = menu.addAction("Rename…")
+        rename.setEnabled(not self.running and any(i.state == "saved" for i in selected))
+        rename.triggered.connect(self.rename_selected)
+        menu.addSeparator()
+        self.remove_action.setEnabled(not self.running)
+        menu.addAction(self.remove_action)
+        menu.exec(self.table.viewport().mapToGlobal(pos))
 
-    def _busy(self, busy: bool) -> None:
+    def _header_menu(self, pos: QPoint) -> None:
+        menu = QMenu(self)
+        fit = menu.addAction("Resize all columns to fit")
+        fit.triggered.connect(self.fit_columns)
+        menu.exec(self.table.horizontalHeader().mapToGlobal(pos))
+
+    def fit_columns(self) -> None:
+        self.table.resizeColumnsToContents()
+
+    def _copy(self, lines: list[str]) -> None:
+        QGuiApplication.clipboard().setText("\n".join(lines))
+
+    # ------------------------------------------------------------ background work
+
+    def _busy(self, busy: bool, cancellable: bool = False) -> None:
         self.running = busy
         for widget in (
+            self.add_files_button,
+            self.add_folder_button,
+            self.clear_button,
             self.collect_button,
             self.retry_button,
             self.rename_button,
             self.restore_button,
+            self.refresh_button,
             self.origin_kind,
             self.origin_value,
             self.origin_label,
             self.origin_filenames,
         ):
             widget.setEnabled(not busy)
+        self.remove_action.setEnabled(not busy)
+        self.cancel_button.setVisible(busy and cancellable)
+        self.cancel_button.setEnabled(True)
         self.progress.setVisible(busy)
+        if busy:
+            self.cancel_event.clear()
+            self.progress.setValue(0)
+
+    def cancel(self) -> None:
+        if self.running:
+            self.cancel_event.set()
+            self.cancel_button.setEnabled(False)
+            self.status.setText("Cancelling after the current read…")
+
+    def _summary(self) -> str:
+        counts: dict[CollectState, int] = {}
+        for item in self.items:
+            counts[item.state] = counts.get(item.state, 0) + 1
+        return ", ".join(f"{STATE_LABELS[k]}: {v}" for k, v in counts.items())
+
+    # ------------------------------------------------------------ collection
 
     def batch_origins(self) -> list[CollectionOrigin]:
         """The origin entered for this batch; raises ValueError when it is invalid."""
@@ -340,45 +662,76 @@ class MainWindow(QMainWindow):
         client = self.client()
         if client is None:
             return
-        self._busy(True)
+        if origins:
+            self.remember_origin(origins[0].origin.value)
+        self._busy(True, cancellable=True)
         ffprobe = self.ffprobe
         paths = [i.path for i in targets]
+        sizes: list[int] = []
+        for path in paths:
+            try:
+                sizes.append(path.stat().st_size)
+            except OSError:
+                sizes.append(0)
+        total = sum(sizes)
+        cancelled = self.cancel_event.is_set
 
         def work(emit: Callable[[object], None]) -> object:
-            results: list[CollectedFile] = []
-            for index, path in enumerate(paths):
-                emit(FileStarted(index, len(paths), path.name))
+            started = time.monotonic()
+            finished_bytes = 0
+            try:
+                for index, path in enumerate(paths):
+                    if cancelled():
+                        break
+                    emit(FileStarted(index, len(paths), path.name))
 
-                def read(done: int, total: int) -> None:
-                    emit(BytesRead(done, total))
+                    def read(done: int, _total: int, base: int = finished_bytes) -> None:
+                        emit(BatchProgress(base + done, total, time.monotonic() - started))
 
-                item = collect_one(client, path, ffprobe, progress=read, origins=origins)
-                results.append(item)
-                emit(item)
-            client.close()
-            return results
+                    item = collect_one(
+                        client, path, ffprobe, progress=read, cancelled=cancelled, origins=origins
+                    )
+                    emit(item)
+                    finished_bytes += sizes[index]
+            finally:
+                client.close()
+            return None
 
         def progress(value: object) -> None:
             if isinstance(value, FileStarted):
-                self.status.setText(f"Collecting {value.index + 1} of {value.total}: {value.name}")
-            elif isinstance(value, BytesRead):
-                self.progress.setMaximum(max(1, value.total // 1024))
-                self.progress.setValue(value.done // 1024)
+                self.current_file = f"Collecting {value.index + 1} of {value.total}: {value.name}"
+                self.status.setText(self.current_file)
+            elif isinstance(value, BatchProgress):
+                self._show_progress(value)
             elif isinstance(value, CollectedFile):
                 self._replace(value)
 
         def done(_: object) -> None:
+            was_cancelled = self.cancel_event.is_set()
             self._busy(False)
-            counts: dict[str, int] = {}
-            for item in self.items:
-                counts[item.state] = counts.get(item.state, 0) + 1
-            self.status.setText(", ".join(f"{STATE_LABELS[k]}: {v}" for k, v in counts.items()))
+            prefix = "Cancelled. " if was_cancelled else ""
+            self.status.setText(prefix + self._summary())
 
         def failed(error: str) -> None:
             self._busy(False)
             self.status.setText(f"Collection stopped: {error}")
 
         tasks.start(work, done, failed, progress)
+
+    def _show_progress(self, value: BatchProgress) -> None:
+        if value.total <= 0:
+            return
+        self.progress.setValue(min(1000, value.done * 1000 // value.total))
+        parts = [
+            self.current_file,
+            f"{format_bytes(value.done)} of {format_bytes(value.total)}",
+        ]
+        if value.elapsed >= 1 and value.done > 0:
+            rate = value.done / value.elapsed
+            parts.append(f"{format_bytes(rate)}/s")
+            parts.append(f"about {format_duration((value.total - value.done) / rate)} left")
+        if not self.cancel_event.is_set():
+            self.status.setText(" · ".join(parts))
 
     def _replace(self, finished: CollectedFile) -> None:
         for index, item in enumerate(self.items):
@@ -425,6 +778,65 @@ class MainWindow(QMainWindow):
             self.status.setText(error)
 
         tasks.start(work, finished, failed)
+
+    # ------------------------------------------------------------ catalog status
+
+    def refresh_status(self) -> None:
+        """Identify already-hashed files again, so catalog changes made in the browser show."""
+        targets = [i for i in self.items if i.hashed is not None and i.inspection is not None]
+        if not targets:
+            self.status.setText("Collect files first; only hashed files can be refreshed.")
+            return
+        client = self.client()
+        if client is None:
+            return
+        self._busy(True, cancellable=True)
+        cancelled = self.cancel_event.is_set
+
+        def work(emit: Callable[[object], None]) -> object:
+            results: list[tuple[CollectedFile, IdentificationResult]] = []
+            errors: list[str] = []
+            try:
+                for index, item in enumerate(targets):
+                    if cancelled():
+                        break
+                    emit(index)
+                    assert item.hashed is not None and item.inspection is not None
+                    try:
+                        result = client.identify(
+                            item.hashed.fingerprint, item.path.name, item.inspection.technical
+                        )
+                    except (ApiError, UncertainOutcome) as exc:
+                        errors.append(f"{item.path.name}: {exc}")
+                        continue
+                    results.append((item, result))
+            finally:
+                client.close()
+            return Refreshed(results, errors)
+
+        def progress(value: object) -> None:
+            if isinstance(value, int):
+                self.progress.setValue((value + 1) * 1000 // len(targets))
+                self.status.setText(f"Refreshing {value + 1} of {len(targets)}…")
+
+        def done(value: object) -> None:
+            self._busy(False)
+            assert isinstance(value, Refreshed)
+            for item, result in value.results:
+                item.identification = result
+            self.refresh_table()
+            message = f"Refreshed {len(value.results)} of {len(targets)} file(s)."
+            if value.errors:
+                message += f" Failed: {'; '.join(value.errors[:3])}"
+                if len(value.errors) > 3:
+                    message += f" (and {len(value.errors) - 3} more)"
+            self.status.setText(message)
+
+        def failed(error: str) -> None:
+            self._busy(False)
+            self.status.setText(f"Refresh stopped: {error}")
+
+        tasks.start(work, done, failed, progress)
 
     # ------------------------------------------------------------ renaming
 
@@ -499,10 +911,22 @@ class MainWindow(QMainWindow):
                     item.message = f"Renamed to {rename.renamed_to.name}"
         self.refresh_table()
 
+    # ------------------------------------------------------------ catalog links
+
+    def _open_item(self, item: CollectedFile) -> bool:
+        file_id = catalog_file_id(item)
+        if file_id is None or not self.server_url:
+            return False
+        webbrowser.open(f"{self.server_url.rstrip('/')}/files/{file_id}")
+        return True
+
+    def _open_cell(self, row: int, _column: int) -> None:
+        item = self._item_at(row)
+        if item is not None and not self._open_item(item):
+            self.status.setText(f"{item.path.name} is not in the catalog yet; collect it first.")
+
     def open_in_catalog(self) -> None:
-        selected = [i for i in self.selected_items() if i.result is not None]
-        if not selected or not self.server_url:
-            return
-        result = selected[0].result
-        assert result is not None
-        webbrowser.open(f"{self.server_url.rstrip('/')}/files/{result.file_id}")
+        for item in self.selected_items():
+            if self._open_item(item):
+                return
+        self.status.setText("Select a collected file to open it in the catalog.")

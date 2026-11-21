@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from typing import override
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -306,6 +307,16 @@ class RenameDialog(QDialog):
         self._set_busy(False, f"Unexpected error: {error}")
 
     def _close(self) -> None:
+        self.reject()
+
+    @override
+    def reject(self) -> None:
+        """Every way of closing (button, Esc, title bar) comes here."""
+        if self.busy:
+            QMessageBox.information(
+                self, "Rename preview", "Wait for the current step to finish before closing."
+            )
+            return
         if any(i.state == "pending_report" for i in self.items):
             answer = QMessageBox.question(
                 self,
@@ -315,4 +326,4 @@ class RenameDialog(QDialog):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        self.accept()
+        super().reject()

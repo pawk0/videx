@@ -10,7 +10,13 @@ from typing import Literal
 from pydantic import TypeAdapter
 
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient, new_operation_id
-from videx_collector.hashing import FileChangedError, HashError, HashResult, hash_file
+from videx_collector.hashing import (
+    FileChangedError,
+    HashCancelled,
+    HashError,
+    HashResult,
+    hash_file,
+)
 from videx_collector.inspection import UNKNOWN, Inspection, InspectionError, inspect
 from videx_contracts.api.previews import (
     CollectionInput,
@@ -87,6 +93,9 @@ def collect_one(
     item = CollectedFile(path)
     try:
         item.hashed = hash_file(path, progress, cancelled)
+    except HashCancelled:
+        item.message = "Cancelled before it was saved."  # Stays queued for the next Collect.
+        return item
     except FileChangedError:
         item.state, item.message = "failed", "The file changed while it was read; try again."
         return item

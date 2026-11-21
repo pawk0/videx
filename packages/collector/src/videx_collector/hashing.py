@@ -24,6 +24,10 @@ class FileChangedError(HashError):
     """The file changed while it was being read; the result is discarded."""
 
 
+class HashCancelled(HashError):
+    """The caller cancelled hashing before the file was read completely."""
+
+
 @dataclass(frozen=True, slots=True)
 class LocalSnapshot:
     device: int
@@ -67,7 +71,7 @@ def hash_file(
                 if progress is not None:
                     progress(done, before.size)
                 if cancelled is not None and cancelled():
-                    raise HashError("cancelled")
+                    raise HashCancelled("cancelled")
         after = LocalSnapshot.of(path)
     except OSError as exc:
         raise HashError(str(exc)) from exc

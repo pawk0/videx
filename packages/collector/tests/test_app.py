@@ -4,14 +4,20 @@ from pathlib import Path
 
 import pytest
 from keyring.backends.fail import Keyring
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QLineEdit
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QCloseEvent
+from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
 
 from videx_collector import app
 from videx_collector.credentials import KeyStore
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import SettingsDialog
-from videx_collector.ui.main_window import MainWindow
+from videx_collector.ui.main_window import (
+    VIDEO_FILE_FILTER,
+    MainWindow,
+    format_bytes,
+    format_duration,
+)
 
 
 def test_entry_point_is_importable() -> None:
@@ -76,3 +82,77 @@ def test_batch_origin_is_validated_and_omits_empty_label(tmp_path: Path) -> None
     window.origin_label.setText("Page")
     [origin] = window.batch_origins()
     assert origin.origin.label == "Page" and not origin.associate_filename
+
+
+def make_window(tmp_path: Path) -> MainWindow:
+    _ = QApplication.instance() or QApplication([])
+    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
+    return MainWindow(KeyStore(backend=Keyring()), settings)
+
+
+def test_sorted_rows_still_map_to_their_files(tmp_path: Path) -> None:
+    for name in ("b.mkv", "a.mkv", "c.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path / "b.mkv", tmp_path / "a.mkv", tmp_path / "c.mkv"])
+    window.items[2].state = "failed"
+    window.refresh_table()
+    window.table.sortByColumn(1, Qt.SortOrder.AscendingOrder)  # Status: failed first.
+    window.table.selectRow(0)
+    assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
+    window.table.sortByColumn(0, Qt.SortOrder.DescendingOrder)
+    window.table.selectRow(0)
+    assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
+    window.table.selectRow(2)
+    window.remove_selected()
+    assert sorted(i.path.name for i in window.items) == ["b.mkv", "c.mkv"]
+
+
+def test_window_preferences_survive_a_restart(tmp_path: Path) -> None:
+    window = make_window(tmp_path)
+    window.subfolders.setChecked(True)
+    window.origin_kind.setCurrentIndex(window.origin_kind.findData("magnet"))
+    window.remember_origin("example.org")
+    window.close()
+    reopened = make_window(tmp_path)
+    assert reopened.subfolders.isChecked()
+    assert reopened.origin_kind.currentData() == "magnet"
+    assert reopened.recent_origins.stringList() == ["example.org"]
+
+
+def test_closing_with_unconfirmed_saves_asks_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    window.items[0].state = "uncertain"
+    asked: list[str] = []
+
+    def answer(*args: object) -> QMessageBox.StandardButton:
+        asked.append(str(args[2]))
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert not event.isAccepted() and "not confirmed" in asked[0]
+
+
+def test_formatting_helpers() -> None:
+    assert format_bytes(512) == "512 B"
+    assert format_bytes(4_200_000_000) == "4.2 GB"
+    assert format_duration(42) == "42 s"
+    assert format_duration(125) == "2 min 05 s"
+    assert format_duration(3 * 3600 + 60) == "3 h 01 min"
+    assert "*.mkv" in VIDEO_FILE_FILTER and "All files (*)" in VIDEO_FILE_FILTER
+
+
+def test_fit_columns_resizes_to_contents(tmp_path: Path) -> None:
+    (tmp_path / ("long " * 20 + ".mkv")).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.auto_size_columns = False  # As after restoring saved widths.
+    window.add_paths([tmp_path])
+    window.table.setColumnWidth(0, 20)
+    window.fit_columns()
+    assert window.table.columnWidth(0) > 100
