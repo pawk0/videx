@@ -9,6 +9,56 @@
   · Revision {{ file.revision }}
 </p>
 
+{% if not video %}
+<section class="panel" id="identify">
+  <h2>Identify this file</h2>
+  <p class="muted">Suggestions use name similarity and duration. They are hints, not proof; check before assigning.</p>
+  {% if matches %}
+  <table>
+    <thead><tr><th>Possible match</th><th></th><th>Why</th><th></th></tr></thead>
+    <tbody>
+    {% for m in matches %}
+    <tr>
+      <td class="wrap">{% if m.kind == "video" %}<a href="/videos/{{ m.id }}">{{ m.label }}</a>{% else %}<a href="/files/{{ m.id }}">{{ m.label }}</a>{% endif %}</td>
+      <td class="muted">{{ m.extra }}</td>
+      <td>{{ m.reasons | join(", ") }}</td>
+      <td>
+        {% if m.kind == "video" %}
+        <form method="post" action="/files/{{ file.id }}/assign" class="inline">
+          {{ hidden(user, file.revision) }}
+          <input type="hidden" name="video_id" value="{{ m.id }}">
+          <button type="submit">Assign to v{{ m.id }}</button>
+        </form>
+        {% elif not file.is_provisional %}
+        <form method="post" action="/actions/preview" class="inline">
+          {{ hidden(user) }}
+          <input type="hidden" name="action" value="merge_provisional"><input type="hidden" name="file_id" value="{{ m.id }}">
+          <input type="hidden" name="survivor_file_id" value="{{ file.id }}"><input type="hidden" name="back" value="/files/{{ file.id }}">
+          <label class="check"><input type="checkbox" name="confirmed" value="1" required> Same file</label>
+          <button type="submit">Preview merge into #{{ file.id }}</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">No possible matches found.</p>{% endif %}
+  <div class="actions">
+    <form method="post" action="/files/{{ file.id }}/assign" class="inline">
+      {{ hidden(user, file.revision) }}
+      <label>Video number <input name="video_id" inputmode="numeric" required size="6"></label>
+      <button type="submit">Assign</button>
+    </form>
+    <form method="post" action="/files/{{ file.id }}/assign-new" class="inline">
+      {{ hidden(user, file.revision) }}
+      <label>New video <input name="name" value="{{ new_video_name }}" required></label>
+      <button type="submit">Create and assign</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+
 <div class="cols">
   <section>
     <h2>Assessment</h2>

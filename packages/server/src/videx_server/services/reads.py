@@ -362,8 +362,60 @@ def suggest(
     limit: int = 20,
 ) -> list[r.Suggestion]:
     """Provisional ranking: name similarity plus duration; never authoritative."""
+    del byte_size
+    scored = _score(session, filename, duration_us, full_hash, exact)
+    return _ranked(scored, limit)
+
+
+type _Scored = tuple[float, int, str, list[str]]
+
+
+def _ranked(scored: list[_Scored], limit: int) -> list[r.Suggestion]:
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [
+        r.Suggestion.model_construct(kind=kind, id=item_id, reasons=reasons)  # pyrefly: ignore[bad-argument-type]
+        for _, item_id, kind, reasons in scored[:limit]
+    ]
+
+
+def suggest_for_file(session: Session, file: File, limit: int = 20) -> list[r.Suggestion]:
+    """Possible matches for an unassigned catalog file, from all its encountered names.
+
+    Each name is scored separately; a candidate keeps its best score and every reason any
+    name produced. The file itself is never suggested.
+    """
+    best: dict[tuple[str, int], _Scored] = {}
+    for name in q.filenames_of(session, file.id):
+        for score, item_id, kind, reasons in _score(
+            session, name, file.duration_us, file.full_hash, None
+        ):
+            if kind == "provisional_file" and item_id == file.id:
+                continue
+            key = (kind, item_id)
+            previous = best.get(key)
+            if previous is None:
+                best[key] = (score, item_id, kind, reasons)
+            else:
+                merged = previous[3] + [x for x in reasons if x not in previous[3]]
+                best[key] = (max(score, previous[0]), item_id, kind, merged)
+    return _ranked(list(best.values()), limit)
+
+
+def suggested_title(filename: str) -> str:
+    """A starting video name from a filename: extension and bracketed tags removed."""
+    stem, _ = split_extension(filename)
+    return " ".join(_TAG_RE.sub(" ", stem).split())
+
+
+def _score(
+    session: Session,
+    filename: str,
+    duration_us: int | None,
+    full_hash: str | None,
+    exact: File | None,
+) -> list[_Scored]:
     wanted = descriptive_name(filename)
-    scored: list[tuple[float, int, str, list[str]]] = []
+    scored: list[_Scored] = []
 
     names_by_video: dict[int, list[str]] = {}
     durations_by_video: dict[int, list[int]] = {}
@@ -400,7 +452,7 @@ def suggest(
     provisional = select(File).where(or_(File.full_hash.is_(None), File.byte_size.is_(None)))
     for file in session.scalars(provisional):
         reasons = []
-        if file.full_hash == full_hash:
+        if full_hash is not None and file.full_hash == full_hash:
             reasons.append("partial_hash_match")
         best = max(
             (similarity(wanted, descriptive_name(n)) for n in q.filenames_of(session, file.id)),
@@ -413,9 +465,4 @@ def suggest(
         if reasons:
             bonus = 1.0 if "partial_hash_match" in reasons else 0.0
             scored.append((best + bonus, file.id, "provisional_file", reasons))
-
-    scored.sort(key=lambda item: (-item[0], item[1]))
-    return [
-        r.Suggestion.model_construct(kind=kind, id=item_id, reasons=reasons)  # pyrefly: ignore[bad-argument-type]
-        for _, item_id, kind, reasons in scored[:limit]
-    ]
+    return scored

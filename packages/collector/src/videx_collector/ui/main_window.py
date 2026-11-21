@@ -42,6 +42,7 @@ from videx_collector.renaming import RenameItem
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
 from videx_contracts.api.previews import CollectionOrigin
+from videx_contracts.api.resources import Suggestion
 from videx_contracts.common import OriginInput
 
 STATE_LABELS = {
@@ -54,6 +55,16 @@ STATE_LABELS = {
 }
 COLUMNS = ["File", "Status", "Catalog", "Identification", "Details"]
 ORIGIN_KIND_LABELS = {"website": "Website name", "url": "Web URL", "magnet": "Magnet link"}
+
+
+def suggestions_tooltip(suggestions: list[Suggestion]) -> str:
+    lines = [
+        f"{'Video v' if s.kind == 'video' else 'Provisional file #'}{s.id}: "
+        + ", ".join(r.replace("_", " ") for r in s.reasons)
+        for s in suggestions
+    ]
+    lines.append("Use Open in catalog to review and assign.")
+    return "\n".join(lines)
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,6 +263,7 @@ class MainWindow(QMainWindow):
             if item.result is not None:
                 catalog = f"#{item.result.file_id}"
             hint = ""
+            hint_tip = ""
             if item.identification is not None:
                 ident = item.identification
                 if ident.exact_match is not None:
@@ -263,6 +275,7 @@ class MainWindow(QMainWindow):
                     )
                 elif ident.suggestions:
                     hint = f"{len(ident.suggestions)} possible match(es)"
+                    hint_tip = suggestions_tooltip(ident.suggestions)
                 if ident.identity_hint.status not in ("absent", "consistent"):
                     hint += f" · tag {ident.identity_hint.status}"
             details = "; ".join([m for m in [item.message, *item.warnings] if m])
@@ -270,7 +283,8 @@ class MainWindow(QMainWindow):
                 [item.path.name, STATE_LABELS[item.state], catalog, hint, details]
             ):
                 cell = QTableWidgetItem(value)
-                cell.setToolTip(str(item.path) if col == 0 else value)
+                tip = str(item.path) if col == 0 else ((hint_tip or value) if col == 3 else value)
+                cell.setToolTip(tip)
                 self.table.setItem(row, col, cell)
         self.table.resizeColumnsToContents()
 

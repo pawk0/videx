@@ -220,6 +220,54 @@ def test_origin_forms_edit_correct_and_link_names(client: TestClient, api: Api) 
     assert corrected["filenames"] == ["b.mkv"]
 
 
+def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="Sunset Over Lake")["video_id"]
+    api.mutate(
+        "POST",
+        "/files",
+        fingerprint=fingerprint(),
+        technical=technical(),
+        filenames=["Sunset Over Lake [1080p].mkv"],
+        video_id=video,
+    )
+    loose = api.mutate("POST", "/files", filenames=["sunset over lake [720p].mp4"])["file_id"]
+    csrf = sign_in(client)
+
+    page = client.get(f"/files/{loose}").text
+    assert "Identify this file" in page
+    assert f"Assign to v{video}" in page
+    assert 'value="sunset over lake"' in page  # Suggested new-video name, tags removed.
+
+    def post(path: str, **data: str) -> None:
+        body = {
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "expected_revision": str(api.file(loose)["revision"]),
+        }
+        response = client.post(path, data={**body, **data}, follow_redirects=False)
+        assert response.status_code == 303, response.text
+
+    post(f"/files/{loose}/assign", video_id=str(video))
+    assert api.file(loose)["video_id"] == video
+    assert "Identify this file" not in client.get(f"/files/{loose}").text
+
+    other = api.mutate("POST", "/files", filenames=["Brand new clip.mkv"])["file_id"]
+    body = {
+        "csrf_token": csrf,
+        "operation_id": str(uuid.uuid4()),
+        "expected_revision": str(api.file(other)["revision"]),
+        "name": "Brand new clip",
+    }
+    response = client.post(f"/files/{other}/assign-new", data=body, follow_redirects=False)
+    assert response.status_code == 303, response.text
+    new_video = api.file(other)["video_id"]
+    assert new_video is not None and api.video(new_video)["name"] == "Brand new clip"
+    # Resending the same operation replays it instead of creating a second video.
+    again = client.post(f"/files/{other}/assign-new", data=body, follow_redirects=False)
+    assert again.status_code == 303
+    assert api.file(other)["video_id"] == new_video
+
+
 def test_videos_have_no_origins(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="V")["video_id"]
     assert "origins" not in api.video(video)

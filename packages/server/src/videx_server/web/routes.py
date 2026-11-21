@@ -28,6 +28,7 @@ from videx_contracts.common import (
     CLIP_CLASSIFICATIONS,
     DERIVATION_TYPES,
     ORIGIN_KINDS,
+    NonBlank,
     format_timestamp,
 )
 from videx_contracts.wire import canonical_value
@@ -635,6 +636,14 @@ FILE_VIEWS: dict[str, dict[str, Any]] = {
 }
 
 
+MATCH_REASONS = {
+    "title_similarity": "similar to the video title",
+    "filename_similarity": "similar to a known filename",
+    "duration_similarity": "similar duration",
+    "partial_hash_match": "same hash as the provisional record",
+}
+
+
 @router.get("/files")
 async def files_page(request: Request) -> Response:
     user = await run_in_threadpool(require_user, request)
@@ -727,7 +736,33 @@ async def file_page(request: Request, file_id: int) -> Response:
             if file.video_id is None
             else [f for f in files.files_of_video(session, file.video_id) if f.id != file.id]
         )
+        matches: list[dict[str, object]] = []
+        new_video_name = ""
+        if file.video_id is None:
+            for suggestion in reads.suggest_for_file(session, file):
+                if suggestion.kind == "video":
+                    video = q.get_video(session, suggestion.id)
+                    label = f"v{video.id} {video.name}"
+                    count = len(files.files_of_video(session, video.id))
+                    extra = f"{count} file{'s' if count != 1 else ''}"
+                else:
+                    other = q.get_file(session, suggestion.id)
+                    label = f"#{other.id} {(q.filenames_of(session, other.id) or [''])[0]}"
+                    extra = "provisional record"
+                matches.append(
+                    {
+                        "kind": suggestion.kind,
+                        "id": suggestion.id,
+                        "label": label,
+                        "extra": extra,
+                        "reasons": [MATCH_REASONS.get(x, x) for x in suggestion.reasons],
+                    }
+                )
+            names = q.filenames_of(session, file.id)
+            new_video_name = reads.suggested_title(names[0]) if names else ""
         return {
+            "matches": matches,
+            "new_video_name": new_video_name,
             "file": detail,
             "video": None if file.video_id is None else q.get_video(session, file.video_id),
             "parents": parents,
@@ -739,6 +774,68 @@ async def file_page(request: Request, file_id: int) -> Response:
 
     context = await read(request, load)
     return render(request, "file.html", user, context)
+
+
+@router.post("/files/{file_id}/assign")
+async def file_assign(request: Request, file_id: int) -> Response:
+    """Assign an unidentified file to an existing video (a one-field file edit)."""
+    _, form = await checked_form(request)
+    video_id = form.integer("video_id")
+    if video_id is None:
+        raise _field_error("video_id", "is required")
+    command = build(
+        c.FileEdit,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "video_id": video_id,
+        },
+    )
+    await mutate(
+        request,
+        "file.edit.v1",
+        {"file_id": file_id},
+        command,
+        lambda session: files.edit_file(session, file_id, command),
+    )
+    return see_other(f"/files/{file_id}")
+
+
+class AssignNewVideo(c.RevisionedMutation):
+    """Browser-only: create a video and assign the file to it in one transaction."""
+
+    name: NonBlank
+
+
+@router.post("/files/{file_id}/assign-new")
+async def file_assign_new(request: Request, file_id: int) -> Response:
+    _, form = await checked_form(request)
+    command = build(
+        AssignNewVideo,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "name": form.get("name") or "",
+        },
+    )
+
+    def apply(session: Session) -> JsonValue:
+        created = videos.create_video(
+            session, c.VideoCreate(operation_id=command.operation_id, name=command.name)
+        )
+        assert isinstance(created, dict)
+        video_id = created["video_id"]
+        assert isinstance(video_id, int)
+        edit = c.FileEdit(
+            operation_id=command.operation_id,
+            expected_revision=command.expected_revision,
+            video_id=video_id,
+        )
+        files.edit_file(session, file_id, edit)
+        return {"video_id": video_id, "file_id": file_id}
+
+    await mutate(request, "web.file.assign_new_video.v1", {"file_id": file_id}, command, apply)
+    return see_other(f"/files/{file_id}")
 
 
 @router.post("/files/{file_id}/edit")
