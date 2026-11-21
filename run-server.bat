@@ -29,6 +29,7 @@ if errorlevel 1 (
 set "VIDEX_PREVIEW_ACTIVE_KID=k1"
 set "VIDEX_PREVIEW_KEYS_FILE=%DATA%\preview-keys.json"
 set "VIDEX_DATABASE=%DATA%\videx.sqlite3"
+set "VIDEX_LOG_FILE=%DATA%\videx.log"
 if not defined VIDEX_PORT set "VIDEX_PORT=8000"
 
 echo.
@@ -37,6 +38,7 @@ echo  Videx server
 echo  URL:      http://127.0.0.1:%VIDEX_PORT%/
 echo  API key:  %VIDEX_API_KEY%
 echo  Database: %VIDEX_DATABASE%
+echo  Log file: %VIDEX_LOG_FILE%
 echo  The key changes on every run. Close this window to stop.
 echo ============================================================
 echo.

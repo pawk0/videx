@@ -13,6 +13,8 @@ Optional:
 - ``VIDEX_NAMING_CONFIG``: JSON resolution table replacing the built-in one.
 - ``VIDEX_FORWARDED_ALLOW_IPS`` (``127.0.0.1``): proxies trusted for forwarded headers.
 - ``VIDEX_COOKIE_SECURE`` (``auto``): ``auto`` follows the request scheme; or ``true``/``false``.
+- ``VIDEX_LOG_LEVEL`` (``INFO``): ``DEBUG``, ``INFO``, ``WARNING``, or ``ERROR``.
+- ``VIDEX_LOG_FILE``: also write logs to this file, rotated at 10 MB (five old files kept).
 """
 
 import base64
@@ -23,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, cast
 
+from videx_server.logs import LOG_LEVELS
 from videx_server.naming.config import DEFAULT_NAMING, NamingConfig, load_naming_config
 
 MIN_API_KEY_LENGTH = 32
@@ -47,6 +50,8 @@ class Settings:
     naming: NamingConfig = DEFAULT_NAMING
     forwarded_allow_ips: str = "127.0.0.1"
     cookie_secure: CookieSecure = "auto"
+    log_level: str = "INFO"
+    log_file: Path | None = None
 
     def __post_init__(self) -> None:
         if len(self.api_key) < MIN_API_KEY_LENGTH:
@@ -60,6 +65,8 @@ class Settings:
                 raise ConfigError(f"preview key {kid!r} must be at least 32 bytes")
         if not 0 < self.port < 65536:
             raise ConfigError("VIDEX_PORT must be a TCP port number")
+        if self.log_level not in LOG_LEVELS:
+            raise ConfigError(f"VIDEX_LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
@@ -84,6 +91,9 @@ class Settings:
         cookie_secure = env.get("VIDEX_COOKIE_SECURE", "auto")
         if cookie_secure not in ("auto", "true", "false"):
             raise ConfigError("VIDEX_COOKIE_SECURE must be auto, true, or false")
+        log_file = env.get("VIDEX_LOG_FILE")
+        if log_file and not Path(log_file).parent.is_dir():
+            raise ConfigError("VIDEX_LOG_FILE must be in an existing directory")
         return cls(
             api_key=api_key,
             preview_active_kid=required("VIDEX_PREVIEW_ACTIVE_KID"),
@@ -94,6 +104,8 @@ class Settings:
             naming=naming,
             forwarded_allow_ips=env.get("VIDEX_FORWARDED_ALLOW_IPS", "127.0.0.1"),
             cookie_secure=cookie_secure,
+            log_level=env.get("VIDEX_LOG_LEVEL", "INFO").upper(),
+            log_file=Path(log_file) if log_file else None,
         )
 
 

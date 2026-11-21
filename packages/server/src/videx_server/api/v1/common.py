@@ -13,6 +13,7 @@ from pydantic import BaseModel, JsonValue, ValidationError
 from videx_contracts import API_PREFIX
 from videx_server.auth.credentials import keys_match
 from videx_server.errors import ApiError
+from videx_server.logs import auth_log, client_address
 from videx_server.receipts.canonical import JsonInputError, parse_strict_json
 from videx_server.receipts.store import MutationOutcome
 from videx_server.services.context import Services
@@ -35,6 +36,9 @@ def require_api_key(
     if scheme.lower() != "bearer" or not credential:
         raise ApiError(401, "authentication_required", "An API key is required.", headers=challenge)
     if not keys_match(credential.strip(), services.settings.api_key):
+        auth_log.warning(
+            "Rejected API key from %s for %s", client_address(request), request.url.path
+        )
         raise ApiError(
             401,
             "invalid_credentials",

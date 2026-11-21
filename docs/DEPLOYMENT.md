@@ -29,8 +29,22 @@ Supply the server's listening port and API key (at least 32 characters) through 
 | `VIDEX_NAMING_CONFIG` | built-in table | Optional JSON resolution table (`version`, `tolerance`, `resolutions`); back it up with the database. |
 | `VIDEX_FORWARDED_ALLOW_IPS` | `127.0.0.1` | Proxy addresses trusted for `X-Forwarded-Proto`/`-For`; set to Caddy's address. |
 | `VIDEX_COOKIE_SECURE` | `auto` | `auto` marks the session cookie Secure when the (forwarded) scheme is HTTPS; `true`/`false` force it. |
+| `VIDEX_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. |
+| `VIDEX_LOG_FILE` | none | Also write logs to this file (its directory must exist); rotated at 10 MB, five old files kept. |
 
 Schema migrations run automatically when the server starts. The browser catalog loads HTMX from `unpkg.com`; pages and forms still work without it.
+
+## Logging
+
+The server logs to stderr, and also to `VIDEX_LOG_FILE` when set. Each line has a timestamp, level, and logger name:
+
+- `videx.server`: version, database path, schema migration, preview signing key ID, naming table version, and listening address at startup; startup failures.
+- `videx.http`: one line per request with client address, method, path, status, duration, and request ID. Static files are logged only at `DEBUG`. The same request ID is returned in the `X-Request-ID` header and in JSON error envelopes.
+- `videx.auth`: rejected API keys and failed browser sign-ins, with the client address. Behind Caddy, the address is the original client only when `VIDEX_FORWARDED_ALLOW_IPS` trusts the proxy.
+- `videx.api`: unhandled errors with tracebacks.
+- `uvicorn` and `uvicorn.error`: server start and stop.
+
+Logs never contain request bodies, query strings, API keys, cookies, or tokens. Under systemd, stderr goes to the journal, so `VIDEX_LOG_FILE` is optional there.
 
 The configured server address and key are entered through the collector settings described under [Access and credentials](DESIGN.md#access-and-credentials).
 

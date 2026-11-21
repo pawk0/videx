@@ -37,6 +37,7 @@ from videx_server.api.v1.common import validation_failure
 from videx_server.auth import credentials as cred
 from videx_server.db.models import File
 from videx_server.errors import ApiError
+from videx_server.logs import auth_log, client_address
 from videx_server.previews.tokens import peek_payload
 from videx_server.receipts.store import command_digest, run_mutation
 from videx_server.services import actions, browse, files, origins, reads, videos
@@ -303,6 +304,7 @@ async def sign_in(request: Request) -> Response:
     if not value or not cred.csrf_matches(expected, form.get("csrf_token") or ""):
         raise ApiError(403, "csrf_failed", "The sign-in form expired; reload it and try again.")
     if not cred.keys_match(form.get("api_key") or "", services.settings.api_key):
+        auth_log.warning("Rejected browser sign-in from %s", client_address(request))
         return render(
             request,
             "sign_in.html",
