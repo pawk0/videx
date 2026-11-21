@@ -32,7 +32,7 @@ Supply the server's listening port and API key (at least 32 characters) through 
 | `VIDEX_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. |
 | `VIDEX_LOG_FILE` | none | Also write logs to this file (its directory must exist); rotated at 10 MB, five old files kept. |
 
-Schema migrations run automatically when the server starts. The browser catalog loads HTMX from `unpkg.com`; pages and forms still work without it.
+Schema migrations run automatically when the server starts. The browser catalog serves its own copy of HTMX (`/static/htmx.min.js`), so it needs no internet access; pages and forms still work without JavaScript.
 
 ## Logging
 
