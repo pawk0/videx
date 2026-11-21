@@ -12,7 +12,7 @@
 
 <h2>Files</h2>
 <table>
-  <thead><tr><th>File</th><th>Assessment</th><th>Resolution</th><th>Codec</th><th>Duration</th><th>Size</th><th>Flaws</th></tr></thead>
+  <thead><tr><th>File</th><th>Assessment</th><th>Resolution</th><th>Codec</th><th>Duration</th><th>Size</th><th>Flaws</th><th></th></tr></thead>
   <tbody>
   {% for f in files %}
   <tr class="a-{{ f.assessment }}">
@@ -23,8 +23,14 @@
     <td>{{ f.technical.duration_us | duration }}</td>
     <td>{{ f.fingerprint.byte_size | size }}</td>
     <td class="wrap">{{ f.flaws or "" }}</td>
+    <td>
+      <form method="post" action="/videos/{{ video.id }}/files/{{ f.id }}/unassign" class="inline">
+        {{ hidden(user, f.revision) }}
+        <button type="submit" class="danger small" title="Detach file #{{ f.id }} from this video" aria-label="Detach file #{{ f.id }} from this video">✕</button>
+      </form>
+    </td>
   </tr>
-  {% else %}<tr><td colspan="7" class="muted">No files assigned.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="8" class="muted">No files assigned.</td></tr>{% endfor %}
   </tbody>
 </table>
 

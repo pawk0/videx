@@ -879,6 +879,28 @@ async def file_assign(request: Request, file_id: int) -> Response:
     return see_other(f"/files/{file_id}")
 
 
+@router.post("/videos/{video_id}/files/{file_id}/unassign")
+async def file_unassign(request: Request, video_id: int, file_id: int) -> Response:
+    """Detach a file from its video (a one-field file edit clearing ``video_id``)."""
+    _, form = await checked_form(request)
+    command = build(
+        c.FileEdit,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "video_id": None,
+        },
+    )
+    await mutate(
+        request,
+        "file.edit.v1",
+        {"file_id": file_id},
+        command,
+        lambda session: files.edit_file(session, file_id, command),
+    )
+    return see_other(f"/videos/{video_id}")
+
+
 class AssignNewVideo(c.RevisionedMutation):
     """Browser-only: create a video and assign the file to it in one transaction."""
 

@@ -251,6 +251,12 @@ def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Ap
     assert api.file(loose)["video_id"] == video
     assert "Identify this file" not in client.get(f"/files/{loose}").text
 
+    assert f'action="/videos/{video}/files/{loose}/unassign"' in client.get(f"/videos/{video}").text
+    post(f"/videos/{video}/files/{loose}/unassign")
+    assert api.file(loose)["video_id"] is None
+    assert f"/files/{loose}/unassign" not in client.get(f"/videos/{video}").text
+    post(f"/files/{loose}/assign", video_id=str(video))
+
     other = api.mutate("POST", "/files", filenames=["Brand new clip.mkv"])["file_id"]
     body = {
         "csrf_token": csrf,
