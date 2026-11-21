@@ -32,7 +32,7 @@ def test_hash_detects_change_during_read(tmp_path: Path) -> None:
         del done, total
         if not changed:
             changed.append(True)
-            with open(path, "ab") as handle:
+            with path.open("ab") as handle:
                 handle.write(b"more")
 
     with pytest.raises(FileChangedError):
@@ -95,7 +95,7 @@ def test_expand_selection(tmp_path: Path) -> None:
 def test_base_url_normalization() -> None:
     assert normalize_base_url(" https://videx.lan/ ") == "https://videx.lan"
     assert normalize_base_url("http://192.168.1.10:8000") == "http://192.168.1.10:8000"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="must start with http"):
         normalize_base_url("videx.lan")
 
 

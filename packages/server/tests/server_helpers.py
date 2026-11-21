@@ -42,8 +42,7 @@ class Api:
         self.headers = {"Authorization": f"Bearer {API_KEY}"}
 
     def get(self, path: str, **params: Any) -> Any:
-        response = self.client.get(f"/api/v1{path}", params=params, headers=self.headers)
-        return response
+        return self.client.get(f"/api/v1{path}", params=params, headers=self.headers)
 
     def send(self, method: str, path: str, body: dict[str, Any]) -> Any:
         return self.client.request(method, f"/api/v1{path}", json=body, headers=self.headers)

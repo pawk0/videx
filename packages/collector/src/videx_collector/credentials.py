@@ -37,7 +37,7 @@ class KeyStore:
         if self.backend is None:
             try:
                 self.backend = keyring.get_keyring()
-            except Exception:  # A misconfigured backend must not break startup.
+            except Exception:  # noqa: BLE001 — a misconfigured backend must not break startup.
                 self.backend = None
 
     @property

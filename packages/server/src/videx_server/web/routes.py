@@ -152,7 +152,7 @@ class Form:
     def text(self, name: str) -> str | None:
         """A text field where an empty value means null."""
         value = self.get(name)
-        return value if value else None
+        return value or None
 
     def all(self, name: str) -> list[str]:
         return [v for v in self._data.getlist(name) if isinstance(v, str)]

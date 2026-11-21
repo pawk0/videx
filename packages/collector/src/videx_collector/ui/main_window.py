@@ -139,7 +139,8 @@ def catalog_file_id(item: CollectedFile) -> int | None:
 
 
 def explorer_path(path: Path) -> str:
-    return os.path.normpath(os.path.abspath(path))
+    # absolute(), not resolve(): Explorer should select the path the user sees, not a link target.
+    return os.path.normpath(path.absolute())
 
 
 def reveal_in_file_manager(path: Path) -> None:
@@ -149,7 +150,7 @@ def reveal_in_file_manager(path: Path) -> None:
         # ignore it and open Documents instead.
         subprocess.Popen(f'explorer /select,"{explorer_path(path)}"')
     elif sys.platform == "darwin":
-        subprocess.Popen(["open", "-R", str(path)])
+        subprocess.Popen(["open", "-R", str(path)])  # noqa: S607 — macOS system tool on PATH
     else:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
@@ -889,7 +890,7 @@ class MainWindow(QMainWindow):
         assert source.result is not None and source.hashed is not None
         try:
             names = client.restorable_filenames(source.result.file_id)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — any failure becomes a dialog, not a crash.
             QMessageBox.warning(self, "Videx", f"Could not load rename history: {exc}")
             return
         names = [n for n in names if n != source.path.name]

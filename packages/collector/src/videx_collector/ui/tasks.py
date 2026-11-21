@@ -24,7 +24,7 @@ class Task(QRunnable):
     def run(self) -> None:
         try:
             result = self.fn(self.signals.progress.emit)
-        except Exception as exc:  # Surface unexpected failures instead of losing them.
+        except Exception as exc:  # noqa: BLE001 — surface unexpected failures, don't lose them.
             self.signals.failed.emit(f"{type(exc).__name__}: {exc}")
             return
         self.signals.finished.emit(result)

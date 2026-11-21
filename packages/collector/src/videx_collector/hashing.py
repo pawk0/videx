@@ -4,7 +4,6 @@ A snapshot records filesystem identity, size, and modification time. It stays in
 memory only and is compared before each local rename instead of re-hashing.
 """
 
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,7 +36,7 @@ class LocalSnapshot:
 
     @classmethod
     def of(cls, path: Path) -> LocalSnapshot:
-        st = os.stat(path)
+        st = path.stat()
         return cls(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
     def matches(self, path: Path) -> bool:
@@ -64,7 +63,7 @@ def hash_file(
         before = LocalSnapshot.of(path)
         hasher = blake3.blake3(max_threads=blake3.blake3.AUTO)
         done = 0
-        with open(path, "rb") as handle:
+        with path.open("rb") as handle:
             while chunk := handle.read(CHUNK_SIZE):
                 hasher.update(chunk)
                 done += len(chunk)

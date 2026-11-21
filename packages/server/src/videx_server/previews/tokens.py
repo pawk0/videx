@@ -16,7 +16,7 @@ from pydantic import JsonValue
 from videx_server.errors import ApiError
 from videx_server.receipts.canonical import canonical_json, parse_strict_json
 
-TOKEN_VERSION = "vx1"
+TOKEN_VERSION = "vx1"  # noqa: S105 — a format tag, not a secret
 
 
 def _b64encode(data: bytes) -> str:

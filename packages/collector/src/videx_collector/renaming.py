@@ -68,7 +68,7 @@ def destination_occupied(source: Path, destination: Path) -> bool:
         return False
     try:
         # A case-only rename on a case-insensitive filesystem points at the same file.
-        return not os.path.samefile(source, destination)
+        return not source.samefile(destination)
     except OSError:
         return True
 
@@ -78,7 +78,7 @@ def rename_no_replace(source: Path, destination: Path) -> None:
     if destination_occupied(source, destination):
         raise FileExistsError(errno.EEXIST, "destination exists", str(destination))
     if os.name == "nt":
-        os.rename(source, destination)  # Windows refuses to replace an existing file.
+        source.rename(destination)  # Windows refuses to replace an existing file.
         return
     try:
         os.link(source, destination)  # Fails atomically when the destination exists.
@@ -86,9 +86,9 @@ def rename_no_replace(source: Path, destination: Path) -> None:
         raise
     except OSError:
         # Filesystems without hard links: the check above leaves a small accepted race.
-        os.rename(source, destination)
+        source.rename(destination)
         return
-    os.unlink(source)
+    source.unlink()
 
 
 @dataclass
