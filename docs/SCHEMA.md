@@ -1,6 +1,6 @@
 # Videx — database schema
 
-Status: agreed schema for the initial version; not yet implemented as models or migrations.
+Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration.
 
 Last updated: 2026-11-21
 

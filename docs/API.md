@@ -1,6 +1,6 @@
 # Videx — API contracts
 
-Status: agreed API contracts for the initial version; not yet implemented. Remaining implementation specifications are listed in section 12.
+Status: agreed API contracts for the initial version; implemented as Pydantic models in `packages/contracts` and routes in `packages/server`. Section 12 points to the follow-on specifications written alongside the code.
 
 Last updated: 2026-11-21
 
@@ -479,10 +479,10 @@ The routes, payloads, token format, retry behavior, and confirmation boundaries 
 
 The following are deliberately left to specifications written alongside the relevant implementation work, not prerequisites for starting it:
 
-- Collector metadata extraction: inspection-tool field mapping, duration precedence, and unusual rotation handling.
-- Filename parsing: recognizing existing identity, resolution, codec, `[vertical]`, and `[clip]` tags and isolating the original descriptive name.
-- Suggestion ranking and thresholds, refined using real filenames and metadata.
-- Browser screens and filters.
-- Operational configuration: environment-variable names and defaults for the port, API key, database location, and naming configuration, plus service setup.
+- Collector metadata extraction: inspection-tool field mapping, duration precedence, and unusual rotation handling. Written in the `videx_collector.inspection` module docstring (ffprobe).
+- Filename parsing: recognizing existing identity, resolution, codec, `[vertical]`, and `[clip]` tags and isolating the original descriptive name. Implemented in `videx_contracts.tags` (identity tags) and `videx_server.naming.engine` (descriptive tags).
+- Suggestion ranking and thresholds, refined using real filenames and metadata. A first provisional ranking (name similarity and duration within 2% or 2 seconds) is in `videx_server.services.reads.suggest`.
+- Browser screens and filters. First version: videos, clips without a source, all files, unidentified, needs upgrade, rejected, and provisional views.
+- Operational configuration: environment-variable names and defaults for the port, API key, database location, and naming configuration, plus service setup. Listed in [deployment notes](DEPLOYMENT.md#configuration).
 
 They must preserve the contracts and behavior above rather than silently reinterpret them; a needed contract change is an explicit, versioned revision of this document.

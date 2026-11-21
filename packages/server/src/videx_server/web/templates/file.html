@@ -1,0 +1,187 @@
+{% extends "base.html" %}
+{% from "macros.html" import hidden, origin_list with context %}
+{% set pv = file.technical.primary_video %}
+{% block title %}File #{{ file.id }}{% endblock %}
+{% block content %}
+<h1>File #{{ file.id }} {% if file.is_provisional %}<span class="tag">provisional</span>{% endif %}</h1>
+<p>
+  {% if video %}Video: <a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% else %}<span class="muted">Unidentified (no video assigned)</span>{% endif %}
+  · Revision {{ file.revision }}
+</p>
+
+<div class="cols">
+  <section>
+    <h2>Assessment</h2>
+    <form method="post" action="/files/{{ file.id }}/assessment" class="inline">
+      {{ hidden(user, file.revision) }}
+      <select name="assessment">
+        {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == file.assessment %}selected{% endif %}>{{ a }}</option>{% endfor %}
+      </select>
+      <button type="submit">Set</button>
+    </form>
+    <p class="muted">Changes only this file. Use the actions below for replacements.</p>
+    {% if file.flaws %}<h3>Flaws</h3><p class="notes">{{ file.flaws }}</p>{% endif %}
+    {% if file.notes %}<h3>Notes</h3><p class="notes">{{ file.notes }}</p>{% endif %}
+  </section>
+  <section>
+    <h2>Fingerprint</h2>
+    <dl>
+      <dt>Algorithm</dt><dd>{{ file.fingerprint.hash_algorithm or "—" }}</dd>
+      <dt>Hash</dt><dd><code class="wrap">{{ file.fingerprint.full_hash or "—" }}</code></dd>
+      <dt>Size</dt><dd>{{ file.fingerprint.byte_size | size }}</dd>
+    </dl>
+    <h2>Technical</h2>
+    <dl>
+      <dt>Duration</dt><dd>{{ file.technical.duration_us | duration }}</dd>
+      <dt>Container</dt><dd>{{ file.technical.container or "—" }}</dd>
+      <dt>Codec</dt><dd>{{ pv.video_codec or "—" }}</dd>
+      <dt>Dimensions</dt><dd>{% if pv.width %}{{ pv.width }}×{{ pv.height }}{% else %}—{% endif %}</dd>
+      <dt>Scan</dt><dd>{{ pv.scan_type or "unknown" }}</dd>
+      <dt>Bitrate</dt><dd>{% if file.technical.bitrate_bps %}{{ "{:,}".format(file.technical.bitrate_bps) }} bit/s{% else %}—{% endif %}</dd>
+      <dt>Derivation</dt><dd>{{ file.derivation_type or "—" }}</dd>
+    </dl>
+  </section>
+</div>
+
+<h2>Encountered filenames</h2>
+<ul class="names">{% for n in file.filenames %}<li><code>{{ n }}</code></li>{% else %}<li class="muted">None recorded.</li>{% endfor %}</ul>
+<details class="panel">
+  <summary>Add filenames</summary>
+  <form method="post" action="/files/{{ file.id }}/filenames">
+    {{ hidden(user, file.revision) }}
+    <textarea name="filenames" rows="2" placeholder="One basename per line"></textarea>
+    <button type="submit">Add</button>
+  </form>
+</details>
+
+<h2>Origins</h2>
+{{ origin_list("files", file.id, file.revision, file.origins, user) }}
+<details class="panel">
+  <summary>Attach origin</summary>
+  <form method="post" action="/files/{{ file.id }}/origins" class="grid">
+    {{ hidden(user, file.revision) }}
+    <label>Kind <select name="kind">{% for k in ORIGIN_KINDS %}<option>{{ k }}</option>{% endfor %}</select></label>
+    <label class="full">Value <input name="value" required></label>
+    <label>Label <input name="label"></label>
+    <label class="full">Notes <textarea name="notes" rows="2"></textarea></label>
+    {% if file.filenames %}
+    <fieldset class="full"><legend>Names encountered at this origin</legend>
+      {% for n in file.filenames %}<label class="check"><input type="checkbox" name="filenames" value="{{ n }}"> {{ n }}</label>{% endfor %}
+    </fieldset>
+    {% endif %}
+    <button type="submit">Attach</button>
+  </form>
+</details>
+
+<h2>Parents</h2>
+{% for parent in parents %}
+<div class="parent">
+  <p><a href="/files/{{ parent.id }}">#{{ parent.id }}</a> · {{ parent.assessment }} · {{ (parent.filenames or [""])[0] }}</p>
+  {% if parent.flaws %}<p class="muted">Parent's flaws (context only): {{ parent.flaws }}</p>{% endif %}
+  {% if parent.origins %}
+  <p class="muted">Parent's origins (belong to the parent):</p>
+  {{ origin_list("files", parent.id, parent.revision, parent.origins, user, editable=False) }}
+  {% endif %}
+</div>
+{% else %}<p class="muted">No known parent files.</p>{% endfor %}
+
+{% if children %}
+<h2>Derived files</h2>
+<ul>{% for ch in children %}<li><a href="/files/{{ ch.id }}">#{{ ch.id }}</a> · {{ ch.derivation_type }} · {{ ch.assessment }}</li>{% endfor %}</ul>
+{% endif %}
+
+{% if events %}
+<h2>Rename history</h2>
+<table>
+  <thead><tr><th>Completed</th><th>From</th><th>To</th></tr></thead>
+  <tbody>{% for e in events %}<tr><td>{{ e.completed_at | ts }}</td><td class="wrap"><code>{{ e.previous_filename }}</code></td><td class="wrap"><code>{{ e.new_filename }}</code></td></tr>{% endfor %}</tbody>
+</table>
+{% endif %}
+
+<h2>Actions</h2>
+<div class="actions">
+  {% if siblings %}
+  <form method="post" action="/actions/preview" class="panel">
+    {{ hidden(user) }}
+    <input type="hidden" name="action" value="replace"><input type="hidden" name="file_id" value="{{ file.id }}">
+    <input type="hidden" name="back" value="/files/{{ file.id }}">
+    <label>Replace with
+      <select name="replacement_file_id">
+        {% for sib in siblings %}<option value="{{ sib.id }}">#{{ sib.id }} · {{ sib.assessment }} · {{ sibling_names[sib.id] }}</option>{% endfor %}
+      </select>
+    </label>
+    <button type="submit">Preview replacement</button>
+  </form>
+  {% endif %}
+  {% if file.derivation_type == "reencode" and file.parent_file_ids|length == 1 %}
+  <form method="post" action="/actions/preview" class="panel">
+    {{ hidden(user) }}
+    <input type="hidden" name="action" value="keep_encode_supersede_source"><input type="hidden" name="file_id" value="{{ file.id }}">
+    <input type="hidden" name="back" value="/files/{{ file.id }}">
+    <p>Keep this encode and mark its source superseded.</p>
+    <button type="submit">Preview</button>
+  </form>
+  {% endif %}
+  <form method="post" action="/actions/preview" class="panel">
+    {{ hidden(user) }}
+    <input type="hidden" name="action" value="{{ 'complete_fingerprint' if file.is_provisional else 'correct_fingerprint' }}">
+    <input type="hidden" name="file_id" value="{{ file.id }}"><input type="hidden" name="back" value="/files/{{ file.id }}">
+    <p>{% if file.is_provisional %}Complete the fingerprint{% else %}Correct a manually entered fingerprint mistake{% endif %}</p>
+    <label>Hash <input name="full_hash" value="{{ file.fingerprint.full_hash or '' }}" pattern="[0-9a-f]{64}" required></label>
+    <label>Size <input name="byte_size" value="{{ file.fingerprint.byte_size if file.fingerprint.byte_size is not none else '' }}" inputmode="numeric" required></label>
+    <label class="check"><input type="checkbox" name="confirmed" value="1" required> This describes the same file's bytes</label>
+    <button type="submit">Preview</button>
+  </form>
+  {% if file.is_provisional %}
+  <form method="post" action="/actions/preview" class="panel">
+    {{ hidden(user) }}
+    <input type="hidden" name="action" value="merge_provisional"><input type="hidden" name="file_id" value="{{ file.id }}">
+    <input type="hidden" name="back" value="/files">
+    <p>Merge this provisional record into a complete record.</p>
+    <label>Surviving file # <input name="survivor_file_id" inputmode="numeric" required></label>
+    <label class="check"><input type="checkbox" name="confirmed" value="1" required> Both records describe the same file</label>
+    <button type="submit">Preview merge</button>
+  </form>
+  {% endif %}
+</div>
+
+<details class="panel">
+  <summary>Edit file</summary>
+  <form method="post" action="/files/{{ file.id }}/edit" class="grid">
+    {{ hidden(user, file.revision) }}
+    <label>Video number <input name="video_id" value="{{ file.video_id or '' }}" inputmode="numeric"></label>
+    <label>Derivation
+      <select name="derivation_type"><option value="">none</option>
+        {% for d in DERIVATION_TYPES %}<option value="{{ d }}" {% if d == file.derivation_type %}selected{% endif %}>{{ d }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Parent file numbers <input name="parent_file_ids" value="{{ file.parent_file_ids | join(', ') }}"></label>
+    <label>Duration (µs) <input name="duration_us" value="{{ file.technical.duration_us if file.technical.duration_us is not none else '' }}"></label>
+    <label>Container <input name="container" value="{{ file.technical.container or '' }}"></label>
+    <label>Bitrate (bit/s) <input name="bitrate_bps" value="{{ file.technical.bitrate_bps or '' }}"></label>
+    <label>Codec <input name="video_codec" value="{{ pv.video_codec or '' }}"></label>
+    <label>Width <input name="width" value="{{ pv.width or '' }}"></label>
+    <label>Height <input name="height" value="{{ pv.height or '' }}"></label>
+    <label>Scan <select name="scan_type"><option value="">unknown</option>
+      {% for st in ["progressive", "interlaced"] %}<option {% if st == pv.scan_type %}selected{% endif %}>{{ st }}</option>{% endfor %}</select></label>
+    {% if file.is_provisional %}
+    <input type="hidden" name="provisional" value="1">
+    <label class="full">Partial hash <input name="full_hash" value="{{ file.fingerprint.full_hash or '' }}"></label>
+    <label>Partial size <input name="byte_size" value="{{ file.fingerprint.byte_size if file.fingerprint.byte_size is not none else '' }}"></label>
+    <p class="muted full">A provisional record stays provisional here; completing it uses the confirmed action.</p>
+    {% endif %}
+    <label class="full">Notes <textarea name="notes" rows="3">{{ file.notes or "" }}</textarea></label>
+    <label class="full">Flaws <textarea name="flaws" rows="3">{{ file.flaws or "" }}</textarea></label>
+    <button type="submit">Save</button>
+  </form>
+</details>
+
+<details class="panel">
+  <summary>Delete record</summary>
+  <form method="post" action="/files/{{ file.id }}/delete">
+    {{ hidden(user, file.revision) }}
+    <p>Removes the catalog record, its names, origins, and rename history. It never touches files on disk. Blocked while derived files list it as a parent.</p>
+    <button type="submit" class="danger">Delete #{{ file.id }}</button>
+  </form>
+</details>
+{% endblock %}

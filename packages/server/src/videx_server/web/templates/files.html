@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "macros.html" import hidden with context %}
+{% block title %}{{ views[view].title }}{% endblock %}
+{% block content %}
+<h1>{{ views[view].title }}</h1>
+<form method="get" action="/files" class="filters">
+  <input type="hidden" name="view" value="{{ view }}">
+  <input type="search" name="q" value="{{ q or '' }}" placeholder="Search encountered filenames">
+  {% if view == "all" %}
+  <select name="assessment">
+    <option value="">Any assessment</option>
+    {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == assessment %}selected{% endif %}>{{ a }}</option>{% endfor %}
+  </select>
+  {% endif %}
+  <button type="submit">Filter</button>
+</form>
+
+<table>
+  <thead><tr><th>File</th><th>Filename</th><th>Video</th><th>Assessment</th><th>Resolution</th><th>Codec</th><th>Size</th><th>Flaws</th>{% if view == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for f in page.items %}
+  <tr class="a-{{ f.assessment }}">
+    <td><a href="/files/{{ f.id }}">#{{ f.id }}</a>{% if f.is_provisional %} <span class="tag">provisional</span>{% endif %}</td>
+    <td class="wrap">{{ names[f.id] }}</td>
+    <td>{% if f.video_id %}<a href="/videos/{{ f.video_id }}">v{{ f.video_id }} {{ video_names[f.video_id] }}</a>{% else %}<span class="muted">unidentified</span>{% endif %}</td>
+    <td>{{ f.assessment }}</td>
+    <td>{% if f.technical.primary_video.width %}{{ f.technical.primary_video.width }}×{{ f.technical.primary_video.height }}{% endif %}</td>
+    <td>{{ f.technical.primary_video.video_codec or "" }}</td>
+    <td>{{ f.fingerprint.byte_size | size }}</td>
+    <td class="wrap">{{ f.flaws or "" }}</td>
+    {% if view == "needs_upgrade" %}<td>{% for pid in parents[f.id] %}<a href="/files/{{ pid }}">#{{ pid }}</a> {% endfor %}</td>{% endif %}
+  </tr>
+  {% else %}<tr><td colspan="9" class="muted">No files match.</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% if page.next_cursor %}
+<p><a href="?view={{ view }}{% if q %}&q={{ q | urlencode }}{% endif %}{% if assessment and view == 'all' %}&assessment={{ assessment }}{% endif %}&cursor={{ page.next_cursor }}">Next page →</a></p>
+{% endif %}
+
+<details class="panel">
+  <summary>Enter a file manually</summary>
+  <p class="muted">Needs at least a filename, an origin, or a full hash. A link to something not yet downloaded belongs on the video instead.</p>
+  <form method="post" action="/files" class="grid">
+    {{ hidden(user) }}
+    <label class="full">Filenames (one per line) <textarea name="filenames" rows="2"></textarea></label>
+    <label>Origin kind <select name="origin_kind">{% for k in ORIGIN_KINDS %}<option>{{ k }}</option>{% endfor %}</select></label>
+    <label class="full">Origin value <input name="origin_value"></label>
+    <label class="full">BLAKE3 hash <input name="full_hash" pattern="[0-9a-f]{64}" placeholder="64 lowercase hex characters"></label>
+    <label>Size in bytes <input name="byte_size" inputmode="numeric"></label>
+    <label>Video number <input name="video_id" inputmode="numeric"></label>
+    <label>Assessment <select name="assessment">{% for a in ASSESSMENTS %}<option>{{ a }}</option>{% endfor %}</select></label>
+    <label class="full">Notes <textarea name="notes" rows="2"></textarea></label>
+    <label class="full">Flaws <textarea name="flaws" rows="2"></textarea></label>
+    <button type="submit">Save file</button>
+  </form>
+</details>
+{% endblock %}

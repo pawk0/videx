@@ -1,0 +1,76 @@
+:root {
+  --bg: #fbfbfa;
+  --fg: #1d1d1f;
+  --muted: #6b6b70;
+  --line: #e2e2e0;
+  --accent: #2b59c3;
+  --danger: #b3261e;
+  --warn: #8a5a00;
+  --panel: #ffffff;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161618;
+    --fg: #ececee;
+    --muted: #9a9aa2;
+    --line: #2e2e33;
+    --accent: #8fb0ff;
+    --danger: #ff8a80;
+    --warn: #f3c56b;
+    --panel: #1e1e21;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+a { color: var(--accent); }
+header.top { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; padding: .6rem 1rem; border-bottom: 1px solid var(--line); background: var(--panel); }
+header.top nav { display: flex; flex-wrap: wrap; gap: .8rem; flex: 1; }
+.brand { font-weight: 700; text-decoration: none; color: var(--fg); }
+main { max-width: 1200px; margin: 0 auto; padding: 1rem; }
+h1 { font-size: 1.5rem; margin: .5rem 0 1rem; }
+h2 { font-size: 1.15rem; margin: 1.6rem 0 .5rem; }
+h3 { font-size: 1rem; margin: 1rem 0 .3rem; }
+table { width: 100%; border-collapse: collapse; margin: .5rem 0; }
+th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: .85rem; }
+.wrap { overflow-wrap: anywhere; }
+.muted { color: var(--muted); }
+.error { color: var(--danger); }
+.warn { color: var(--warn); }
+.notes { white-space: pre-wrap; }
+.tag { font-size: .75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 .3rem; color: var(--muted); }
+tr.a-rejected td { color: var(--muted); }
+tr.a-rejected td:first-child a { text-decoration: line-through; }
+input, select, textarea, button { font: inherit; color: inherit; }
+input, select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: .3rem .45rem; max-width: 100%; }
+textarea { width: 100%; }
+button { background: var(--accent); color: #fff; border: 0; border-radius: 4px; padding: .35rem .9rem; cursor: pointer; }
+button.link { background: none; color: var(--accent); padding: 0; }
+button.danger { background: var(--danger); }
+button.small { padding: .1rem .5rem; font-size: .85rem; }
+form.inline { display: inline-flex; gap: .4rem; align-items: center; }
+.filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .6rem; align-items: end; }
+.grid label { display: flex; flex-direction: column; gap: .2rem; }
+.grid .full { grid-column: 1 / -1; }
+label.check { display: flex; flex-direction: row; gap: .4rem; align-items: center; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .7rem 1rem; margin: .8rem 0; }
+details.panel > summary { cursor: pointer; font-weight: 600; }
+details.panel[open] > summary { margin-bottom: .6rem; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .8rem; margin: 0; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+.actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: .8rem; }
+.actions form { display: flex; flex-direction: column; gap: .5rem; }
+.parent { border-left: 3px solid var(--line); padding-left: .8rem; margin: .6rem 0; }
+.narrow { max-width: 460px; margin: 3rem auto; }
+.narrow form { display: flex; flex-direction: column; gap: .8rem; }
+.narrow label { display: flex; flex-direction: column; gap: .3rem; }
+ul.names { columns: 2 320px; }
+pre { background: var(--panel); border: 1px solid var(--line); padding: .6rem; overflow: auto; font-size: .85rem; }
+fieldset { border: 1px solid var(--line); border-radius: 6px; margin: .6rem 0; }
+.confirm { margin-top: 1.5rem; display: flex; gap: 1rem; align-items: center; }
+.status.s-ready strong { color: var(--accent); }
+.status.s-blocked strong, .status.s-needs_resolution strong { color: var(--warn); }

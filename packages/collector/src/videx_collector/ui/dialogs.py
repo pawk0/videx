@@ -1,0 +1,318 @@
+"""Settings, collection review, and rename/restore dialogs."""
+
+import json
+from collections.abc import Callable
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from videx_collector.client import ApiError, UncertainOutcome, VidexClient, normalize_base_url
+from videx_collector.credentials import KeyStore
+from videx_collector.renaming import RenameItem, preview_item, report_pending, run_batch
+from videx_collector.ui import tasks
+from videx_contracts.api.previews import Conflict, Resolution
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, parent: QWidget | None, url: str, ffprobe: str, keys: KeyStore) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Collector settings")
+        self.keys = keys
+        self.url = QLineEdit(url)
+        self.url.setPlaceholderText("https://videx.example.lan or http://192.168.1.10:8000")
+        # Show the saved key masked so the field does not look empty; it is only
+        # written back when the user changes it.
+        self.saved_key = keys.load() or ""
+        self.key = QLineEdit(self.saved_key)
+        self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key.setPlaceholderText("Paste the server's API key")
+        self.ffprobe = QLineEdit(ffprobe)
+        self.ffprobe.setPlaceholderText("ffprobe on PATH")
+        storage = (
+            "The key is saved in the system credential store."
+            if keys.persistent
+            else "No credential store is available: the key is kept for this session only "
+            "and must be entered again after the collector closes."
+        )
+        self.storage = QLabel(storage)
+        self.storage.setWordWrap(True)
+        self.test_result = QLabel("")
+        self.test_result.setWordWrap(True)
+        test = QPushButton("Test connection")
+        test.clicked.connect(self._test)
+
+        form = QFormLayout()
+        form.addRow("Server URL", self.url)
+        form.addRow("API key", self.key)
+        form.addRow("ffprobe path", self.ffprobe)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self.storage)
+        row = QHBoxLayout()
+        row.addWidget(test)
+        row.addWidget(self.test_result, 1)
+        layout.addLayout(row)
+        layout.addWidget(buttons)
+
+    def _key(self) -> str | None:
+        return self.key.text().strip() or self.keys.load()
+
+    def _test(self) -> None:
+        try:
+            url = normalize_base_url(self.url.text())
+        except ValueError as exc:
+            self.test_result.setText(str(exc))
+            return
+        key = self._key()
+        if not key:
+            self.test_result.setText("Enter the API key.")
+            return
+        self.test_result.setText("Connecting…")
+
+        def work(_: Callable[[object], None]) -> object:
+            client = VidexClient(url, key)
+            try:
+                return client.server_info()
+            finally:
+                client.close()
+
+        tasks.start(
+            lambda report: work(report),
+            lambda info: self.test_result.setText(
+                f"Connected. Server time {getattr(info, 'server_time', '')}."
+            ),
+            lambda error: self.test_result.setText(f"Failed: {error}"),
+        )
+
+    def _accept(self) -> None:
+        try:
+            normalize_base_url(self.url.text())
+        except ValueError as exc:
+            QMessageBox.warning(self, "Settings", str(exc))
+            return
+        new_key = self.key.text().strip()
+        if new_key and new_key != self.saved_key:
+            if len(new_key) < 32:
+                QMessageBox.warning(self, "Settings", "API keys are at least 32 characters.")
+                return
+            saved = self.keys.save(new_key)
+            if not saved:
+                QMessageBox.information(
+                    self, "Settings", "The key is not being saved; it lasts for this session only."
+                )
+        self.accept()
+
+
+class ReviewDialog(QDialog):
+    """Choose current or incoming values for each collection conflict."""
+
+    def __init__(self, parent: QWidget | None, filename: str, conflicts: list[Conflict]) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Review: {filename}")
+        self.conflicts = conflicts
+        self.choices: list[QComboBox] = []
+        layout = QVBoxLayout(self)
+        layout.addWidget(
+            QLabel("These collected values differ from the catalog. Choose what to keep.")
+        )
+        table = QTableWidget(len(conflicts), 4)
+        table.setHorizontalHeaderLabels(["Field", "Catalog", "Collected", "Keep"])
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        for row, conflict in enumerate(conflicts):
+            table.setItem(row, 0, QTableWidgetItem(conflict.key))
+            table.setItem(row, 1, QTableWidgetItem(json.dumps(conflict.current)))
+            table.setItem(row, 2, QTableWidgetItem(json.dumps(conflict.incoming)))
+            combo = QComboBox()
+            combo.addItem("Catalog value", "current")
+            combo.addItem("Collected value", "incoming")
+            table.setCellWidget(row, 3, combo)
+            self.choices.append(combo)
+        layout.addWidget(table)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.resize(760, 320)
+
+    def resolutions(self) -> list[Resolution]:
+        out: list[Resolution] = []
+        for conflict, combo in zip(self.conflicts, self.choices, strict=True):
+            choice = "incoming" if combo.currentData() == "incoming" else "current"
+            out.append(Resolution(key=conflict.key, choice=choice))
+        return out
+
+
+STATE_LABELS = {
+    "new": "Waiting",
+    "ready": "Ready",
+    "unchanged": "Already correct",
+    "blocked": "Blocked",
+    "skipped": "Skipped",
+    "paused": "Paused",
+    "failed": "Failed",
+    "pending_report": "Renamed; catalog update pending",
+    "reported": "Done",
+    "report_rejected": "Renamed; report refused",
+}
+
+
+class RenameDialog(QDialog):
+    """Preview, confirm, and run renames; keeps pending reports while open."""
+
+    def __init__(
+        self, parent: QWidget | None, client: VidexClient, items: list[RenameItem]
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Rename preview")
+        self.client = client
+        self.items = items
+        self.busy = False
+        self.table = QTableWidget(len(items), 4)
+        self.table.setHorizontalHeaderLabels(["Current name", "New name", "Status", "Notes"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.status = QLabel("Fetching previews…")
+        self.status.setWordWrap(True)
+        self.confirm = QPushButton("Confirm renames")
+        self.confirm.setEnabled(False)
+        self.confirm.clicked.connect(self._run)
+        self.retry = QPushButton("Retry catalog update")
+        self.retry.setVisible(False)
+        self.retry.clicked.connect(self._retry_report)
+        self.refresh = QPushButton("Refresh previews")
+        self.refresh.clicked.connect(self._preview)
+        close = QPushButton("Close")
+        close.clicked.connect(self._close)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.table)
+        layout.addWidget(self.status)
+        row = QHBoxLayout()
+        row.addWidget(self.refresh)
+        row.addStretch(1)
+        row.addWidget(self.retry)
+        row.addWidget(self.confirm)
+        row.addWidget(close)
+        layout.addLayout(row)
+        self.resize(1000, 420)
+        self._render()
+        self._preview()
+
+    def _render(self) -> None:
+        for row, item in enumerate(self.items):
+            notes = "; ".join([item.message, *item.warnings]) if item.warnings else item.message
+            values = [item.path.name, item.new_filename or "", STATE_LABELS[item.state], notes]
+            for col, value in enumerate(values):
+                cell = QTableWidgetItem(value)
+                cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.table.setItem(row, col, cell)
+        self.table.resizeColumnsToContents()
+        ready = sum(1 for i in self.items if i.state == "ready")
+        pending = any(i.state == "pending_report" for i in self.items)
+        self.confirm.setEnabled(ready > 0 and not self.busy and not pending)
+        self.retry.setVisible(pending)
+        self.refresh.setEnabled(not self.busy and not pending)
+
+    def _set_busy(self, busy: bool, message: str) -> None:
+        self.busy = busy
+        self.status.setText(message)
+        self._render()
+
+    def _preview(self) -> None:
+        targets = [
+            i
+            for i in self.items
+            if i.state not in ("reported", "pending_report", "report_rejected")
+        ]
+        self._set_busy(True, "Fetching previews…")
+
+        def work(report: Callable[[object], None]) -> object:
+            del report
+            for item in targets:
+                item.state, item.message = "new", ""
+                try:
+                    preview_item(self.client, item)
+                except (ApiError, UncertainOutcome) as exc:
+                    item.state, item.message = "failed", str(exc)
+            return None
+
+        tasks.start(work, lambda _: self._previewed(), self._failed)
+
+    def _previewed(self) -> None:
+        ready = sum(1 for i in self.items if i.state == "ready")
+        self._set_busy(False, f"{ready} file(s) ready. Review the new names, then confirm.")
+
+    def _run(self) -> None:
+        self._set_busy(True, "Renaming one file at a time…")
+
+        def work(report: Callable[[object], None]) -> object:
+            del report
+            run_batch(self.client, self.items)
+            return None
+
+        tasks.start(work, lambda _: self._finished(), self._failed)
+
+    def _retry_report(self) -> None:
+        self._set_busy(True, "Retrying the catalog update…")
+
+        def work(report: Callable[[object], None]) -> object:
+            del report
+            for item in self.items:
+                if item.state == "pending_report":
+                    report_pending(self.client, item)
+            return None
+
+        tasks.start(work, lambda _: self._finished(), self._failed)
+
+    def _finished(self) -> None:
+        pending = any(i.state == "pending_report" for i in self.items)
+        paused = any(i.state == "paused" for i in self.items)
+        if pending:
+            message = (
+                "Stopped: a rename succeeded locally but its catalog update is pending. "
+                "Retry it before continuing."
+            )
+        elif paused:
+            message = (
+                "Some approvals expired or the catalog changed. "
+                "Refresh the previews and confirm again."
+            )
+        else:
+            message = "Finished."
+        self._set_busy(False, message)
+
+    def _failed(self, error: str) -> None:
+        self._set_busy(False, f"Unexpected error: {error}")
+
+    def _close(self) -> None:
+        if any(i.state == "pending_report" for i in self.items):
+            answer = QMessageBox.question(
+                self,
+                "Catalog update pending",
+                "A file was renamed locally but the catalog has not recorded it. Closing loses the "
+                "pending update. Close anyway?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self.accept()

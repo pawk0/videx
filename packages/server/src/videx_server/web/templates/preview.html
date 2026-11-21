@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% from "macros.html" import hidden with context %}
+{% set proposal = preview.proposal %}
+{% block title %}Review {{ preview.action }}{% endblock %}
+{% block content %}
+<h1>Review: {{ preview.action | replace("_", " ") }}</h1>
+<p class="status s-{{ preview.status }}">Status: <strong>{{ preview.status | replace("_", " ") }}</strong>
+  {% if preview.status == "ready" %} · expires {{ preview.expires_at | ts }}{% endif %}</p>
+
+{% if proposal.blockers %}
+<h2>Blocked</h2>
+<ul class="error">{% for b in proposal.blockers %}<li>{{ b.message }} <code>{{ b.code }}</code></li>{% endfor %}</ul>
+{% endif %}
+
+{% if proposal.status_changes %}
+<h2>Status changes</h2>
+<table>
+  <thead><tr><th>File</th><th>Before</th><th>After</th><th>Why</th></tr></thead>
+  <tbody>{% for ch in proposal.status_changes %}<tr><td><a href="/files/{{ ch.file_id }}">#{{ ch.file_id }}</a></td><td>{{ ch.before }}</td><td><strong>{{ ch.after }}</strong></td><td>{{ ch.reason }}</td></tr>{% endfor %}</tbody>
+</table>
+{% if proposal.direct_parent_rule %}<p class="muted">Direct-source rule: {{ proposal.direct_parent_rule.reason }}.</p>{% endif %}
+{% endif %}
+
+{% if proposal.before and proposal.after and preview.action in ("correct_fingerprint", "complete_fingerprint") %}
+<h2>Fingerprint</h2>
+<table>
+  <tr><th></th><th>Hash</th><th>Size</th></tr>
+  <tr><td>Before</td><td><code class="wrap">{{ proposal.before.full_hash or "—" }}</code></td><td>{{ proposal.before.byte_size | size }}</td></tr>
+  <tr><td>After</td><td><code class="wrap">{{ proposal.after.full_hash }}</code></td><td>{{ proposal.after.byte_size | size }}</td></tr>
+</table>
+{% endif %}
+
+{% if proposal.parent_sets %}
+<h2>Parent links after merge</h2>
+<table>
+  <thead><tr><th>File</th><th>Before</th><th>After</th><th>Dropped</th></tr></thead>
+  <tbody>{% for ps in proposal.parent_sets %}<tr><td>#{{ ps.child_file_id }}</td><td>{{ ps.before_parent_file_ids | join(", ") }}</td><td>{{ ps.proposed_parent_file_ids | join(", ") }}</td><td>{{ ps.dropped_parent_file_ids | join(", ") }}</td></tr>{% endfor %}</tbody>
+</table>
+{% endif %}
+
+{% if preview.warnings %}<ul class="warn">{% for w in preview.warnings %}<li>{{ w.message }}</li>{% endfor %}</ul>{% endif %}
+
+{% if preview.conflicts %}
+<h2>Choose values</h2>
+<form method="post" action="/actions/preview">
+  {{ hidden(user) }}
+  {% for name, value in form_fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+  {% for cf in preview.conflicts %}
+  <fieldset>
+    <legend><code>{{ cf.key }}</code></legend>
+    <input type="hidden" name="conflict_key" value="{{ cf.key }}">
+    <label class="check"><input type="radio" name="choice:{{ cf.key }}" value="current"> Current: <code>{{ cf.current | tojson }}</code></label>
+    <label class="check"><input type="radio" name="choice:{{ cf.key }}" value="incoming"> Incoming: <code>{{ cf.incoming | tojson }}</code></label>
+    <label class="check"><input type="radio" name="choice:{{ cf.key }}" value="value"> Other (JSON):</label>
+    <textarea name="value:{{ cf.key }}" rows="2">{{ cf.current | tojson }}</textarea>
+  </fieldset>
+  {% endfor %}
+  {% for ps in proposal.parent_sets or [] %}
+  <fieldset>
+    <legend>Parents for #{{ ps.child_file_id }} <code>{{ ps.key }}</code></legend>
+    <input type="hidden" name="conflict_key" value="{{ ps.key }}">
+    <label class="check"><input type="radio" name="choice:{{ ps.key }}" value="value"> Keep only (JSON list):</label>
+    <textarea name="value:{{ ps.key }}" rows="1">{{ ps.proposed_parent_file_ids | tojson }}</textarea>
+  </fieldset>
+  {% endfor %}
+  <button type="submit">Refresh preview</button>
+</form>
+{% endif %}
+
+<details>
+  <summary>Full proposal</summary>
+  <pre>{{ proposal | pretty }}</pre>
+</details>
+
+{% if preview.status == "ready" %}
+<form method="post" action="/actions/commit" class="confirm">
+  {{ hidden(user) }}
+  <input type="hidden" name="preview_token" value="{{ preview.preview_token }}">
+  <input type="hidden" name="back" value="{{ back }}">
+  <button type="submit">Confirm and apply</button>
+  <a href="{{ back }}">Cancel</a>
+</form>
+{% else %}
+<p><a href="{{ back }}">Back</a></p>
+{% endif %}
+{% endblock %}

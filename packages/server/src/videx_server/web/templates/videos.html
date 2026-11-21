@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% from "macros.html" import hidden with context %}
+{% block title %}Videos{% endblock %}
+{% block content %}
+<h1>{% if source_missing %}Clips without a known source{% else %}Videos{% endif %}</h1>
+<form method="get" action="/videos" class="filters">
+  <input type="search" name="q" value="{{ q or '' }}" placeholder="Search names">
+  <select name="clip_classification">
+    <option value="">Any classification</option>
+    {% for c in CLIP_CLASSIFICATIONS %}<option value="{{ c }}" {% if c == clip_classification %}selected{% endif %}>{{ c }}</option>{% endfor %}
+  </select>
+  <label class="check"><input type="checkbox" name="source_missing" value="true" {% if source_missing %}checked{% endif %}> Clips without source</label>
+  <button type="submit">Filter</button>
+</form>
+
+<table>
+  <thead><tr><th>No.</th><th>Name</th><th>Clip</th><th>Source</th></tr></thead>
+  <tbody>
+  {% for v in page.items %}
+    <tr>
+      <td><a href="/videos/{{ v.id }}">v{{ v.id }}</a></td>
+      <td><a href="/videos/{{ v.id }}">{{ v.name }}</a></td>
+      <td>{{ v.clip_classification }}</td>
+      <td>{% if v.source_video_id %}<a href="/videos/{{ v.source_video_id }}">v{{ v.source_video_id }}</a>{% endif %}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="4" class="muted">No videos match.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if page.next_cursor %}
+<p><a href="?{% if q %}q={{ q | urlencode }}&{% endif %}{% if clip_classification %}clip_classification={{ clip_classification }}&{% endif %}{% if source_missing %}source_missing=true&{% endif %}cursor={{ page.next_cursor }}">Next page →</a></p>
+{% endif %}
+
+<details class="panel">
+  <summary>New video</summary>
+  <form method="post" action="/videos" class="grid">
+    {{ hidden(user) }}
+    <label>Name <input name="name" required></label>
+    <label>Classification
+      <select name="clip_classification">
+        <option value="unknown">Unknown</option><option value="clip">Clip</option><option value="not_clip">Not a clip</option>
+      </select>
+    </label>
+    <label>Source video number <input name="source_video_id" inputmode="numeric" placeholder="clips only"></label>
+    <label class="full">Notes <textarea name="notes" rows="3"></textarea></label>
+    <button type="submit">Create video</button>
+  </form>
+</details>
+{% endblock %}

@@ -1,1 +1,266 @@
-"""Media inspection: primary stream selection and display dimensions."""
+"""Media inspection: primary stream selection and display dimensions.
+
+Extraction specification (docs/API.md section 12, first item), using ``ffprobe`` JSON:
+
+- Container: ``format.format_name``; a comma-separated list is narrowed by file extension
+  (for example ``mov,mp4,...`` with ``.mp4`` gives ``mp4``), otherwise its first entry.
+- Duration: ``format.duration``, else the selected stream's ``duration``; seconds are
+  converted exactly to integer microseconds (half up). Missing or negative means unknown.
+- Bitrate: ``format.bit_rate`` (whole file, all streams and overhead); never a stream rate.
+- Primary stream: video streams excluding attached pictures (cover art); the first marked
+  default in stream order, else the first remaining. Codec, dimensions, and scan type all come
+  from that one stream.
+- Dimensions: coded ``width``/``height`` scaled horizontally by the sample aspect ratio, then
+  swapped for a rotation of ±90/270 degrees (display-matrix side data, else the ``rotate``
+  tag). Rotations that are not multiples of 90 leave dimensions unknown. The final values are
+  rounded once, half up; nonpositive results are unknown.
+- Scan type: ``field_order`` ``progressive`` → progressive; ``tt``/``bb``/``tb``/``bt`` →
+  interlaced; anything else is unknown (never assumed progressive).
+"""
+
+import json
+import math
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
+from pathlib import Path
+from typing import cast
+
+from videx_contracts.common import UNKNOWN_TECHNICAL, PrimaryVideo, TechnicalMetadata
+
+INTERLACED_FIELD_ORDERS = frozenset({"tt", "bb", "tb", "bt"})
+EXTENSION_CONTAINERS = {
+    ".mp4": "mp4",
+    ".m4v": "mp4",
+    ".mov": "mov",
+    ".webm": "webm",
+    ".mkv": "matroska",
+    ".mka": "matroska",
+    ".3gp": "3gp",
+}
+INT64_MAX = 2**63 - 1
+
+type JsonObject = dict[str, object]
+
+
+class InspectionError(Exception):
+    """Media inspection failed; the fingerprint can still be collected."""
+
+
+@dataclass(frozen=True, slots=True)
+class Inspection:
+    technical: TechnicalMetadata
+    warnings: list[str] = field(default_factory=list[str])
+
+
+def _obj(value: object) -> JsonObject:
+    return cast(JsonObject, value) if isinstance(value, dict) else {}
+
+
+def _list(value: object) -> list[object]:
+    return cast(list[object], value) if isinstance(value, list) else []
+
+
+def _int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def seconds_to_us(value: object) -> int | None:
+    if not isinstance(value, str | int | float) or isinstance(value, bool):
+        return None
+    try:
+        seconds = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    if not seconds.is_finite() or seconds < 0:
+        return None
+    micros = math.floor(seconds * 1_000_000 + Decimal("0.5"))
+    return micros if micros <= INT64_MAX else None
+
+
+def round_half_up(value: Fraction) -> int:
+    return math.floor(value + Fraction(1, 2))
+
+
+def select_primary_stream(streams: list[object]) -> JsonObject | None:
+    candidates: list[JsonObject] = []
+    for raw in streams:
+        stream = _obj(raw)
+        if stream.get("codec_type") != "video":
+            continue
+        if _int(_obj(stream.get("disposition")).get("attached_pic")) == 1:
+            continue
+        candidates.append(stream)
+    for stream in candidates:
+        if _int(_obj(stream.get("disposition")).get("default")) == 1:
+            return stream
+    return candidates[0] if candidates else None
+
+
+def _sample_aspect_ratio(stream: JsonObject) -> Fraction | None:
+    raw = stream.get("sample_aspect_ratio")
+    if not isinstance(raw, str) or ":" not in raw:
+        return Fraction(1)
+    num, _, den = raw.partition(":")
+    try:
+        n, d = int(num), int(den)
+    except ValueError:
+        return None
+    if n == 0 or d == 0:  # "0:1" means unknown/unspecified; treat as square pixels
+        return Fraction(1)
+    if n < 0 or d < 0:
+        return None
+    return Fraction(n, d)
+
+
+def _rotation(stream: JsonObject) -> float | None:
+    for raw in _list(stream.get("side_data_list")):
+        side = _obj(raw)
+        if "rotation" in side:
+            value = side["rotation"]
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                return float(value)
+            return None
+    tag = _obj(stream.get("tags")).get("rotate")
+    if isinstance(tag, str):
+        try:
+            return float(tag)
+        except ValueError:
+            return None
+    return 0.0
+
+
+def display_dimensions(stream: JsonObject) -> tuple[int, int] | None:
+    width, height = _int(stream.get("width")), _int(stream.get("height"))
+    if width is None or height is None or width <= 0 or height <= 0:
+        return None
+    sar = _sample_aspect_ratio(stream)
+    rotation = _rotation(stream)
+    if sar is None or rotation is None:
+        return None
+    if rotation % 90 != 0:
+        return None
+    display_w = Fraction(width) * sar
+    display_h = Fraction(height)
+    if int(rotation) % 180 != 0:
+        display_w, display_h = display_h, display_w
+    w, h = round_half_up(display_w), round_half_up(display_h)
+    if w <= 0 or h <= 0:
+        return None
+    return (w, h)
+
+
+def scan_type(stream: JsonObject) -> str | None:
+    order = stream.get("field_order")
+    if order == "progressive":
+        return "progressive"
+    if order in INTERLACED_FIELD_ORDERS:
+        return "interlaced"
+    return None
+
+
+def container_name(format_name: object, path: Path) -> str | None:
+    if not isinstance(format_name, str) or not format_name.strip():
+        return None
+    names = [n.strip() for n in format_name.split(",") if n.strip()]
+    if len(names) > 1:
+        preferred = EXTENSION_CONTAINERS.get(path.suffix.lower())
+        if preferred in names:
+            return preferred
+        if "matroska" in names:
+            return "matroska"
+    return names[0] if names else None
+
+
+def from_ffprobe(data: object, path: Path) -> Inspection:
+    root = _obj(data)
+    fmt = _obj(root.get("format"))
+    warnings: list[str] = []
+    stream = select_primary_stream(_list(root.get("streams")))
+    primary = PrimaryVideo(video_codec=None, width=None, height=None, scan_type=None)
+    if stream is None:
+        warnings.append("No eligible video stream; codec, dimensions, and scan type are unknown.")
+    else:
+        codec = stream.get("codec_name")
+        dims = display_dimensions(stream)
+        if dims is None:
+            warnings.append("Display dimensions could not be determined reliably.")
+        scan = scan_type(stream)
+        if scan is None:
+            warnings.append("Scan type is unknown.")
+        primary = PrimaryVideo.model_validate(
+            {
+                "video_codec": codec if isinstance(codec, str) and codec.strip() else None,
+                "width": None if dims is None else dims[0],
+                "height": None if dims is None else dims[1],
+                "scan_type": scan,
+            }
+        )
+    duration = seconds_to_us(fmt.get("duration"))
+    if duration is None and stream is not None:
+        duration = seconds_to_us(stream.get("duration"))
+    if duration is None:
+        warnings.append("Duration is unknown.")
+    bitrate = _int(fmt.get("bit_rate"))
+    if bitrate is not None and not 0 < bitrate <= INT64_MAX:
+        bitrate = None
+    technical = TechnicalMetadata(
+        duration_us=duration,
+        container=container_name(fmt.get("format_name"), path),
+        primary_video=primary,
+        bitrate_bps=bitrate,
+    )
+    return Inspection(technical, warnings)
+
+
+def find_ffprobe(configured: str | None = None) -> str | None:
+    if configured:
+        return configured
+    return shutil.which("ffprobe")
+
+
+def inspect(path: Path, ffprobe: str | None = None, timeout: float = 120.0) -> Inspection:
+    """Run ffprobe on one file. Raw output is parsed in memory and never stored."""
+    executable = find_ffprobe(ffprobe)
+    if executable is None:
+        raise InspectionError("ffprobe was not found; install FFmpeg or set its path")
+    try:
+        completed = subprocess.run(
+            [
+                executable,
+                "-v",
+                "error",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                "-i",
+                str(path),
+            ],
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise InspectionError(f"ffprobe could not run: {exc}") from exc
+    if completed.returncode != 0:
+        raise InspectionError("ffprobe could not read this file")
+    try:
+        data: object = json.loads(completed.stdout.decode("utf-8", "replace"))
+    except ValueError as exc:
+        raise InspectionError("ffprobe returned unreadable output") from exc
+    return from_ffprobe(data, path)
+
+
+UNKNOWN = Inspection(UNKNOWN_TECHNICAL)

@@ -36,3 +36,30 @@ uv run pytest
 ```
 
 Run the applications with `uv run videx-server` and `uv run videx-collector`.
+
+## Running the server
+
+The server needs an API key (at least 32 characters) and a preview-token signing key file. Generate both once and keep them in backed-up, access-restricted storage:
+
+```sh
+uv run python -c "import secrets; print(secrets.token_urlsafe(32))"            # API key
+uv run python -c "import base64, json, secrets; print(json.dumps({'k1': base64.b64encode(secrets.token_bytes(32)).decode()}))" > preview-keys.json
+```
+
+```sh
+export VIDEX_API_KEY=...                    # the generated key
+export VIDEX_PREVIEW_ACTIVE_KID=k1
+export VIDEX_PREVIEW_KEYS_FILE=/path/to/preview-keys.json
+export VIDEX_DATABASE=/path/to/videx.sqlite3
+uv run videx-server                         # listens on 127.0.0.1:8000 by default
+```
+
+On Windows, double-click `run-server.bat` for a local server instead: it generates a new API key and preview signing key on every run, prints the key, and keeps the database in `data\` (git-ignored). Because the key changes each run, re-enter it in the collector and sign in to the browser again after a restart.
+
+Database migrations run automatically at startup. Open the server URL in a browser and sign in with the API key to use the catalog. All variables are listed in [deployment notes](docs/DEPLOYMENT.md#configuration).
+
+## Running the collector
+
+`uv run videx-collector` opens the desktop app. Enter the server URL and API key under **Settings**; the key is saved in the system credential store when one is available, otherwise only for the current session. Media inspection uses `ffprobe` from [FFmpeg](https://ffmpeg.org/) (on `PATH`, or set its location in Settings); without it, files are still fingerprinted and saved without technical metadata.
+
+Workflow: add files or folders (drag and drop works), **Collect** to hash, inspect, and save them, assign and assess them in the browser catalog, then select them in the collector and choose **Rename…** to preview and apply identity-tag renames.

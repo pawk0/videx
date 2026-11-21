@@ -1,0 +1,195 @@
+"""Per-file collection, collection review, and provisional completion (docs/API.md
+section 6)."""
+
+from collections.abc import Callable
+from datetime import datetime
+from typing import cast
+
+from pydantic import JsonValue
+from sqlalchemy.orm import Session
+
+from videx_contracts.api.previews import (
+    CollectionInput,
+    CollectionPreviewRequest,
+    CollectionSave,
+    Resolution,
+)
+from videx_contracts.wire import canonical_value
+from videx_server.db.models import File
+from videx_server.errors import ApiError, invalid_state
+from videx_server.services import queries as q
+from videx_server.services.context import bump
+from videx_server.services.plans import Plan
+from videx_server.services.review import (
+    FileState,
+    Resolver,
+    apply_collection,
+    blocked,
+    fingerprint_mismatch,
+    load_state,
+    new_state,
+    persist,
+    state_json,
+)
+
+
+def merge_required(survivor_id: int, provisional_id: int) -> ApiError:
+    return ApiError(
+        409,
+        "merge_required",
+        "Another record already has this fingerprint; review an explicit merge instead.",
+        {"file_id": survivor_id, "provisional_file_id": provisional_id},
+    )
+
+
+def plan_collection(
+    session: Session,
+    collection: CollectionInput,
+    complete_file_id: int | None,
+    resolutions: list[Resolution],
+    now: Callable[[], datetime],
+) -> Plan:
+    fp = collection.fingerprint
+    exact = q.file_by_fingerprint(session, fp.hash_algorithm, fp.full_hash, fp.byte_size)
+    state_deps: dict[str, JsonValue] = {"exact_match_id": None if exact is None else exact.id}
+    target: File | None
+    if complete_file_id is not None:
+        target = q.get_file(session, complete_file_id)
+        if not target.is_provisional:
+            raise invalid_state(
+                "Only a provisional record can be completed.", {"file_id": target.id}
+            )
+        base = load_state(session, target)
+        state_deps["target"] = state_json(base)
+        if fingerprint_mismatch(base, fp.full_hash, fp.byte_size):
+            return Plan(
+                action="collection",
+                status="blocked",
+                proposal={
+                    "file_id": target.id,
+                    "blockers": [
+                        blocked(
+                            "fingerprint_mismatch",
+                            "The record's known hash or size differs from the collected "
+                            "fingerprint; fix the manual value first.",
+                            {"file_id": target.id},
+                        )
+                    ],
+                },
+                state=state_deps,
+            )
+        if exact is not None:
+            raise merge_required(exact.id, target.id)
+        base.hash_algorithm, base.full_hash, base.byte_size = (
+            fp.hash_algorithm,
+            fp.full_hash,
+            fp.byte_size,
+        )
+    elif exact is not None:
+        target = exact
+        base = load_state(session, exact)
+        state_deps["target"] = state_json(base)
+    else:
+        target = None
+        base = new_state(collection)
+        state_deps["target"] = None
+
+    before = state_json(base)
+    final = base.copy()
+    resolver = Resolver(resolutions)
+    apply_collection(final, collection, resolver)
+    resolver.finish()
+    proposal: dict[str, JsonValue] = {
+        "file_id": None if target is None else target.id,
+        "creates": target is None,
+        "completes_provisional": complete_file_id is not None,
+        "before": before,
+        "after": state_json(final),
+        "filename_added": collection.filename not in base.filenames,
+        "blockers": [],
+    }
+    status = "needs_resolution" if resolver.unresolved else "ready"
+
+    def apply() -> JsonValue:
+        return _apply(session, target, final, now())
+
+    return Plan(
+        action="collection",
+        status=status,
+        proposal=proposal,
+        state=state_deps,
+        conflicts=resolver.conflicts,
+        apply=apply if status == "ready" else None,
+    )
+
+
+def _apply(session: Session, target: File | None, final: FileState, now: datetime) -> JsonValue:
+    created = target is None
+    if target is None:
+        target = File(
+            hash_algorithm=final.hash_algorithm,
+            full_hash=final.full_hash,
+            byte_size=final.byte_size,
+            assessment="unreviewed",
+            revision=1,
+        )
+        session.add(target)
+        session.flush()
+    changed = persist(session, target, final, now)
+    if changed and not created:
+        bump(session, target)
+    session.flush()
+    return {"file_id": target.id, "revision": target.revision, "created": created}
+
+
+def save_unreviewed(
+    session: Session, command: CollectionSave, now: Callable[[], datetime]
+) -> JsonValue:
+    """Collection without a token: all supplied changes, or none if review is needed."""
+    plan = plan_collection(session, command.collection(), None, [], now)
+    if plan.status != "ready" or plan.apply is None:
+        raise ApiError(
+            409,
+            "collection_review_required",
+            "Collected values differ from the catalog; review them before saving.",
+            {
+                "file_id": plan.proposal.get("file_id"),
+                "conflicts": [c.model_dump(mode="json") for c in plan.conflicts],
+            },
+        )
+    return plan.apply()
+
+
+def preview_parameters(request: CollectionPreviewRequest) -> JsonValue:
+    return {
+        "collection": canonical_value(request.collection),
+        "complete_file_id": request.complete_file_id,
+    }
+
+
+def check_token_matches(claims: dict[str, JsonValue], collection: CollectionInput) -> None:
+    parameters = claims.get("parameters")
+    if not isinstance(parameters, dict) or parameters.get("collection") != canonical_value(
+        collection
+    ):
+        raise ApiError(
+            400,
+            "preview_action_mismatch",
+            "The preview token was issued for a different collection.",
+        )
+
+
+def planner_from_claims(
+    now: Callable[[], datetime],
+) -> Callable[[Session, dict[str, JsonValue]], Plan]:
+    def planner(session: Session, claims: dict[str, JsonValue]) -> Plan:
+        parameters = claims["parameters"]
+        assert isinstance(parameters, dict)
+        collection = CollectionInput.model_validate(parameters["collection"])
+        target = parameters["complete_file_id"]
+        resolutions = [
+            Resolution.model_validate(r) for r in cast(list[JsonValue], claims["resolutions"])
+        ]
+        return plan_collection(session, collection, cast(int | None, target), resolutions, now)
+
+    return planner

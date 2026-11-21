@@ -16,7 +16,21 @@ Whether access is limited to the local network or exposed more broadly remains a
 
 ## Configuration
 
-Supply the server's listening port and API key (at least 32 characters) through environment variables. Preview-token signing keys use `VIDEX_PREVIEW_ACTIVE_KID` and `VIDEX_PREVIEW_KEYS_FILE` as defined in the [API contracts](API.md#shared-envelope-and-tokens); keep that file access-restricted and inside backed-up storage. The remaining variable names, defaults, and service configuration will be defined during implementation.
+Supply the server's listening port and API key (at least 32 characters) through environment variables. Preview-token signing keys use `VIDEX_PREVIEW_ACTIVE_KID` and `VIDEX_PREVIEW_KEYS_FILE` as defined in the [API contracts](API.md#shared-envelope-and-tokens); keep that file access-restricted and inside backed-up storage. Startup fails if a required value is missing or invalid.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VIDEX_API_KEY` | required | Collector and browser key, at least 32 characters. Changing it signs out every browser session. |
+| `VIDEX_PREVIEW_ACTIVE_KID` | required | Key ID used to sign new preview tokens. |
+| `VIDEX_PREVIEW_KEYS_FILE` | required | JSON object mapping key IDs to base64 secrets of at least 32 bytes. Keep old IDs when rotating. |
+| `VIDEX_DATABASE` | `videx.sqlite3` | SQLite catalog file; place it in backed-up storage. |
+| `VIDEX_HOST` | `127.0.0.1` | Listening address. Use the VM/container address (or `0.0.0.0`) when Caddy runs elsewhere. |
+| `VIDEX_PORT` | `8000` | Listening port. |
+| `VIDEX_NAMING_CONFIG` | built-in table | Optional JSON resolution table (`version`, `tolerance`, `resolutions`); back it up with the database. |
+| `VIDEX_FORWARDED_ALLOW_IPS` | `127.0.0.1` | Proxy addresses trusted for `X-Forwarded-Proto`/`-For`; set to Caddy's address. |
+| `VIDEX_COOKIE_SECURE` | `auto` | `auto` marks the session cookie Secure when the (forwarded) scheme is HTTPS; `true`/`false` force it. |
+
+Schema migrations run automatically when the server starts. The browser catalog loads HTMX from `unpkg.com`; pages and forms still work without it.
 
 The configured server address and key are entered through the collector settings described under [Access and credentials](DESIGN.md#access-and-credentials).
 

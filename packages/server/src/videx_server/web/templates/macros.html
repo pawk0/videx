@@ -1,0 +1,32 @@
+{% macro hidden(user, revision=None) -%}
+<input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+<input type="hidden" name="operation_id" value="{{ new_op() }}">
+{% if revision is not none %}<input type="hidden" name="expected_revision" value="{{ revision }}">{% endif %}
+{%- endmacro %}
+{% macro origin_list(owners, owner_id, revision, origins, user, editable=True) -%}
+{% if origins %}
+<table>
+  <thead><tr><th>Kind</th><th>Locator</th><th>Label</th><th>Notes</th><th>Added</th>{% if owners == "files" %}<th>Names here</th>{% endif %}{% if editable %}<th></th>{% endif %}</tr></thead>
+  <tbody>
+  {% for o in origins %}
+  <tr>
+    <td>{{ o.kind }}</td>
+    <td class="wrap">{% if o.kind == "url" %}<a href="{{ o.value }}" rel="noreferrer noopener" target="_blank">{{ o.value }}</a>{% else %}{{ o.value }}{% endif %}</td>
+    <td>{{ o.label or "" }}</td>
+    <td class="wrap">{{ o.notes or "" }}</td>
+    <td>{{ o.added_at | ts }}</td>
+    {% if owners == "files" %}<td class="wrap">{{ o.filenames | join(", ") }}</td>{% endif %}
+    {% if editable %}
+    <td>
+      <form method="post" action="/{{ owners }}/{{ owner_id }}/origins/{{ o.origin_id }}/remove" class="inline">
+        {{ hidden(user, revision) }}
+        <button type="submit" class="danger small">Remove</button>
+      </form>
+    </td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}<p class="muted">No origins recorded.</p>{% endif %}
+{%- endmacro %}

@@ -1,0 +1,954 @@
+"""Server-rendered browser catalog (Jinja templates, progressively enhanced with HTMX).
+
+Form adapters build the same typed commands as the JSON API and run them through the same
+services and receipts. Every state-changing form carries a CSRF token and an operation ID
+generated when the form was rendered, so an uncertain resubmission is safe.
+"""
+
+import json
+import uuid
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Any, cast
+
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import FormData
+
+from videx_contracts.api import commands as c
+from videx_contracts.api import previews as p
+from videx_contracts.common import (
+    ASSESSMENTS,
+    CLIP_CLASSIFICATIONS,
+    DERIVATION_TYPES,
+    ORIGIN_KINDS,
+    format_timestamp,
+)
+from videx_contracts.wire import canonical_value
+from videx_server.api.v1.common import validation_failure
+from videx_server.auth import credentials as cred
+from videx_server.db.models import File
+from videx_server.errors import ApiError
+from videx_server.previews.tokens import peek_payload
+from videx_server.receipts.store import command_digest, run_mutation
+from videx_server.services import actions, files, origins, reads, videos
+from videx_server.services import queries as q
+from videx_server.services import serialize as s
+from videx_server.services.context import Services
+from videx_server.services.plans import Plan, commit, envelope
+from videx_server.web.session import (
+    PREAUTH_COOKIE,
+    SESSION_COOKIE,
+    BrowserUser,
+    cookie_secure,
+    current_user,
+    preauth_value,
+    require_csrf,
+    set_preauth_cookie,
+    set_session_cookie,
+)
+
+HERE = Path(__file__).parent
+templates = Jinja2Templates(directory=HERE / "templates")
+router = APIRouter(include_in_schema=False)
+
+
+# ---------------------------------------------------------------- template helpers
+
+
+def _duration(value: int | None) -> str:
+    if value is None:
+        return "—"
+    seconds, micros = divmod(value, 1_000_000)
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    millis = micros // 1000
+    return (
+        f"{hours}:{minutes:02d}:{secs:02d}.{millis:03d}"
+        if hours
+        else f"{minutes}:{secs:02d}.{millis:03d}"
+    )
+
+
+def _size(value: int | None) -> str:
+    if value is None:
+        return "—"
+    size = float(value)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return f"{value:,} B" if unit == "B" else f"{size:.2f} {unit} ({value:,} B)"
+        size /= 1024
+    return f"{value:,} B"
+
+
+def _timestamp(value: object) -> str:
+    if isinstance(value, datetime):
+        return format_timestamp(value).replace("T", " ")[:19] + " UTC"
+    return str(value)
+
+
+def _pretty(value: object) -> str:
+    return json.dumps(value, indent=2, ensure_ascii=False, sort_keys=True, default=str)
+
+
+_filters = cast(dict[str, object], templates.env.filters)
+_filters.update(duration=_duration, size=_size, ts=_timestamp, pretty=_pretty)
+_globals = cast(dict[str, object], templates.env.globals)
+_globals.update(
+    ASSESSMENTS=ASSESSMENTS,
+    CLIP_CLASSIFICATIONS=CLIP_CLASSIFICATIONS,
+    DERIVATION_TYPES=DERIVATION_TYPES,
+    ORIGIN_KINDS=ORIGIN_KINDS,
+)
+
+
+def services_of(request: Request) -> Services:
+    services: Services = request.app.state.services
+    return services
+
+
+class Form:
+    """Typed access to submitted form fields."""
+
+    def __init__(self, data: FormData) -> None:
+        self._data = data
+
+    def get(self, name: str) -> str | None:
+        value = self._data.get(name)
+        return value if isinstance(value, str) else None
+
+    def text(self, name: str) -> str | None:
+        """A text field where an empty value means null."""
+        value = self.get(name)
+        return value if value else None
+
+    def all(self, name: str) -> list[str]:
+        return [v for v in self._data.getlist(name) if isinstance(v, str)]
+
+    def integer(self, name: str) -> int | None:
+        value = (self.get(name) or "").strip()
+        if not value:
+            return None
+        try:
+            return int(value)
+        except ValueError as exc:
+            raise _field_error(name, "must be a whole number") from exc
+
+    def integers(self, name: str) -> list[int]:
+        raw = ",".join(self.all(name))
+        out: list[int] = []
+        for part in raw.replace(" ", ",").split(","):
+            if part.strip():
+                try:
+                    out.append(int(part))
+                except ValueError as exc:
+                    raise _field_error(name, "must list whole numbers") from exc
+        return out
+
+
+def _field_error(name: str, message: str) -> ApiError:
+    return ApiError(
+        422,
+        "validation_error",
+        f"{name}: {message}",
+        {"fields": [{"field": name, "code": "invalid", "message": message}]},
+    )
+
+
+async def read_form(request: Request) -> Form:
+    data: FormData = await request.form()
+    return Form(data)
+
+
+def build[M: BaseModel](model: type[M], data: dict[str, Any]) -> M:
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        raise validation_failure(exc) from exc
+
+
+class SignInRequired(Exception):
+    pass
+
+
+def require_user(request: Request) -> BrowserUser:
+    user = current_user(services_of(request), request)
+    if user is None:
+        raise SignInRequired
+    return user
+
+
+async def checked_form(request: Request) -> tuple[BrowserUser, Form]:
+    user = await run_in_threadpool(require_user, request)
+    form = await read_form(request)
+    require_csrf(user, form.get("csrf_token"))
+    return user, form
+
+
+def render(
+    request: Request,
+    name: str,
+    user: BrowserUser | None,
+    context: dict[str, object] | None = None,
+    status: int = 200,
+) -> HTMLResponse:
+    response: HTMLResponse = templates.TemplateResponse(
+        request,
+        name,
+        {"user": user, "new_op": lambda: str(uuid.uuid4()), **(context or {})},
+        status_code=status,
+    )
+    return response
+
+
+def see_other(location: str) -> RedirectResponse:
+    return RedirectResponse(location, status_code=303)
+
+
+def safe_back(value: str | None, default: str) -> str:
+    if value and value.startswith("/") and not value.startswith("//"):
+        return value
+    return default
+
+
+async def mutate(
+    request: Request,
+    kind: str,
+    target: dict[str, int],
+    command: c.Mutation,
+    apply: Callable[[Session], JsonValue],
+) -> JsonValue:
+    services = services_of(request)
+    digest = command_digest(kind, target, command)
+    outcome = await run_in_threadpool(
+        lambda: run_mutation(
+            services.database,
+            operation_id=command.operation_id,
+            kind=kind,
+            digest=digest,
+            apply=apply,
+        )
+    )
+    return outcome.acknowledgment["result"]
+
+
+def _op(form: Form) -> str:
+    return form.get("operation_id") or ""
+
+
+async def read[T](request: Request, fn: Callable[[Session], T]) -> T:
+    services = services_of(request)
+
+    def run() -> T:
+        with services.database.read() as session:
+            return fn(session)
+
+    return await run_in_threadpool(run)
+
+
+# ---------------------------------------------------------------- sign-in
+
+
+@router.get("/sign-in")
+async def sign_in_page(request: Request) -> Response:
+    services = services_of(request)
+    value = preauth_value(request) or cred.new_random_token()
+    response = render(
+        request,
+        "sign_in.html",
+        None,
+        {"csrf_token": cred.preauth_csrf_token(services.settings.api_key, value)},
+    )
+    set_preauth_cookie(response, value, cookie_secure(services, request))
+    return response
+
+
+@router.post("/sign-in")
+async def sign_in(request: Request) -> Response:
+    services = services_of(request)
+    form = await read_form(request)
+    value = preauth_value(request)
+    expected = cred.preauth_csrf_token(services.settings.api_key, value) if value else ""
+    if not value or not cred.csrf_matches(expected, form.get("csrf_token") or ""):
+        raise ApiError(403, "csrf_failed", "The sign-in form expired; reload it and try again.")
+    if not cred.keys_match(form.get("api_key") or "", services.settings.api_key):
+        return render(
+            request,
+            "sign_in.html",
+            None,
+            {"csrf_token": expected, "error": "The key is not valid."},
+            status=401,
+        )
+
+    def create() -> str:
+        with services.database.write() as session:
+            return cred.create_session(session, services.settings.api_key, services.now())
+
+    token = await run_in_threadpool(create)
+    response = see_other("/")
+    set_session_cookie(response, token, cookie_secure(services, request))
+    response.delete_cookie(PREAUTH_COOKIE, path="/")
+    return response
+
+
+@router.post("/sign-out")
+async def sign_out(request: Request) -> Response:
+    services = services_of(request)
+    form = await read_form(request)
+    token = request.cookies.get(SESSION_COOKIE)
+    if token:
+        expected = cred.session_csrf_token(services.settings.api_key, token)
+        if not cred.csrf_matches(expected, form.get("csrf_token") or ""):
+            raise ApiError(403, "csrf_failed", "The form expired; reload the page and try again.")
+
+        def revoke() -> None:
+            with services.database.write() as session:
+                cred.revoke_session(session, token)
+
+        await run_in_threadpool(revoke)
+    response = see_other("/sign-in")
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
+# ---------------------------------------------------------------- videos
+
+
+@router.get("/")
+async def home(request: Request) -> Response:
+    await run_in_threadpool(require_user, request)
+    return see_other("/videos")
+
+
+@router.get("/videos")
+async def videos_page(request: Request) -> Response:
+    user = await run_in_threadpool(require_user, request)
+    params = request.query_params
+    text = params.get("q") or None
+    classification = params.get("clip_classification") or None
+    if classification not in (None, *CLIP_CLASSIFICATIONS):
+        classification = None
+    missing = params.get("source_missing") == "true" or None
+    filters: JsonValue = {
+        "q": text,
+        "clip_classification": classification,
+        "source_missing": missing,
+    }
+    page = reads.PageRequest("videos.id", filters, 50, params.get("cursor") or None)
+    result = await read(
+        request, lambda session: reads.list_videos(session, page, text, classification, missing)
+    )
+    return render(
+        request,
+        "videos.html",
+        user,
+        {
+            "page": result,
+            "q": text,
+            "clip_classification": classification,
+            "source_missing": missing,
+        },
+    )
+
+
+@router.post("/videos")
+async def video_create(request: Request) -> Response:
+    _, form = await checked_form(request)
+    command = build(
+        c.VideoCreate,
+        {
+            "operation_id": _op(form),
+            "name": form.get("name") or "",
+            "notes": form.text("notes"),
+            "clip_classification": form.get("clip_classification") or "unknown",
+            "source_video_id": form.integer("source_video_id"),
+        },
+    )
+    services = services_of(request)
+    result = await mutate(
+        request,
+        "video.create.v1",
+        {},
+        command,
+        lambda session: videos.create_video(session, command, services.now()),
+    )
+    assert isinstance(result, dict)
+    return see_other(f"/videos/{result['video_id']}")
+
+
+@router.get("/videos/{video_id}")
+async def video_page(request: Request, video_id: int) -> Response:
+    user = await run_in_threadpool(require_user, request)
+
+    def load(session: Session) -> dict[str, object]:
+        video = q.get_video(session, video_id)
+        detail = s.video_detail(session, video)
+        names = {
+            v.id: v.name
+            for v in [
+                video,
+                *(q.get_video(session, comp.component_video_id) for comp in detail.components),
+            ]
+        }
+        source = (
+            None if video.source_video_id is None else q.get_video(session, video.source_video_id)
+        )
+        refs = reads.list_references(
+            session, video_id, reads.PageRequest("references", {"video_id": video_id}, 200)
+        )
+        ref_names = {}
+        for ref in refs.items:
+            if ref.kind != "assigned_file":
+                ref_names[ref.owner_id] = q.get_video(session, ref.owner_id).name
+        return {
+            "video": detail,
+            "names": names,
+            "source": source,
+            "files": [s.file_summary(f) for f in files.files_of_video(session, video_id)],
+            "references": refs.items,
+            "ref_names": ref_names,
+        }
+
+    context = await read(request, load)
+    return render(request, "video.html", user, context)
+
+
+@router.post("/videos/{video_id}/edit")
+async def video_edit(request: Request, video_id: int) -> Response:
+    _, form = await checked_form(request)
+    data: dict[str, Any] = {
+        "operation_id": _op(form),
+        "expected_revision": form.integer("expected_revision"),
+        "name": form.get("name") or "",
+        "notes": form.text("notes"),
+        "clip_classification": form.get("clip_classification"),
+        "source_video_id": form.integer("source_video_id"),
+    }
+    command = build(c.VideoEdit, data)
+    await mutate(
+        request,
+        "video.edit.v1",
+        {"video_id": video_id},
+        command,
+        lambda session: videos.edit_video(session, video_id, command),
+    )
+    return see_other(f"/videos/{video_id}")
+
+
+@router.post("/videos/{video_id}/components")
+async def video_components(request: Request, video_id: int) -> Response:
+    _, form = await checked_form(request)
+    ids, targets, positions, notes = (
+        form.all("component_id"),
+        form.all("component_video_id"),
+        form.all("position"),
+        form.all("component_notes"),
+    )
+    entries: list[dict[str, Any]] = []
+    for index, target in enumerate(targets):
+        if not target.strip():
+            continue
+        try:
+            entry: dict[str, Any] = {
+                "component_video_id": int(target),
+                "position": int(positions[index])
+                if index < len(positions) and positions[index].strip()
+                else index,
+                "notes": (notes[index] or None) if index < len(notes) else None,
+            }
+            if index < len(ids) and ids[index].strip():
+                entry["id"] = int(ids[index])
+        except ValueError as exc:
+            raise _field_error(
+                "components", "video numbers and positions must be whole numbers"
+            ) from exc
+        entries.append(entry)
+    command = build(
+        c.VideoEdit,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "components": entries,
+        },
+    )
+    await mutate(
+        request,
+        "video.edit.v1",
+        {"video_id": video_id},
+        command,
+        lambda session: videos.edit_video(session, video_id, command),
+    )
+    return see_other(f"/videos/{video_id}")
+
+
+@router.post("/videos/{video_id}/delete")
+async def video_delete(request: Request, video_id: int) -> Response:
+    _, form = await checked_form(request)
+    command = build(
+        c.DeleteCommand,
+        {"operation_id": _op(form), "expected_revision": form.integer("expected_revision")},
+    )
+    await mutate(
+        request,
+        "video.delete.v1",
+        {"video_id": video_id},
+        command,
+        lambda session: videos.delete_video(session, video_id, command),
+    )
+    return see_other("/videos")
+
+
+# ---------------------------------------------------------------- origin associations
+
+
+def _origin_input(form: Form) -> dict[str, Any]:
+    out: dict[str, Any] = {"kind": form.get("kind") or "", "value": form.get("value") or ""}
+    if form.text("label") is not None:
+        out["label"] = form.text("label")
+    if form.text("notes") is not None:
+        out["notes"] = form.text("notes")
+    return out
+
+
+@router.post("/{owners}/{owner_id}/origins")
+async def origin_attach(request: Request, owners: str, owner_id: int) -> Response:
+    if owners not in ("files", "videos"):
+        return HTMLResponse(status_code=404)
+    owner = "file" if owners == "files" else "video"
+    _, form = await checked_form(request)
+    base = {
+        "operation_id": _op(form),
+        "expected_revision": form.integer("expected_revision"),
+        "origin": _origin_input(form),
+    }
+    command: c.FileOriginAttach | c.VideoOriginAttach
+    if owner == "file":
+        command = build(c.FileOriginAttach, {**base, "filenames": form.all("filenames")})
+    else:
+        command = build(c.VideoOriginAttach, base)
+    services = services_of(request)
+    await mutate(
+        request,
+        f"{owner}.origin.attach.v1",
+        {f"{owner}_id": owner_id},
+        command,
+        lambda session: origins.attach(session, owner, owner_id, command, services.now()),
+    )
+    return see_other(f"/{owners}/{owner_id}")
+
+
+@router.post("/{owners}/{owner_id}/origins/{origin_id}/edit")
+async def origin_edit(request: Request, owners: str, owner_id: int, origin_id: int) -> Response:
+    if owners not in ("files", "videos"):
+        return HTMLResponse(status_code=404)
+    owner = "file" if owners == "files" else "video"
+    _, form = await checked_form(request)
+    command = build(
+        c.OriginEdit,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "label": form.text("label"),
+            "notes": form.text("notes"),
+        },
+    )
+    await mutate(
+        request,
+        f"{owner}.origin.edit.v1",
+        {f"{owner}_id": owner_id, "origin_id": origin_id},
+        command,
+        lambda session: origins.edit(session, owner, owner_id, origin_id, command),
+    )
+    return see_other(f"/{owners}/{owner_id}")
+
+
+@router.post("/{owners}/{owner_id}/origins/{origin_id}/remove")
+async def origin_remove(request: Request, owners: str, owner_id: int, origin_id: int) -> Response:
+    if owners not in ("files", "videos"):
+        return HTMLResponse(status_code=404)
+    owner = "file" if owners == "files" else "video"
+    _, form = await checked_form(request)
+    command = build(
+        c.OriginRemove,
+        {"operation_id": _op(form), "expected_revision": form.integer("expected_revision")},
+    )
+    await mutate(
+        request,
+        f"{owner}.origin.remove.v1",
+        {f"{owner}_id": owner_id, "origin_id": origin_id},
+        command,
+        lambda session: origins.remove(session, owner, owner_id, origin_id, command),
+    )
+    return see_other(f"/{owners}/{owner_id}")
+
+
+# ---------------------------------------------------------------- files
+
+FILE_VIEWS: dict[str, dict[str, Any]] = {
+    "all": {"title": "All files"},
+    "unidentified": {"title": "Unidentified", "unassigned": True},
+    "needs_upgrade": {"title": "Needs upgrade", "assessment": "needs_upgrade"},
+    "rejected": {"title": "Rejected", "assessment": "rejected"},
+    "provisional": {"title": "Provisional", "provisional": True},
+}
+
+
+@router.get("/files")
+async def files_page(request: Request) -> Response:
+    user = await run_in_threadpool(require_user, request)
+    params = request.query_params
+    view_name = params.get("view") or "all"
+    view = FILE_VIEWS.get(view_name, FILE_VIEWS["all"])
+    text = params.get("q") or None
+    assessment = params.get("assessment") or view.get("assessment")
+    if assessment not in (None, *ASSESSMENTS):
+        assessment = None
+    filters: JsonValue = {"view": view_name, "q": text, "assessment": assessment}
+    page = reads.PageRequest("files.id", filters, 50, params.get("cursor") or None)
+
+    def load(session: Session) -> dict[str, object]:
+        result = reads.list_files(
+            session,
+            page,
+            text=text,
+            unassigned=view.get("unassigned"),
+            assessment=cast(str | None, assessment),
+            provisional=view.get("provisional"),
+        )
+        names = {f.id: (q.filenames_of(session, f.id) or [""])[0] for f in result.items}
+        parents = {f.id: q.parent_ids_of(session, f.id) for f in result.items}
+        video_names = {
+            f.video_id: q.get_video(session, f.video_id).name
+            for f in result.items
+            if f.video_id is not None
+        }
+        return {"page": result, "names": names, "parents": parents, "video_names": video_names}
+
+    context = await read(request, load)
+    return render(
+        request,
+        "files.html",
+        user,
+        {"view": view_name, "views": FILE_VIEWS, "q": text, "assessment": assessment, **context},
+    )
+
+
+@router.post("/files")
+async def file_create(request: Request) -> Response:
+    _, form = await checked_form(request)
+    full_hash = form.text("full_hash")
+    data: dict[str, Any] = {
+        "operation_id": _op(form),
+        "video_id": form.integer("video_id"),
+        "fingerprint": {
+            "hash_algorithm": "blake3" if full_hash else None,
+            "full_hash": full_hash,
+            "byte_size": form.integer("byte_size"),
+        },
+        "assessment": form.get("assessment") or "unreviewed",
+        "notes": form.text("notes"),
+        "flaws": form.text("flaws"),
+        "filenames": [n for n in (form.get("filenames") or "").splitlines() if n],
+    }
+    if form.text("origin_value"):
+        data["origins"] = [
+            {"kind": form.get("origin_kind") or "website", "value": form.get("origin_value")}
+        ]
+    command = build(c.FileCreate, data)
+    services = services_of(request)
+    result = await mutate(
+        request,
+        "file.create.v1",
+        {},
+        command,
+        lambda session: files.create_file(session, command, services.now()),
+    )
+    assert isinstance(result, dict)
+    return see_other(f"/files/{result['file_id']}")
+
+
+@router.get("/files/{file_id}")
+async def file_page(request: Request, file_id: int) -> Response:
+    user = await run_in_threadpool(require_user, request)
+
+    def load(session: Session) -> dict[str, object]:
+        file = q.get_file(session, file_id)
+        detail = s.file_detail(session, file)
+        parents = [
+            s.file_detail(session, q.get_file(session, pid)) for pid in detail.parent_file_ids
+        ]
+        children = [
+            s.file_summary(q.get_file(session, cid)) for cid in q.child_ids_of(session, file_id)
+        ]
+        siblings: list[File] = (
+            []
+            if file.video_id is None
+            else [f for f in files.files_of_video(session, file.video_id) if f.id != file.id]
+        )
+        return {
+            "file": detail,
+            "video": None if file.video_id is None else q.get_video(session, file.video_id),
+            "parents": parents,
+            "children": children,
+            "siblings": [s.file_summary(f) for f in siblings],
+            "sibling_names": {f.id: (q.filenames_of(session, f.id) or [""])[0] for f in siblings},
+            "events": [s.rename_event(e) for e in q.rename_events_of(session, file_id)],
+        }
+
+    context = await read(request, load)
+    return render(request, "file.html", user, context)
+
+
+@router.post("/files/{file_id}/edit")
+async def file_edit(request: Request, file_id: int) -> Response:
+    _, form = await checked_form(request)
+    width, height = form.integer("width"), form.integer("height")
+    data: dict[str, Any] = {
+        "operation_id": _op(form),
+        "expected_revision": form.integer("expected_revision"),
+        "video_id": form.integer("video_id"),
+        "derivation_type": form.text("derivation_type"),
+        "parent_file_ids": form.integers("parent_file_ids"),
+        "notes": form.text("notes"),
+        "flaws": form.text("flaws"),
+        "technical": {
+            "duration_us": form.integer("duration_us"),
+            "container": form.text("container"),
+            "bitrate_bps": form.integer("bitrate_bps"),
+            "primary_video": {
+                "video_codec": form.text("video_codec"),
+                "width": width,
+                "height": height,
+                "scan_type": form.text("scan_type"),
+            },
+        },
+    }
+    if form.get("provisional") == "1":
+        full_hash = form.text("full_hash")
+        data["fingerprint"] = {
+            "hash_algorithm": "blake3" if full_hash else None,
+            "full_hash": full_hash,
+            "byte_size": form.integer("byte_size"),
+        }
+    command = build(c.FileEdit, data)
+    await mutate(
+        request,
+        "file.edit.v1",
+        {"file_id": file_id},
+        command,
+        lambda session: files.edit_file(session, file_id, command),
+    )
+    return see_other(f"/files/{file_id}")
+
+
+@router.post("/files/{file_id}/assessment")
+async def file_assessment(request: Request, file_id: int) -> Response:
+    _, form = await checked_form(request)
+    command = build(
+        c.AssessmentSet,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "assessment": form.get("assessment"),
+        },
+    )
+    await mutate(
+        request,
+        "file.assessment.set.v1",
+        {"file_id": file_id},
+        command,
+        lambda session: files.set_assessment(session, file_id, command),
+    )
+    return see_other(f"/files/{file_id}")
+
+
+@router.post("/files/{file_id}/filenames")
+async def file_filenames(request: Request, file_id: int) -> Response:
+    _, form = await checked_form(request)
+    names = [n for n in (form.get("filenames") or "").splitlines() if n]
+    command = build(
+        c.FilenamesAdd,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "filenames": names,
+        },
+    )
+    await mutate(
+        request,
+        "file.filenames.add.v1",
+        {"file_id": file_id},
+        command,
+        lambda session: files.add_filenames(session, file_id, command),
+    )
+    return see_other(f"/files/{file_id}")
+
+
+@router.post("/files/{file_id}/delete")
+async def file_delete(request: Request, file_id: int) -> Response:
+    _, form = await checked_form(request)
+    command = build(
+        c.DeleteCommand,
+        {"operation_id": _op(form), "expected_revision": form.integer("expected_revision")},
+    )
+    await mutate(
+        request,
+        "file.delete.v1",
+        {"file_id": file_id},
+        command,
+        lambda session: files.delete_file(session, file_id, command),
+    )
+    return see_other("/files")
+
+
+# ---------------------------------------------------------------- confirmed actions
+
+_ACTION_ADAPTER: TypeAdapter[p.ActionPreviewRequest] = TypeAdapter(p.ActionPreviewRequest)
+
+
+def _action_parameters(form: Form) -> tuple[str, dict[str, Any]]:
+    action = form.get("action") or ""
+    file_id = form.integer("file_id")
+    match action:
+        case "replace":
+            return action, {
+                "old_file_id": file_id,
+                "replacement_file_id": form.integer("replacement_file_id"),
+            }
+        case "keep_encode_supersede_source":
+            return action, {"file_id": file_id}
+        case "correct_fingerprint" | "complete_fingerprint":
+            confirm = (
+                "same_bytes_confirmed" if action == "correct_fingerprint" else "same_file_confirmed"
+            )
+            return action, {
+                "file_id": file_id,
+                "fingerprint": {
+                    "hash_algorithm": "blake3",
+                    "full_hash": (form.get("full_hash") or "").strip(),
+                    "byte_size": form.integer("byte_size"),
+                },
+                confirm: form.get("confirmed") == "1",
+            }
+        case "merge_provisional":
+            return action, {
+                "provisional_file_id": file_id,
+                "survivor_file_id": form.integer("survivor_file_id"),
+                "same_file_confirmed": form.get("confirmed") == "1",
+            }
+        case _:
+            raise _field_error("action", "unknown action")
+
+
+def _resolutions(form: Form) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for key in form.all("conflict_key"):
+        choice = form.get(f"choice:{key}")
+        if not choice:
+            continue
+        entry: dict[str, Any] = {"key": key, "choice": choice}
+        if choice == "value":
+            raw = form.get(f"value:{key}") or "null"
+            try:
+                entry["value"] = json.loads(raw)
+            except ValueError as exc:
+                raise _field_error(key, "enter the value as JSON") from exc
+        out.append(entry)
+    return out
+
+
+@router.post("/actions/preview")
+async def action_preview(request: Request) -> Response:
+    user, form = await checked_form(request)
+    action, parameters = _action_parameters(form)
+    try:
+        body = _ACTION_ADAPTER.validate_python(
+            {"action": action, "parameters": parameters, "resolutions": _resolutions(form)},
+            strict=False,
+        )
+    except ValidationError as exc:
+        raise validation_failure(exc) from exc
+    actions.no_resolutions_expected(body)
+    services = services_of(request)
+    now = services.now()
+    plan = await read(request, lambda session: actions.plan_action(session, body, services.now))
+    preview = envelope(
+        services.signer,
+        plan,
+        now,
+        actions.request_parameters(body),
+        [canonical_value(r) for r in body.resolutions],
+    )
+    back = safe_back(form.get("back"), "/files")
+    return render(
+        request,
+        "preview.html",
+        user,
+        {
+            "preview": preview,
+            "back": back,
+            "form_fields": [
+                (k, v)
+                for k, v in form_items(form)
+                if k not in ("csrf_token", "operation_id")
+                and not k.startswith(("choice:", "value:", "conflict_key"))
+            ],
+        },
+    )
+
+
+def form_items(form: Form) -> list[tuple[str, str]]:
+    return [(k, v) for k, v in form._data.multi_items() if isinstance(v, str)]  # pyrefly: ignore[protected-access]
+
+
+@router.post("/actions/commit")
+async def action_commit(request: Request) -> Response:
+    _, form = await checked_form(request)
+    command = build(
+        p.ActionCommit,
+        {"operation_id": _op(form), "preview_token": form.get("preview_token") or ""},
+    )
+    action = peek_payload(command.preview_token).get("action")
+    kind = p.ACTION_KINDS.get(action) if isinstance(action, str) else None
+    if kind is None or not isinstance(action, str):
+        raise ApiError(400, "invalid_preview_token", "The preview token is invalid.")
+    services = services_of(request)
+
+    def planner(session: Session, claims: dict[str, JsonValue]) -> Plan:
+        return actions.plan_action(session, actions.request_from_claims(claims), services.now)
+
+    await mutate(
+        request,
+        kind,
+        {},
+        command,
+        lambda session: commit(
+            services.signer, session, command.preview_token, action, services.now(), planner
+        ),
+    )
+    return see_other(safe_back(form.get("back"), "/files"))
+
+
+# ---------------------------------------------------------------- errors and installation
+
+
+def html_error(request: Request, error: ApiError) -> Response:
+    user = current_user(services_of(request), request)
+    return render(request, "error.html", user, {"error": error}, status=error.status)
+
+
+def install_web(app: FastAPI) -> None:
+    async def on_sign_in_required(request: Request, exc: Exception) -> Response:
+        del request, exc
+        return see_other("/sign-in")
+
+    app.add_exception_handler(SignInRequired, on_sign_in_required)
+    app.state.html_error = html_error
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    app.include_router(router)

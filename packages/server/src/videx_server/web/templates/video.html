@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% from "macros.html" import hidden, origin_list with context %}
+{% block title %}v{{ video.id }} {{ video.name }}{% endblock %}
+{% block content %}
+<h1><span class="muted">v{{ video.id }}</span> {{ video.name }}</h1>
+<p class="muted">
+  Clip: {{ video.clip_classification }}
+  {% if source %} · Source: <a href="/videos/{{ source.id }}">v{{ source.id }} {{ source.name }}</a>{% elif video.clip_classification == "clip" %} · Source unknown{% endif %}
+  · Revision {{ video.revision }}
+</p>
+{% if video.notes %}<p class="notes">{{ video.notes }}</p>{% endif %}
+
+<h2>Files</h2>
+<table>
+  <thead><tr><th>File</th><th>Assessment</th><th>Resolution</th><th>Codec</th><th>Duration</th><th>Size</th><th>Flaws</th></tr></thead>
+  <tbody>
+  {% for f in files %}
+  <tr class="a-{{ f.assessment }}">
+    <td><a href="/files/{{ f.id }}">#{{ f.id }}</a>{% if f.is_provisional %} <span class="tag">provisional</span>{% endif %}</td>
+    <td>{{ f.assessment }}</td>
+    <td>{% if f.technical.primary_video.width %}{{ f.technical.primary_video.width }}×{{ f.technical.primary_video.height }}{% endif %}</td>
+    <td>{{ f.technical.primary_video.video_codec or "" }}</td>
+    <td>{{ f.technical.duration_us | duration }}</td>
+    <td>{{ f.fingerprint.byte_size | size }}</td>
+    <td class="wrap">{{ f.flaws or "" }}</td>
+  </tr>
+  {% else %}<tr><td colspan="7" class="muted">No files assigned.</td></tr>{% endfor %}
+  </tbody>
+</table>
+
+<h2>Components</h2>
+<form method="post" action="/videos/{{ video.id }}/components">
+  {{ hidden(user, video.revision) }}
+  <table>
+    <thead><tr><th>Position</th><th>Video number</th><th>Notes</th></tr></thead>
+    <tbody>
+    {% for comp in video.components %}
+      <tr>
+        <td><input type="hidden" name="component_id" value="{{ comp.id }}"><input name="position" value="{{ comp.position }}" size="4"></td>
+        <td><input name="component_video_id" value="{{ comp.component_video_id }}" size="6"> <a href="/videos/{{ comp.component_video_id }}">{{ names.get(comp.component_video_id, "") }}</a></td>
+        <td><input name="component_notes" value="{{ comp.notes or '' }}"></td>
+      </tr>
+    {% endfor %}
+    {% for _ in range(2) %}
+      <tr>
+        <td><input type="hidden" name="component_id" value=""><input name="position" size="4" placeholder="new"></td>
+        <td><input name="component_video_id" size="6" placeholder="v#"></td>
+        <td><input name="component_notes"></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">Clear a video number to remove that occurrence. Repeats are allowed.</p>
+  <button type="submit">Save components</button>
+</form>
+
+{% if references %}
+<h2>Referenced by</h2>
+<ul>
+{% for ref in references %}
+  {% if ref.kind == "assigned_file" %}<li>File <a href="/files/{{ ref.owner_id }}">#{{ ref.owner_id }}</a></li>
+  {% elif ref.kind == "clip_source" %}<li>Clip <a href="/videos/{{ ref.owner_id }}">v{{ ref.owner_id }} {{ ref_names[ref.owner_id] }}</a></li>
+  {% else %}<li>Component of <a href="/videos/{{ ref.owner_id }}">v{{ ref.owner_id }} {{ ref_names[ref.owner_id] }}</a></li>{% endif %}
+{% endfor %}
+</ul>
+{% endif %}
+
+<h2>Origins</h2>
+{{ origin_list("videos", video.id, video.revision, video.origins, user) }}
+<details class="panel">
+  <summary>Attach origin</summary>
+  <form method="post" action="/videos/{{ video.id }}/origins" class="grid">
+    {{ hidden(user, video.revision) }}
+    <label>Kind <select name="kind">{% for k in ORIGIN_KINDS %}<option>{{ k }}</option>{% endfor %}</select></label>
+    <label class="full">Value <input name="value" required></label>
+    <label>Label <input name="label"></label>
+    <label class="full">Notes <textarea name="notes" rows="2"></textarea></label>
+    <button type="submit">Attach</button>
+  </form>
+</details>
+
+<details class="panel">
+  <summary>Edit video</summary>
+  <form method="post" action="/videos/{{ video.id }}/edit" class="grid">
+    {{ hidden(user, video.revision) }}
+    <label class="full">Name <input name="name" value="{{ video.name }}" required></label>
+    <label>Classification
+      <select name="clip_classification">
+        {% for c in CLIP_CLASSIFICATIONS %}<option value="{{ c }}" {% if c == video.clip_classification %}selected{% endif %}>{{ c }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Source video number <input name="source_video_id" value="{{ video.source_video_id or '' }}" inputmode="numeric"></label>
+    <label class="full">Notes <textarea name="notes" rows="4">{{ video.notes or "" }}</textarea></label>
+    <p class="muted full">Changing a clip's classification requires clearing its source in the same edit.</p>
+    <button type="submit">Save</button>
+  </form>
+</details>
+
+<details class="panel">
+  <summary>Delete video</summary>
+  <form method="post" action="/videos/{{ video.id }}/delete">
+    {{ hidden(user, video.revision) }}
+    <p>Deleting is blocked while files, clips, or combined videos refer to it. Video number v{{ video.id }} is never reused.</p>
+    <button type="submit" class="danger">Delete v{{ video.id }}</button>
+  </form>
+</details>
+{% endblock %}

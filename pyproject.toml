@@ -38,9 +38,14 @@ src = ["packages/*/src", "packages/*/tests"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 
+[tool.ruff.lint.per-file-ignores]
+# Pydantic copies mutable field defaults per instance.
+"packages/contracts/src/videx_contracts/api/*.py" = ["RUF012"]
+
 [tool.pyrefly]
 project-includes = ["packages"]
 python-version = "3.15"
+search-path = ["packages/server/tests"]
 preset = "strict"
 # Show and fail on warnings too (e.g. deprecated usage), not only errors.
 min-severity = "warn"
@@ -61,9 +66,18 @@ unused-type-ignore = "error"
 redundant-cast = "error"
 protected-access = "error"
 
+# Starlette's Request type exposes implicit Any through its generic state parameter; browser
+# routes take Request directly, so only that diagnostic is relaxed, only for that module.
+[[tool.pyrefly.sub-config]]
+matches = "packages/server/src/videx_server/web/routes.py"
+
+[tool.pyrefly.sub-config.errors]
+partially-unknown-type = false
+
 [tool.pytest.ini_options]
 testpaths = ["packages/contracts/tests", "packages/server/tests", "packages/collector/tests"]
 addopts = ["--import-mode=importlib", "--strict-markers"]
+pythonpath = ["packages/server/tests"]
 
 [tool.importlinter]
 root_packages = ["videx_contracts", "videx_server", "videx_collector"]

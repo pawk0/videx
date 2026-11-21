@@ -29,3 +29,7 @@ coverage.xml
 
 # Virtual environments
 .venv/
+
+# Local server data from run-server.bat
+data/
+preview-keys.json
