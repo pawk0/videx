@@ -11,6 +11,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -38,7 +39,7 @@ from videx_server.db.models import File
 from videx_server.errors import ApiError
 from videx_server.previews.tokens import peek_payload
 from videx_server.receipts.store import command_digest, run_mutation
-from videx_server.services import actions, files, origins, reads, videos
+from videx_server.services import actions, browse, files, origins, reads, videos
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.services.context import Services
@@ -88,6 +89,18 @@ def _size(value: int | None) -> str:
     return f"{value:,} B"
 
 
+def _short_size(value: int | None) -> str:
+    """Compact size for table cells; the exact byte count is on the file page."""
+    if value is None:
+        return "—"
+    size = float(value)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024:
+            return f"{value} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.2f} TiB"
+
+
 def _timestamp(value: object) -> str:
     if isinstance(value, datetime):
         return format_timestamp(value).replace("T", " ")[:19] + " UTC"
@@ -98,14 +111,25 @@ def _pretty(value: object) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False, sort_keys=True, default=str)
 
 
+def _query_url(path: str, params: dict[str, object], **overrides: object) -> str:
+    """``path`` with the current listing parameters, some replaced; empty values are dropped."""
+    merged = {**params, **overrides}
+    query = urlencode({k: v for k, v in merged.items() if v not in (None, "", False)})
+    return f"{path}?{query}" if query else path
+
+
 _filters = cast(dict[str, object], templates.env.filters)
-_filters.update(duration=_duration, size=_size, ts=_timestamp, pretty=_pretty)
+_filters.update(
+    duration=_duration, size=_size, short_size=_short_size, ts=_timestamp, pretty=_pretty
+)
 _globals = cast(dict[str, object], templates.env.globals)
 _globals.update(
     ASSESSMENTS=ASSESSMENTS,
     CLIP_CLASSIFICATIONS=CLIP_CLASSIFICATIONS,
     DERIVATION_TYPES=DERIVATION_TYPES,
     ORIGIN_KINDS=ORIGIN_KINDS,
+    PER_PAGE_CHOICES=browse.PER_PAGE_CHOICES,
+    query_url=_query_url,
 )
 
 
@@ -323,8 +347,27 @@ async def sign_out(request: Request) -> Response:
 
 @router.get("/")
 async def home(request: Request) -> Response:
-    await run_in_threadpool(require_user, request)
-    return see_other("/videos")
+    user = await run_in_threadpool(require_user, request)
+
+    def load(session: Session) -> dict[str, object]:
+        recent = browse.recent_unidentified(session)
+        return {
+            "counts": browse.attention_counts(session),
+            "recent": recent,
+            "names": {f.id: (q.filenames_of(session, f.id) or [""])[0] for f in recent},
+        }
+
+    return render(request, "home.html", user, await read(request, load))
+
+
+def _listing_params(listing: browse.Listing, filters: dict[str, object]) -> dict[str, object]:
+    """Query parameters that reproduce a listing, for sort headers and page links."""
+    return {
+        **filters,
+        "sort": None if listing.sort == "id" else listing.sort,
+        "dir": "desc" if listing.descending else None,
+        "per_page": None if listing.per_page == browse.DEFAULT_PER_PAGE else listing.per_page,
+    }
 
 
 @router.get("/videos")
@@ -336,21 +379,36 @@ async def videos_page(request: Request) -> Response:
     if classification not in (None, *CLIP_CLASSIFICATIONS):
         classification = None
     missing = params.get("source_missing") == "true" or None
-    filters: JsonValue = {
+    listing = browse.Listing.parse(
+        browse.VIDEO_SORTS,
+        params.get("sort"),
+        params.get("dir"),
+        params.get("page"),
+        params.get("per_page"),
+    )
+    result = await read(
+        request,
+        lambda session: browse.browse_videos(
+            session,
+            listing,
+            text=text,
+            clip_classification=classification,
+            source_missing=missing,
+        ),
+    )
+    filters: dict[str, object] = {
         "q": text,
         "clip_classification": classification,
-        "source_missing": missing,
+        "source_missing": "true" if missing else None,
     }
-    page = reads.PageRequest("videos.id", filters, 50, params.get("cursor") or None)
-    result = await read(
-        request, lambda session: reads.list_videos(session, page, text, classification, missing)
-    )
     return render(
         request,
         "videos.html",
         user,
         {
             "page": result,
+            "listing": listing,
+            "params": _listing_params(listing, filters),
             "q": text,
             "clip_classification": classification,
             "source_missing": missing,
@@ -649,18 +707,25 @@ async def files_page(request: Request) -> Response:
     user = await run_in_threadpool(require_user, request)
     params = request.query_params
     view_name = params.get("view") or "all"
-    view = FILE_VIEWS.get(view_name, FILE_VIEWS["all"])
+    if view_name not in FILE_VIEWS:
+        view_name = "all"
+    view = FILE_VIEWS[view_name]
     text = params.get("q") or None
     assessment = params.get("assessment") or view.get("assessment")
     if assessment not in (None, *ASSESSMENTS):
         assessment = None
-    filters: JsonValue = {"view": view_name, "q": text, "assessment": assessment}
-    page = reads.PageRequest("files.id", filters, 50, params.get("cursor") or None)
+    listing = browse.Listing.parse(
+        browse.FILE_SORTS,
+        params.get("sort"),
+        params.get("dir"),
+        params.get("page"),
+        params.get("per_page"),
+    )
 
     def load(session: Session) -> dict[str, object]:
-        result = reads.list_files(
+        result = browse.browse_files(
             session,
-            page,
+            listing,
             text=text,
             unassigned=view.get("unassigned"),
             assessment=cast(str | None, assessment),
@@ -676,11 +741,24 @@ async def files_page(request: Request) -> Response:
         return {"page": result, "names": names, "parents": parents, "video_names": video_names}
 
     context = await read(request, load)
+    filters: dict[str, object] = {
+        "view": None if view_name == "all" else view_name,
+        "q": text,
+        "assessment": assessment if view_name == "all" else None,
+    }
     return render(
         request,
         "files.html",
         user,
-        {"view": view_name, "views": FILE_VIEWS, "q": text, "assessment": assessment, **context},
+        {
+            "view": view_name,
+            "views": FILE_VIEWS,
+            "q": text,
+            "assessment": assessment,
+            "listing": listing,
+            "params": _listing_params(listing, filters),
+            **context,
+        },
     )
 
 

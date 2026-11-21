@@ -69,3 +69,23 @@
 </table>
 {% else %}<p class="muted">No origins recorded.</p>{% endif %}
 {%- endmacro %}
+{% macro sort_th(path, params, listing, key, label) -%}
+{%- set active = listing.sort == key -%}
+{%- set next_dir = "desc" if active and not listing.descending else none -%}
+<th{% if active %} aria-sort="{{ 'descending' if listing.descending else 'ascending' }}"{% endif %}><a class="sort{% if active %} active{% endif %}" href="{{ query_url(path, params, sort=(none if key == 'id' and next_dir is none else key), dir=next_dir, page=none) }}">{{ label }}{% if active %} {{ "▼" if listing.descending else "▲" }}{% endif %}</a></th>
+{%- endmacro %}
+{% macro pager(path, params, page, noun) -%}
+<nav class="pager" aria-label="Pages">
+  <span class="muted">{% if page.total %}{{ page.first_index }}–{{ page.last_index }} of {{ page.total }} {{ noun }}{% else %}0 {{ noun }}{% endif %}</span>
+  {% if page.pages > 1 %}
+  {% if page.page > 1 %}<a href="{{ query_url(path, params, page=none) }}">« First</a> <a href="{{ query_url(path, params, page=(page.page - 1 if page.page > 2 else none)) }}" rel="prev">← Previous</a>{% else %}<span class="muted">« First ← Previous</span>{% endif %}
+  <span>Page {{ page.page }} of {{ page.pages }}</span>
+  {% if page.page < page.pages %}<a href="{{ query_url(path, params, page=page.page + 1) }}" rel="next">Next →</a> <a href="{{ query_url(path, params, page=page.pages) }}">Last »</a>{% else %}<span class="muted">Next → Last »</span>{% endif %}
+  {% endif %}
+</nav>
+{%- endmacro %}
+{% macro per_page_select(listing) -%}
+<select name="per_page" aria-label="Rows per page">
+  {% for n in PER_PAGE_CHOICES %}<option value="{{ n }}" {% if n == listing.per_page %}selected{% endif %}>{{ n }} per page</option>{% endfor %}
+</select>
+{%- endmacro %}

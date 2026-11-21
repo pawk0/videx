@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<h1>Overview</h1>
+<p class="muted">{{ counts.videos }} video{{ "" if counts.videos == 1 else "s" }} · {{ counts.files }} file{{ "" if counts.files == 1 else "s" }}</p>
+
+<h2>Needs attention</h2>
+<div class="tiles">
+  {% set tiles = [
+    ("/files?view=unidentified", counts.unidentified, "Unidentified files", "Saved without a video; assign them."),
+    ("/files?assessment=unreviewed", counts.unreviewed, "Unreviewed files", "No assessment recorded yet."),
+    ("/files?view=provisional", counts.provisional, "Provisional files", "Missing a full hash or size; merge when collected."),
+    ("/files?view=needs_upgrade", counts.needs_upgrade, "Needs upgrade", "Kept for now; a better copy is wanted."),
+    ("/videos?source_missing=true", counts.clips_without_source, "Clips without source", "Clips whose source video is not recorded."),
+  ] %}
+  {% for href, count, label, hint in tiles %}
+  <a class="tile{% if count %} pending{% endif %}" href="{{ href }}">
+    <span class="count">{{ count }}</span>
+    <span class="label">{{ label }}</span>
+    <span class="hint muted">{{ hint }}</span>
+  </a>
+  {% endfor %}
+</div>
+
+<h2>Recently added unidentified files</h2>
+{% if recent %}
+<table>
+  <thead><tr><th>File</th><th>Filename</th><th>Assessment</th><th>Resolution</th><th>Size</th></tr></thead>
+  <tbody>
+  {% for f in recent %}
+  <tr class="a-{{ f.assessment }}">
+    <td><a href="/files/{{ f.id }}">#{{ f.id }}</a>{% if f.is_provisional %} <span class="tag">provisional</span>{% endif %}</td>
+    <td class="wrap"><a href="/files/{{ f.id }}#identify">{{ names[f.id] or "—" }}</a></td>
+    <td>{{ f.assessment }}</td>
+    <td>{% if f.technical.primary_video.width %}{{ f.technical.primary_video.width }}×{{ f.technical.primary_video.height }}{% endif %}</td>
+    <td class="nowrap">{{ f.fingerprint.byte_size | short_size }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if counts.unidentified > recent | length %}<p><a href="/files?view=unidentified&sort=id&dir=desc">All {{ counts.unidentified }} unidentified files →</a></p>{% endif %}
+{% else %}
+<p class="muted">Every file is assigned to a video.</p>
+{% endif %}
+{% endblock %}

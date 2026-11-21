@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden with context %}
+{% from "macros.html" import hidden, sort_th, pager, per_page_select with context %}
 {% block title %}{{ views[view].title }}{% endblock %}
 {% block content %}
 <h1>{{ views[view].title }}</h1>
@@ -12,11 +12,15 @@
     {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == assessment %}selected{% endif %}>{{ a }}</option>{% endfor %}
   </select>
   {% endif %}
+  {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
+  {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
+  {{ per_page_select(listing) }}
   <button type="submit">Filter</button>
 </form>
+{{ pager("/files", params, page, "files") }}
 
 <table>
-  <thead><tr><th>File</th><th>Filename</th><th>Video</th><th>Assessment</th><th>Resolution</th><th>Codec</th><th>Size</th><th>Flaws</th>{% if view == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
+  <thead><tr>{{ sort_th("/files", params, listing, "id", "File") }}<th>Filename</th>{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}<th>Codec</th>{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}<th>Flaws</th>{% if view == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
   <tbody>
   {% for f in page.items %}
   <tr class="a-{{ f.assessment }}">
@@ -26,16 +30,15 @@
     <td>{{ f.assessment }}</td>
     <td>{% if f.technical.primary_video.width %}{{ f.technical.primary_video.width }}×{{ f.technical.primary_video.height }}{% endif %}</td>
     <td>{{ f.technical.primary_video.video_codec or "" }}</td>
-    <td>{{ f.fingerprint.byte_size | size }}</td>
+    <td>{% if f.technical.duration_us is not none %}{{ f.technical.duration_us | duration }}{% endif %}</td>
+    <td class="nowrap">{{ f.fingerprint.byte_size | short_size }}</td>
     <td class="wrap">{{ f.flaws or "" }}</td>
     {% if view == "needs_upgrade" %}<td>{% for pid in parents[f.id] %}<a href="/files/{{ pid }}">#{{ pid }}</a> {% endfor %}</td>{% endif %}
   </tr>
-  {% else %}<tr><td colspan="9" class="muted">No files match.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="10" class="muted">No files match.</td></tr>{% endfor %}
   </tbody>
 </table>
-{% if page.next_cursor %}
-<p><a href="?view={{ view }}{% if q %}&q={{ q | urlencode }}{% endif %}{% if assessment and view == 'all' %}&assessment={{ assessment }}{% endif %}&cursor={{ page.next_cursor }}">Next page →</a></p>
-{% endif %}
+{{ pager("/files", params, page, "files") }}
 
 <details class="panel">
   <summary>Enter a file manually</summary>

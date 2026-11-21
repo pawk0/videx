@@ -95,14 +95,13 @@ def _page_by_id[T: (Video, File)](
     return rows, next_cursor
 
 
-def list_videos(
-    session: Session,
-    page: PageRequest,
+def filter_videos[T](
+    stmt: Select[T],
     text: str | None,
     clip_classification: str | None,
     source_missing: bool | None,
-) -> r.Page[r.VideoSummary]:
-    stmt = select(Video).where(Video.id > _id_after(page)).order_by(Video.id)
+) -> Select[T]:
+    """Apply the video listing filters shared by the API and the browser catalog."""
     if text:
         stmt = stmt.where(Video.name.contains(text, autoescape=True))
     if clip_classification is not None:
@@ -112,15 +111,26 @@ def list_videos(
         stmt = stmt.where(missing)
     elif source_missing is False:
         stmt = stmt.where(~missing)
+    return stmt
+
+
+def list_videos(
+    session: Session,
+    page: PageRequest,
+    text: str | None,
+    clip_classification: str | None,
+    source_missing: bool | None,
+) -> r.Page[r.VideoSummary]:
+    stmt = select(Video).where(Video.id > _id_after(page)).order_by(Video.id)
+    stmt = filter_videos(stmt, text, clip_classification, source_missing)
     rows, cursor = _page_by_id(session, stmt, page)
     return r.Page[r.VideoSummary].model_construct(
         items=[s.video_summary(v) for v in rows], next_cursor=cursor
     )
 
 
-def list_files(
-    session: Session,
-    page: PageRequest,
+def filter_files[T](
+    stmt: Select[T],
     *,
     text: str | None = None,
     video_id: int | None = None,
@@ -128,8 +138,8 @@ def list_files(
     assessment: str | None = None,
     provisional: bool | None = None,
     origin_id: int | None = None,
-) -> r.Page[r.FileSummary]:
-    stmt = select(File).where(File.id > _id_after(page)).order_by(File.id)
+) -> Select[T]:
+    """Apply the file listing filters shared by the API and the browser catalog."""
     if text:
         stmt = stmt.where(
             exists().where(
@@ -154,6 +164,30 @@ def list_files(
         stmt = stmt.where(
             exists().where(FileOrigin.file_id == File.id, FileOrigin.origin_id == origin_id)
         )
+    return stmt
+
+
+def list_files(
+    session: Session,
+    page: PageRequest,
+    *,
+    text: str | None = None,
+    video_id: int | None = None,
+    unassigned: bool | None = None,
+    assessment: str | None = None,
+    provisional: bool | None = None,
+    origin_id: int | None = None,
+) -> r.Page[r.FileSummary]:
+    stmt = select(File).where(File.id > _id_after(page)).order_by(File.id)
+    stmt = filter_files(
+        stmt,
+        text=text,
+        video_id=video_id,
+        unassigned=unassigned,
+        assessment=assessment,
+        provisional=provisional,
+        origin_id=origin_id,
+    )
     rows, cursor = _page_by_id(session, stmt, page)
     return r.Page[r.FileSummary].model_construct(
         items=[s.file_summary(f) for f in rows], next_cursor=cursor

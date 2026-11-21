@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden with context %}
+{% from "macros.html" import hidden, sort_th, pager, per_page_select with context %}
 {% block title %}Videos{% endblock %}
 {% block content %}
 <h1>{% if source_missing %}Clips without a known source{% else %}Videos{% endif %}</h1>
@@ -10,11 +10,15 @@
     {% for c in CLIP_CLASSIFICATIONS %}<option value="{{ c }}" {% if c == clip_classification %}selected{% endif %}>{{ c }}</option>{% endfor %}
   </select>
   <label class="check"><input type="checkbox" name="source_missing" value="true" {% if source_missing %}checked{% endif %}> Clips without source</label>
+  {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
+  {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
+  {{ per_page_select(listing) }}
   <button type="submit">Filter</button>
 </form>
+{{ pager("/videos", params, page, "videos") }}
 
 <table>
-  <thead><tr><th>No.</th><th>Name</th><th>Clip</th><th>Source</th></tr></thead>
+  <thead><tr>{{ sort_th("/videos", params, listing, "id", "No.") }}{{ sort_th("/videos", params, listing, "name", "Name") }}{{ sort_th("/videos", params, listing, "clip", "Clip") }}{{ sort_th("/videos", params, listing, "source", "Source") }}</tr></thead>
   <tbody>
   {% for v in page.items %}
     <tr>
@@ -28,9 +32,7 @@
   {% endfor %}
   </tbody>
 </table>
-{% if page.next_cursor %}
-<p><a href="?{% if q %}q={{ q | urlencode }}&{% endif %}{% if clip_classification %}clip_classification={{ clip_classification }}&{% endif %}{% if source_missing %}source_missing=true&{% endif %}cursor={{ page.next_cursor }}">Next page →</a></p>
-{% endif %}
+{{ pager("/videos", params, page, "videos") }}
 
 <details class="panel">
   <summary>New video</summary>

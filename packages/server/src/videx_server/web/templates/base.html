@@ -6,13 +6,14 @@
   <meta name="htmx-config" content='{"responseHandling":[{"code":"204","swap":false},{"code":".*","swap":true}]}'>
   <title>{% block title %}Videx{% endblock %} · Videx</title>
   <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
-  <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js" defer></script>
+  <script src="{{ url_for('static', path='htmx.min.js') }}" defer></script>
 </head>
 <body hx-boost="true">
   <header class="top">
-    <a class="brand" href="/videos">Videx</a>
+    <a class="brand" href="/">Videx</a>
     {% if user %}
     <nav>
+      <a href="/">Overview</a>
       <a href="/videos">Videos</a>
       <a href="/videos?source_missing=true">Clips without source</a>
       <a href="/files">Files</a>
