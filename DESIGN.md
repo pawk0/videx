@@ -2,7 +2,7 @@
 
 Status: agreed high-level design; implementation details remain to be worked out.
 
-Last updated: 2026-11-13
+Last updated: 2026-11-21
 
 ## Purpose
 
@@ -12,9 +12,9 @@ The catalog primarily contains independent videos. Related parts can be named as
 
 This document records the agreed intended behavior, not an implementation or a finalized database schema. Hosting, configuration, and operational validation are covered in [deployment notes](DEPLOYMENT.md).
 
-The proposed tables, constraints, and transaction rules are in the [database schema draft](SCHEMA.md). That draft remains subject to review.
+The agreed tables, constraints, and transaction rules are in the [database schema](SCHEMA.md).
 
-The proposed endpoints, payloads, errors, retry behavior, and preview/confirmation flows are in the [API contracts draft](API.md). That draft also remains subject to review.
+The agreed endpoints, payloads, errors, retry behavior, and preview/confirmation flows are in the [API contracts](API.md).
 
 ## Glossary
 
@@ -54,7 +54,7 @@ Communication between the collector and server is part of the initial scope. An 
 
 The application supports direct and reverse-proxied connections without requiring a particular domain. See [deployment notes](DEPLOYMENT.md) for the intended hosting setup and configuration.
 
-- The server's listening port and API key are configurable.
+- The server's listening port and API key are configurable. The API key must be at least 32 characters.
 - The collector accepts a configurable server base URL using either a domain or an IP address with a port, including the connection scheme (HTTP or HTTPS).
 - Use simple API-key authentication for collector-to-server requests. No multi-user account system is required.
 - Enter the server URL and API key in collector settings. Save the key using the operating system's credential store.
@@ -85,7 +85,7 @@ No server-side prepared-rename records or persistent local recovery queue are re
 
 ### Preview validity
 
-Replacement, merge, fingerprint-correction, normal-rename, and filename-restoration previews use server-signed tokens identifying exactly the reviewed operation. Previews expire 30 minutes after issuance. Before starting an operation, recheck the relevant catalog state; a change or expiry requires a refreshed preview and explicit confirmation. A long rename batch pauses before the next local rename if its preview has expired, leaving completed renames intact.
+Replacement, keep-encode, merge, provisional-completion, reviewed-collection, fingerprint-correction, normal-rename, and filename-restoration previews use server-signed tokens identifying exactly the reviewed operation. Previews expire 30 minutes after issuance. Before starting an operation, recheck the relevant catalog state; a change or expiry requires a refreshed preview and explicit confirmation. A long rename batch pauses before the next local rename if its preview has expired, leaving completed renames intact.
 
 Preview expiry never prevents an authenticated retry from acknowledging an already-completed operation, or prevents reporting a local rename that already succeeded. A successful rename report records completed work rather than authorizing another rename; do not repeat or undo the local rename because its preview expired.
 
@@ -301,7 +301,7 @@ Collection failure and metadata update rules:
 
 Possible matches use filename/title similarity and duration to suggest videos. Codec, resolution, and size provide supporting context; differences do not exclude another encode of the same video. Exact ranking and thresholds remain implementation details to refine using real filenames and metadata.
 
-When a collected file appears related to a provisional record, offer to complete that record with user confirmation, supplying the full hash and byte size. A matching manually entered hash without size may suggest a candidate but does not bypass this confirmation. Never merge records automatically based only on filename or metadata similarity.
+When a collected file appears related to a provisional record, offer to complete that record with user confirmation, supplying the full hash and byte size. A matching manually entered hash without size may suggest a candidate but does not bypass this confirmation. If a hash or size already known on the provisional record contradicts the collected fingerprint, block completion or merge: they describe different bytes. When the manual value was a mistake, correct it on the provisional record first. Never merge records automatically based only on filename or metadata similarity.
 
 If completing a provisional record would give it the same fingerprint as an existing identified file record, offer an explicit merge into that existing record rather than creating a second identified record. The user must confirm that the provisional record describes the collected file; the collected fingerprint alone does not prove that association.
 
@@ -324,7 +324,7 @@ The agreed format is `[vx-v42-3fa9c1d2]`:
 - `vx` identifies the application's tag.
 - `v42` is a permanent video number within the catalog. It does not change when a title is edited and is never reused after deletion.
 - BLAKE3 is implied by this tag format; the algorithm remains explicitly recorded in the database.
-- The final component starts with 8 hexadecimal characters from the full BLAKE3 file hash. Extend the prefix when necessary to distinguish files in the catalog. Existing shorter tags remain lookup hints, with full hashes resolving ambiguity.
+- The final component starts with 8 hexadecimal characters from the full BLAKE3 file hash. Extend the prefix when necessary to distinguish files across the whole catalog, among every record with a full hash, not only files of the same video. Existing shorter tags remain lookup hints, with full hashes resolving ambiguity.
 
 Unidentified files can be saved, but identity-tag renaming waits until a video is assigned.
 

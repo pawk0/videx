@@ -2,7 +2,7 @@
 
 Status: intended deployment setup; installation commands and implementation-specific settings remain to be defined.
 
-Last updated: 2026-11-11
+Last updated: 2026-11-21
 
 These notes describe how Videx is expected to be installed and operated. Application behavior and requirements are defined in [DESIGN.md](DESIGN.md).
 
@@ -16,7 +16,7 @@ Whether access is limited to the local network or exposed more broadly remains a
 
 ## Configuration
 
-Supply the server's listening port and API key through environment variables. Their names, defaults, and service configuration will be defined during implementation.
+Supply the server's listening port and API key (at least 32 characters) through environment variables. Preview-token signing keys use `VIDEX_PREVIEW_ACTIVE_KID` and `VIDEX_PREVIEW_KEYS_FILE` as defined in the [API contracts](API.md#shared-envelope-and-tokens); keep that file access-restricted and inside backed-up storage. The remaining variable names, defaults, and service configuration will be defined during implementation.
 
 The configured server address and key are entered through the collector settings described under [Access and credentials](DESIGN.md#access-and-credentials).
 
