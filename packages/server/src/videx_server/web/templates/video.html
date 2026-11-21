@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, origin_list with context %}
+{% from "macros.html" import hidden with context %}
 {% block title %}v{{ video.id }} {{ video.name }}{% endblock %}
 {% block content %}
 <h1><span class="muted">v{{ video.id }}</span> {{ video.name }}</h1>
@@ -64,20 +64,6 @@
 {% endfor %}
 </ul>
 {% endif %}
-
-<h2>Origins</h2>
-{{ origin_list("videos", video.id, video.revision, video.origins, user) }}
-<details class="panel">
-  <summary>Attach origin</summary>
-  <form method="post" action="/videos/{{ video.id }}/origins" class="grid">
-    {{ hidden(user, video.revision) }}
-    <label>Kind <select name="kind">{% for k in ORIGIN_KINDS %}<option>{{ k }}</option>{% endfor %}</select></label>
-    <label class="full">Value <input name="value" required></label>
-    <label>Label <input name="label"></label>
-    <label class="full">Notes <textarea name="notes" rows="2"></textarea></label>
-    <button type="submit">Attach</button>
-  </form>
-</details>
 
 <details class="panel">
   <summary>Edit video</summary>

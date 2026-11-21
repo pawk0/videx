@@ -208,21 +208,6 @@ class FileOrigin(Base):
     added_at: Mapped[datetime] = mapped_column(UtcMicros)
 
 
-class VideoOrigin(Base):
-    __tablename__ = "video_origins"
-    __table_args__ = (Index("ix_video_origins_origin_id", "origin_id"),)
-
-    video_id: Mapped[int] = mapped_column(
-        ForeignKey("videos.id", ondelete="CASCADE"), primary_key=True
-    )
-    origin_id: Mapped[int] = mapped_column(
-        ForeignKey("origins.id", ondelete="RESTRICT"), primary_key=True
-    )
-    label: Mapped[str | None] = mapped_column(Text)
-    notes: Mapped[str | None] = mapped_column(Text)
-    added_at: Mapped[datetime] = mapped_column(UtcMicros)
-
-
 class FileFilename(Base):
     __tablename__ = "file_filenames"
     __table_args__ = (CheckConstraint("length(filename) > 0", name="filename_nonempty"),)

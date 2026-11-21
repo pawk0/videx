@@ -3,10 +3,10 @@
 <input type="hidden" name="operation_id" value="{{ new_op() }}">
 {% if revision is not none %}<input type="hidden" name="expected_revision" value="{{ revision }}">{% endif %}
 {%- endmacro %}
-{% macro origin_list(owners, owner_id, revision, origins, user, editable=True, all_filenames=[]) -%}
+{% macro origin_list(file_id, revision, origins, user, editable=True, all_filenames=[]) -%}
 {% if origins %}
 <table>
-  <thead><tr><th>Kind</th><th>Locator</th><th>Label</th><th>Notes</th><th>Added</th>{% if owners == "files" %}<th>Names here</th>{% endif %}{% if editable %}<th></th>{% endif %}</tr></thead>
+  <thead><tr><th>Kind</th><th>Locator</th><th>Label</th><th>Notes</th><th>Added</th><th>Names here</th>{% if editable %}<th></th>{% endif %}</tr></thead>
   <tbody>
   {% for o in origins %}
   <tr>
@@ -15,10 +15,10 @@
     <td>{{ o.label or "" }}</td>
     <td class="wrap">{{ o.notes or "" }}</td>
     <td>{{ o.added_at | ts }}</td>
-    {% if owners == "files" %}<td class="wrap">{{ o.filenames | join(", ") }}</td>{% endif %}
+    <td class="wrap">{{ o.filenames | join(", ") }}</td>
     {% if editable %}
     <td>
-      <form method="post" action="/{{ owners }}/{{ owner_id }}/origins/{{ o.origin_id }}/remove" class="inline">
+      <form method="post" action="/files/{{ file_id }}/origins/{{ o.origin_id }}/remove" class="inline">
         {{ hidden(user, revision) }}
         <button type="submit" class="danger small">Remove</button>
       </form>
@@ -27,29 +27,28 @@
   </tr>
   {% if editable %}
   <tr class="origin-manage">
-    <td colspan="{{ 7 if owners == 'files' else 6 }}">
+    <td colspan="7">
       <details>
         <summary>Edit {{ o.kind }} origin</summary>
         <div class="origin-forms">
-          <form method="post" action="/{{ owners }}/{{ owner_id }}/origins/{{ o.origin_id }}/edit" class="grid">
+          <form method="post" action="/files/{{ file_id }}/origins/{{ o.origin_id }}/edit" class="grid">
             {{ hidden(user, revision) }}
             <h3 class="full">Label and notes</h3>
             <label>Label <input name="label" value="{{ o.label or '' }}"></label>
             <label class="full">Notes <textarea name="notes" rows="2">{{ o.notes or "" }}</textarea></label>
             <button type="submit">Save details</button>
           </form>
-          <form method="post" action="/{{ owners }}/{{ owner_id }}/origins/{{ o.origin_id }}/correct" class="grid">
+          <form method="post" action="/files/{{ file_id }}/origins/{{ o.origin_id }}/correct" class="grid">
             {{ hidden(user, revision) }}
             <h3 class="full">Correct the locator</h3>
-            <p class="full muted">Moves only this association to the corrected kind and value. Other records using the old locator are unaffected. If this {{ "file" if owners == "files" else "video" }} already has the corrected origin, its label and notes are replaced with the values below{% if owners == "files" %} and the name links are combined{% endif %}.</p>
+            <p class="full muted">Moves only this association to the corrected kind and value. Other records using the old locator are unaffected. If this file already has the corrected origin, its label and notes are replaced with the values below and the name links are combined.</p>
             <label>Kind <select name="kind">{% for k in ORIGIN_KINDS %}<option{% if k == o.kind %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></label>
             <label class="full">Value <input name="value" value="{{ o.value }}" required></label>
             <label>Label <input name="label" value="{{ o.label or '' }}"></label>
             <label class="full">Notes <textarea name="notes" rows="2">{{ o.notes or "" }}</textarea></label>
             <button type="submit">Correct origin</button>
           </form>
-          {% if owners == "files" %}
-          <form method="post" action="/files/{{ owner_id }}/origins/{{ o.origin_id }}/filenames">
+          <form method="post" action="/files/{{ file_id }}/origins/{{ o.origin_id }}/filenames">
             {{ hidden(user, revision) }}
             <h3>Names encountered at this origin</h3>
             {% if all_filenames %}
@@ -60,7 +59,6 @@
             <button type="submit">Save name links</button>
             {% else %}<p class="muted">This file has no recorded names to link.</p>{% endif %}
           </form>
-          {% endif %}
         </div>
       </details>
     </td>

@@ -220,27 +220,14 @@ def test_origin_forms_edit_correct_and_link_names(client: TestClient, api: Api) 
     assert corrected["filenames"] == ["b.mkv"]
 
 
-def test_video_origin_correct_form(client: TestClient, api: Api) -> None:
+def test_videos_have_no_origins(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="V")["video_id"]
-    api.mutate(
-        "POST",
-        f"/videos/{video}/origins",
-        expected_revision=1,
-        origin={"kind": "website", "value": "Typo"},
-    )
-    detail = api.video(video)
+    assert "origins" not in api.video(video)
     csrf = sign_in(client)
-    assert "/filenames" not in client.get(f"/videos/{video}").text
+    assert "Origins" not in client.get(f"/videos/{video}").text
     response = client.post(
-        f"/videos/{video}/origins/{detail['origins'][0]['origin_id']}/correct",
-        data={
-            "csrf_token": csrf,
-            "operation_id": str(uuid.uuid4()),
-            "expected_revision": str(detail["revision"]),
-            "kind": "website",
-            "value": "Fixed",
-        },
+        f"/videos/{video}/origins",
+        data={"csrf_token": csrf, "operation_id": str(uuid.uuid4()), "expected_revision": "1"},
         follow_redirects=False,
     )
-    assert response.status_code == 303, response.text
-    assert [o["value"] for o in api.video(video)["origins"]] == ["Fixed"]
+    assert response.status_code in (404, 405)

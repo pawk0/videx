@@ -1,7 +1,7 @@
 """Version 1 JSON routes (docs/API.md); thin adapters onto services."""
 
 from collections.abc import Callable
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query
 from fastapi.responses import JSONResponse
@@ -236,7 +236,7 @@ def create_video(body: RawBody, services: ServicesDep) -> JSONResponse:
         "video.create.v1",
         {},
         command,
-        lambda session: videos.create_video(session, command, services.now()),
+        lambda session: videos.create_video(session, command),
     )
 
 
@@ -329,83 +329,58 @@ def set_assessment(body: RawBody, services: ServicesDep, file_id: IdPath) -> JSO
 
 # ---------------------------------------------------------------- origin associations
 
-Owners = Literal["files", "videos"]
 
-
-def _owner_kind(owners: Owners) -> Literal["file", "video"]:
-    return "file" if owners == "files" else "video"
-
-
-def _owner_target(owners: Owners, owner_id: int, origin_id: int | None = None) -> dict[str, int]:
-    target = {f"{_owner_kind(owners)}_id": owner_id}
-    if origin_id is not None:
-        target["origin_id"] = origin_id
-    return target
-
-
-@router.post("/{owners}/{owner_id}/origins")
-def attach_origin(
-    body: RawBody, services: ServicesDep, owners: Owners, owner_id: IdPath
-) -> JSONResponse:
-    owner = _owner_kind(owners)
-    command: c.FileOriginAttach | c.VideoOriginAttach
-    if owner == "file":
-        command = parse_body(body, c.FileOriginAttach)
-    else:
-        command = parse_body(body, c.VideoOriginAttach)
+@router.post("/files/{file_id}/origins")
+def attach_origin(body: RawBody, services: ServicesDep, file_id: IdPath) -> JSONResponse:
+    command = parse_body(body, c.FileOriginAttach)
     return _mutate(
         services,
-        f"{owner}.origin.attach.v1",
-        _owner_target(owners, owner_id),
+        "file.origin.attach.v1",
+        {"file_id": file_id},
         command,
-        lambda session: origins.attach(session, owner, owner_id, command, services.now()),
+        lambda session: origins.attach(session, file_id, command, services.now()),
     )
 
 
-@router.patch("/{owners}/{owner_id}/origins/{origin_id}")
+@router.patch("/files/{file_id}/origins/{origin_id}")
 def edit_origin(
-    body: RawBody, services: ServicesDep, owners: Owners, owner_id: IdPath, origin_id: IdPath
+    body: RawBody, services: ServicesDep, file_id: IdPath, origin_id: IdPath
 ) -> JSONResponse:
-    owner = _owner_kind(owners)
     command = parse_body(body, c.OriginEdit)
     return _mutate(
         services,
-        f"{owner}.origin.edit.v1",
-        _owner_target(owners, owner_id, origin_id),
+        "file.origin.edit.v1",
+        {"file_id": file_id, "origin_id": origin_id},
         command,
-        lambda session: origins.edit(session, owner, owner_id, origin_id, command),
+        lambda session: origins.edit(session, file_id, origin_id, command),
     )
 
 
-@router.post("/{owners}/{owner_id}/origins/{origin_id}/corrections")
+@router.post("/files/{file_id}/origins/{origin_id}/corrections")
 def correct_origin(
-    body: RawBody, services: ServicesDep, owners: Owners, owner_id: IdPath, origin_id: IdPath
+    body: RawBody, services: ServicesDep, file_id: IdPath, origin_id: IdPath
 ) -> JSONResponse:
-    owner = _owner_kind(owners)
     command = parse_body(body, c.OriginCorrect)
     return _mutate(
         services,
-        f"{owner}.origin.correct.v1",
-        _owner_target(owners, owner_id, origin_id),
+        "file.origin.correct.v1",
+        {"file_id": file_id, "origin_id": origin_id},
         command,
-        lambda session: origins.correct(
-            session, owner, owner_id, origin_id, command, services.now()
-        ),
+        lambda session: origins.correct(session, file_id, origin_id, command),
     )
 
 
-@router.delete("/{owners}/{owner_id}/origins/{origin_id}")
+@router.delete("/files/{file_id}/origins/{origin_id}")
 def remove_origin(
-    body: RawBody, services: ServicesDep, owners: Owners, owner_id: IdPath, origin_id: IdPath
+    body: RawBody, services: ServicesDep, file_id: IdPath, origin_id: IdPath
 ) -> JSONResponse:
-    owner = _owner_kind(owners)
     command = parse_body(body, c.OriginRemove)
     return _mutate(
         services,
-        f"{owner}.origin.remove.v1",
-        _owner_target(owners, owner_id, origin_id),
+        "file.origin.remove.v1",
+        {"file_id": file_id, "origin_id": origin_id},
         command,
-        lambda session: origins.remove(session, owner, owner_id, origin_id, command),
+        lambda session: origins.remove(session, file_id, origin_id, command),
     )
 
 

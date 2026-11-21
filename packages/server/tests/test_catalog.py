@@ -89,10 +89,10 @@ def test_origins_shared_locator_with_separate_details(api: Api) -> None:
 
 
 def test_attach_conflicting_details_requires_edit(api: Api) -> None:
-    video = make_video(api, origins=[{"kind": "website", "value": "Site", "label": "A"}])
+    file_id = make_file(api, origins=[{"kind": "website", "value": "Site", "label": "A"}])
     response = api.send(
         "POST",
-        f"/videos/{video}/origins",
+        f"/files/{file_id}/origins",
         {
             "operation_id": str(uuid.uuid4()),
             "expected_revision": 1,
@@ -102,7 +102,7 @@ def test_attach_conflicting_details_requires_edit(api: Api) -> None:
     assert error_code(response) == "origin_details_conflict"
     same = api.mutate(
         "POST",
-        f"/videos/{video}/origins",
+        f"/files/{file_id}/origins",
         expected_revision=1,
         origin={"kind": "website", "value": "Site"},
     )

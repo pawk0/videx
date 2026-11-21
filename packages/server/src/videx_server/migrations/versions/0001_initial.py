@@ -189,29 +189,25 @@ def upgrade() -> None:
         sqlite_autoincrement=True,
     )
 
-    for owner, table in (("file", "files"), ("video", "videos")):
-        op.create_table(
-            f"{owner}_origins",
-            sa.Column(f"{owner}_id", sa.Integer(), nullable=False),
-            sa.Column("origin_id", sa.Integer(), nullable=False),
-            sa.Column("label", sa.Text(), nullable=True),
-            sa.Column("notes", sa.Text(), nullable=True),
-            sa.Column("added_at", UtcMicros(), nullable=False),
-            sa.ForeignKeyConstraint(
-                [f"{owner}_id"],
-                [f"{table}.id"],
-                name=f"fk_{owner}_origins_{owner}_id_{table}",
-                ondelete="CASCADE",
-            ),
-            sa.ForeignKeyConstraint(
-                ["origin_id"],
-                ["origins.id"],
-                name=f"fk_{owner}_origins_origin_id_origins",
-                ondelete="RESTRICT",
-            ),
-            sa.PrimaryKeyConstraint(f"{owner}_id", "origin_id", name=f"pk_{owner}_origins"),
-        )
-        op.create_index(f"ix_{owner}_origins_origin_id", f"{owner}_origins", ["origin_id"])
+    op.create_table(
+        "file_origins",
+        sa.Column("file_id", sa.Integer(), nullable=False),
+        sa.Column("origin_id", sa.Integer(), nullable=False),
+        sa.Column("label", sa.Text(), nullable=True),
+        sa.Column("notes", sa.Text(), nullable=True),
+        sa.Column("added_at", UtcMicros(), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["file_id"], ["files.id"], name="fk_file_origins_file_id_files", ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(
+            ["origin_id"],
+            ["origins.id"],
+            name="fk_file_origins_origin_id_origins",
+            ondelete="RESTRICT",
+        ),
+        sa.PrimaryKeyConstraint("file_id", "origin_id", name="pk_file_origins"),
+    )
+    op.create_index("ix_file_origins_origin_id", "file_origins", ["origin_id"])
 
     op.create_table(
         "file_filenames",
@@ -308,7 +304,6 @@ def downgrade() -> None:
         "rename_events",
         "file_origin_filenames",
         "file_filenames",
-        "video_origins",
         "file_origins",
         "origins",
         "file_parents",

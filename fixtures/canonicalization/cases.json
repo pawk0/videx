@@ -3,8 +3,8 @@
   "cases": [
     {
       "name": "keys sorted by code point, arrays keep order",
-      "value": {"kind": "video.create.v1", "target": {}, "command": {"name": "A", "components": [], "clip_classification": "unknown", "notes": null, "origins": [], "source_video_id": null}},
-      "canonical": "{\"command\":{\"clip_classification\":\"unknown\",\"components\":[],\"name\":\"A\",\"notes\":null,\"origins\":[],\"source_video_id\":null},\"kind\":\"video.create.v1\",\"target\":{}}"
+      "value": {"kind": "video.create.v1", "target": {}, "command": {"name": "A", "components": [], "clip_classification": "unknown", "notes": null, "source_video_id": null}},
+      "canonical": "{\"command\":{\"clip_classification\":\"unknown\",\"components\":[],\"name\":\"A\",\"notes\":null,\"source_video_id\":null},\"kind\":\"video.create.v1\",\"target\":{}}"
     },
     {
       "name": "control characters escaped as lowercase u00xx, other Unicode literal",

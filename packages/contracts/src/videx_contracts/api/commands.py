@@ -101,12 +101,10 @@ class VideoCreate(Mutation):
     clip_classification: ClipClassification = "unknown"
     source_video_id: Id | None = None
     components: list[NewComponentInput] = []
-    origins: list[OriginInput] = []
 
     @model_validator(mode="after")
     def _valid(self) -> VideoCreate:
         _check_component_list([c.position for c in self.components], [])
-        _no_duplicate_locators(self.origins)
         return self
 
 
@@ -219,10 +217,6 @@ class AssessmentSet(RevisionedMutation):
 # ---------------------------------------------------------------- origin associations
 
 
-class VideoOriginAttach(RevisionedMutation):
-    origin: OriginInput
-
-
 class FileOriginAttach(RevisionedMutation):
     origin: OriginInput
     filenames: list[Basename] = []
@@ -292,8 +286,7 @@ class DeletedFileResult(Contract):
 
 
 class OriginResult(Contract):
-    owner_kind: Literal["file", "video"]
-    owner_id: Id
+    file_id: Id
     revision: Revision
     origin_id: Id
 

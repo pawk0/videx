@@ -10,7 +10,6 @@ from videx_contracts.common import (
     ClipClassification,
     Component,
     DerivationType,
-    FileOriginAssociation,
     OriginAssociation,
     OriginKind,
     PartialFingerprint,
@@ -68,17 +67,6 @@ def video_detail(session: Session, video: m.Video) -> r.Video:
             )
             for c in q.components_of(session, video.id)
         ],
-        origins=[
-            OriginAssociation.model_construct(
-                origin_id=origin.id,
-                kind=cast(OriginKind, origin.kind),
-                value=origin.value,
-                label=assoc.label,
-                notes=assoc.notes,
-                added_at=assoc.added_at,
-            )
-            for assoc, origin in q.video_origins_of(session, video.id)
-        ],
     )
 
 
@@ -104,7 +92,7 @@ def file_detail(session: Session, file: m.File) -> r.File:
         parent_file_ids=q.parent_ids_of(session, file.id),
         filenames=q.filenames_of(session, file.id),
         origins=[
-            FileOriginAssociation.model_construct(
+            OriginAssociation.model_construct(
                 origin_id=origin.id,
                 kind=cast(OriginKind, origin.kind),
                 value=origin.value,

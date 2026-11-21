@@ -11,7 +11,6 @@ from videx_contracts.common import (
     Component,
     Contract,
     DerivationType,
-    FileOriginAssociation,
     Fingerprint,
     Id,
     OriginAssociation,
@@ -46,7 +45,6 @@ class VideoSummary(Contract):
 class Video(VideoSummary):
     notes: str | None
     components: list[Component]
-    origins: list[OriginAssociation]
 
 
 type VideoReferenceKind = Literal["assigned_file", "clip_source", "component"]
@@ -74,7 +72,7 @@ class File(FileSummary):
     notes: str | None
     parent_file_ids: list[Id]
     filenames: list[str]
-    origins: list[FileOriginAssociation]
+    origins: list[OriginAssociation]
 
 
 class RestorableFilename(Contract):

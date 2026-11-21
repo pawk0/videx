@@ -1,7 +1,5 @@
 """Video commands: create, edit (including components and clip source), delete."""
 
-from datetime import datetime
-
 from pydantic import JsonValue
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -29,9 +27,7 @@ def _check_source(classification: str, source_video_id: int | None, video_id: in
         raise ApiError(409, "cycle_detected", "A video cannot be its own source.", {})
 
 
-def create_video(session: Session, command: VideoCreate, now: datetime) -> JsonValue:
-    from videx_server.services.origins import attach_video_origin
-
+def create_video(session: Session, command: VideoCreate) -> JsonValue:
     _check_source(command.clip_classification, command.source_video_id, None)
     if command.source_video_id is not None:
         _require_video(session, command.source_video_id, "source_video_id")
@@ -55,8 +51,6 @@ def create_video(session: Session, command: VideoCreate, now: datetime) -> JsonV
                 notes=component.notes,
             )
         )
-    for origin in command.origins:
-        attach_video_origin(session, video.id, origin, now)
     session.flush()
     # A new video has no incoming edges, so no cycle is possible; check anyway for safety.
     graph.ensure_acyclic(graph.video_edges(session), "video")
@@ -200,8 +194,6 @@ def delete_video(session: Session, video_id: int, command: DeleteCommand) -> Jso
         raise delete_blocked(deps)
     for row in q.components_of(session, video_id):
         session.delete(row)
-    for assoc, _ in q.video_origins_of(session, video_id):
-        session.delete(assoc)
     session.flush()
     session.delete(video)
     session.flush()

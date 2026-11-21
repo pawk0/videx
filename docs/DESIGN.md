@@ -135,9 +135,9 @@ Duration is stored as nonnegative integer microseconds and displayed in a readab
 
 ### Origins and filenames
 
-An origin has one of three kinds: website name, web URL, or magnet link, with a required name or full link as its value. Each video/file association may have an optional readable label (such as a website or release name), optional notes, and the date it was added. Share the exact origin kind/value while keeping labels, notes, and added dates specific to each association; editing one association must not silently change others. Allow multiple origins for the same file, including a release-page URL and a magnet link as separate origins. This supports recognizing releases already checked, including rejected ones obtained elsewhere. Do not track origin availability or availability dates, and do not check links automatically.
+An origin has one of three kinds: website name, web URL, or magnet link, with a required name or full link as its value. Origins are recorded on files only; videos have no origins. Each file association may have an optional readable label (such as a website or release name), optional notes, and the date it was added. Share the exact origin kind/value while keeping labels, notes, and added dates specific to each association; editing one association must not silently change others. Allow multiple origins for the same file, including a release-page URL and a magnet link as separate origins. This supports recognizing releases already checked, including rejected ones obtained elsewhere. Do not track origin availability or availability dates, and do not check links automatically.
 
-Reuse an existing origin association when the same owner is submitted with the same kind and exact value after trimming surrounding whitespace. Comparison is case-sensitive, including website names. Preserve full web URLs and magnet links, including parameter order, casing, query parameters, and trailing slashes. Do not infer that different links represent the same download or torrent; torrent-aware deduplication is outside the initial scope. An origin never establishes the byte-level identity of an individual file. Correcting a value changes only the selected association, with explicit resolution if that owner already has the destination origin.
+Reuse an existing origin association when the same file is submitted with the same kind and exact value after trimming surrounding whitespace. Comparison is case-sensitive, including website names. Preserve full web URLs and magnet links, including parameter order, casing, query parameters, and trailing slashes. Do not infer that different links represent the same download or torrent; torrent-aware deduplication is outside the initial scope. An origin never establishes the byte-level identity of an individual file. Correcting a value changes only the selected association, with explicit resolution if that file already has the destination origin.
 
 Keep the filenames encountered at each origin when known. The same file can have multiple distinct filenames at one origin and different names at different origins. Associate a filename with an origin only when supplied or confirmed by the user; collecting a local copy alone does not establish where it came from.
 
@@ -148,7 +148,7 @@ Retain filenames without folder paths in two distinct forms:
 
 Recording and retry behavior follows [Atomicity and connection failures](#atomicity-and-connection-failures).
 
-Any origin kind can be attached to a video before a file is collected, without creating a file record. Once a collected file is confirmed to come from that origin, associate it with the file as well. Carry labels or notes across only when explicitly requested. A shared video assignment alone does not establish this connection.
+A shared video assignment never establishes an origin for a file.
 
 ### File ancestry
 
@@ -265,7 +265,7 @@ Re-encoding an assembled file creates another file under the same combined video
 - Prevent cycles in file parent relationships, including direct self-links.
 - Prevent cycles across video component and clip-source relationships together, including chains that mix the two relationship types and direct self-links. Repeated components in an ordered list are permitted provided they do not create a cycle.
 - Block deletion of a video or file while other records depend on it. The user must explicitly remove or change those relationships first.
-- Specifically, block video deletion while files are assigned to it or other videos reference it as a clip source or component; block file deletion while other files reference it as a parent. After these dependencies are resolved, deleting a video removes its own component entries and origin associations, but not the component videos. Deleting a file record removes its encountered filenames, origin associations, rename history, and outgoing parent links, but not its parent files. Preserve origins used by other records. Catalog deletion never deletes files from disk, and deleted video numbers are never reused.
+- Specifically, block video deletion while files are assigned to it or other videos reference it as a clip source or component; block file deletion while other files reference it as a parent. After these dependencies are resolved, deleting a video removes its own component entries, but not the component videos. Deleting a file record removes its encountered filenames, origin associations, rename history, and outgoing parent links, but not its parent files. Preserve origins used by other records. Catalog deletion never deletes files from disk, and deleted video numbers are never reused.
 - Rejecting a file does not delete it or break its relationships.
 
 Extracting a clip from a compilation is allowed: the clip may link to the compilation as its source video. With that source link present, the compilation cannot also list the clip as a component, because those two links would form a cycle. This restriction is accepted for the initial version.
@@ -287,7 +287,7 @@ Filename tags and technical similarity are hints, not proof. A changed file may 
 
 Probable matches never establish content identity or parentage automatically. Exact duplicate recognition reuses the existing file record and preserves its assessment while allowing additional origins and filenames to be recorded.
 
-Manual file entry allows incomplete metadata but requires at least a filename, an origin, or a full hash. Entries without a complete fingerprint follow the provisional-record rules under [File and fingerprint](#file-and-fingerprint). A link for something not yet downloaded belongs on the video as an origin instead of creating a file record.
+Manual file entry allows incomplete metadata but requires at least a filename, an origin, or a full hash. Entries without a complete fingerprint follow the provisional-record rules under [File and fingerprint](#file-and-fingerprint).
 
 Complete fingerprints are read-only during ordinary metadata editing. Provide an explicit Correct fingerprint action to fix a manually entered hash or size mistake, with a before/after preview and confirmation. The corrected fingerprint must remain complete. If it already belongs to another record, block the correction without merging or changing either record. Correction describes the same file accurately; it must never substitute a different file's bytes into an existing record. A collected local file with different bytes remains a separate file record. General merging of complete file records remains outside the initial scope.
 

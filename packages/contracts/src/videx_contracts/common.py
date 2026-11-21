@@ -227,9 +227,6 @@ class OriginAssociation(Contract):
     label: str | None
     notes: str | None
     added_at: Timestamp
-
-
-class FileOriginAssociation(OriginAssociation):
     filenames: list[str]
 
 

@@ -1,10 +1,9 @@
-"""Origin associations on files and videos (docs/API.md section 5 "Origin associations").
+"""Origin associations on files (docs/API.md section 5 "Origin associations").
 
 Locators are shared and immutable; label, notes, and date belong to each association.
 """
 
 from datetime import datetime
-from typing import Literal
 
 from pydantic import JsonValue
 from sqlalchemy import delete, select
@@ -16,7 +15,6 @@ from videx_contracts.api.commands import (
     OriginEdit,
     OriginFilenames,
     OriginRemove,
-    VideoOriginAttach,
 )
 from videx_contracts.common import OriginInput
 from videx_server.db.models import (
@@ -25,20 +23,13 @@ from videx_server.db.models import (
     FileOrigin,
     FileOriginFilename,
     Origin,
-    Video,
-    VideoOrigin,
 )
 from videx_server.errors import ApiError, invalid_state, not_found
 from videx_server.services import queries as q
 from videx_server.services.context import bump
 
-type OwnerKind = Literal["file", "video"]
-type Association = FileOrigin | VideoOrigin
 
-
-def details_conflict(
-    origin: Origin, current: Association, incoming: OriginInput
-) -> ApiError | None:
+def details_conflict(origin: Origin, current: FileOrigin, incoming: OriginInput) -> ApiError | None:
     conflicts: list[JsonValue] = []
     for field in ("label", "notes"):
         if field in incoming.model_fields_set:
@@ -65,53 +56,24 @@ def details_conflict(
     )
 
 
-def _association(
-    session: Session, owner: OwnerKind, owner_id: int, origin_id: int
-) -> Association | None:
-    if owner == "file":
-        return session.get(FileOrigin, (owner_id, origin_id))
-    return session.get(VideoOrigin, (owner_id, origin_id))
-
-
-def _new_association(
-    owner: OwnerKind,
-    owner_id: int,
-    origin_id: int,
-    label: str | None,
-    notes: str | None,
-    now: datetime,
-) -> Association:
-    if owner == "file":
-        return FileOrigin(
-            file_id=owner_id, origin_id=origin_id, label=label, notes=notes, added_at=now
-        )
-    return VideoOrigin(
-        video_id=owner_id, origin_id=origin_id, label=label, notes=notes, added_at=now
-    )
-
-
-def attach_video_origin(
-    session: Session, video_id: int, origin: OriginInput, now: datetime
-) -> bool:
-    return _attach(session, "video", video_id, origin, now)
-
-
 def attach_file_origin(session: Session, file_id: int, origin: OriginInput, now: datetime) -> bool:
-    return _attach(session, "file", file_id, origin, now)
-
-
-def _attach(
-    session: Session, owner: OwnerKind, owner_id: int, origin: OriginInput, now: datetime
-) -> bool:
     """Attach or reuse; returns whether anything changed. Conflicting details raise."""
     locator = q.get_or_create_origin(session, origin.kind, origin.value)
-    existing = _association(session, owner, owner_id, locator.id)
+    existing = session.get(FileOrigin, (file_id, locator.id))
     if existing is not None:
         problem = details_conflict(locator, existing, origin)
         if problem is not None:
             raise problem
         return False
-    session.add(_new_association(owner, owner_id, locator.id, origin.label, origin.notes, now))
+    session.add(
+        FileOrigin(
+            file_id=file_id,
+            origin_id=locator.id,
+            label=origin.label,
+            notes=origin.notes,
+            added_at=now,
+        )
+    )
     session.flush()
     return True
 
@@ -165,54 +127,36 @@ def insufficient_identity(file_id: int) -> ApiError:
     )
 
 
-def _owner(
-    session: Session, owner: OwnerKind, owner_id: int, expected_revision: int
-) -> File | Video:
-    record = q.get_file(session, owner_id) if owner == "file" else q.get_video(session, owner_id)
+def _file(session: Session, file_id: int, expected_revision: int) -> File:
+    record = q.get_file(session, file_id)
     q.check_revision(record, expected_revision)
     return record
 
 
-def _result(owner: OwnerKind, record: File | Video, origin_id: int) -> JsonValue:
-    return {
-        "owner_kind": owner,
-        "owner_id": record.id,
-        "revision": record.revision,
-        "origin_id": origin_id,
-    }
+def _result(record: File, origin_id: int) -> JsonValue:
+    return {"file_id": record.id, "revision": record.revision, "origin_id": origin_id}
 
 
-def _require_association(
-    session: Session, owner: OwnerKind, owner_id: int, origin_id: int
-) -> Association:
-    assoc = _association(session, owner, owner_id, origin_id)
+def _require_association(session: Session, file_id: int, origin_id: int) -> FileOrigin:
+    assoc = session.get(FileOrigin, (file_id, origin_id))
     if assoc is None:
         raise not_found("origin_association", origin_id)
     return assoc
 
 
-def attach(
-    session: Session,
-    owner: OwnerKind,
-    owner_id: int,
-    command: FileOriginAttach | VideoOriginAttach,
-    now: datetime,
-) -> JsonValue:
-    record = _owner(session, owner, owner_id, command.expected_revision)
-    changed = _attach(session, owner, owner_id, command.origin, now)
+def attach(session: Session, file_id: int, command: FileOriginAttach, now: datetime) -> JsonValue:
+    record = _file(session, file_id, command.expected_revision)
+    changed = attach_file_origin(session, file_id, command.origin, now)
     locator = q.get_or_create_origin(session, command.origin.kind, command.origin.value)
-    if isinstance(command, FileOriginAttach):
-        changed = link_names(session, owner_id, locator.id, command.filenames) or changed
+    changed = link_names(session, file_id, locator.id, command.filenames) or changed
     if changed:
         bump(session, record)
-    return _result(owner, record, locator.id)
+    return _result(record, locator.id)
 
 
-def edit(
-    session: Session, owner: OwnerKind, owner_id: int, origin_id: int, command: OriginEdit
-) -> JsonValue:
-    record = _owner(session, owner, owner_id, command.expected_revision)
-    assoc = _require_association(session, owner, owner_id, origin_id)
+def edit(session: Session, file_id: int, origin_id: int, command: OriginEdit) -> JsonValue:
+    record = _file(session, file_id, command.expected_revision)
+    assoc = _require_association(session, file_id, origin_id)
     changed = False
     for field in ("label", "notes"):
         if field in command.model_fields_set:
@@ -223,19 +167,12 @@ def edit(
     if changed:
         bump(session, record)
     session.flush()
-    return _result(owner, record, origin_id)
+    return _result(record, origin_id)
 
 
-def correct(
-    session: Session,
-    owner: OwnerKind,
-    owner_id: int,
-    origin_id: int,
-    command: OriginCorrect,
-    now: datetime,
-) -> JsonValue:
-    record = _owner(session, owner, owner_id, command.expected_revision)
-    source = _require_association(session, owner, owner_id, origin_id)
+def correct(session: Session, file_id: int, origin_id: int, command: OriginCorrect) -> JsonValue:
+    record = _file(session, file_id, command.expected_revision)
+    source = _require_association(session, file_id, origin_id)
     destination = q.get_or_create_origin(
         session, command.destination.kind, command.destination.value
     )
@@ -245,62 +182,61 @@ def correct(
         if changed:
             bump(session, record)
         session.flush()
-        return _result(owner, record, origin_id)
+        return _result(record, origin_id)
 
-    target = _association(session, owner, owner_id, destination.id)
-    names: list[str] = []
-    if owner == "file":
-        names = q.origin_filenames_of(session, owner_id).get(origin_id, [])
+    target = session.get(FileOrigin, (file_id, destination.id))
+    names = q.origin_filenames_of(session, file_id).get(origin_id, [])
     if target is None:
-        target = _new_association(
-            owner, owner_id, destination.id, command.label, command.notes, source.added_at
+        session.add(
+            FileOrigin(
+                file_id=file_id,
+                origin_id=destination.id,
+                label=command.label,
+                notes=command.notes,
+                added_at=source.added_at,
+            )
         )
-        session.add(target)
     else:
         target.label, target.notes = command.label, command.notes
         target.added_at = min(target.added_at, source.added_at)
     session.flush()
-    if owner == "file":
-        for name in names:
-            if session.get(FileOriginFilename, (owner_id, destination.id, name)) is None:
-                session.add(
-                    FileOriginFilename(file_id=owner_id, origin_id=destination.id, filename=name)
-                )
-        session.execute(
-            delete(FileOriginFilename).where(
-                FileOriginFilename.file_id == owner_id, FileOriginFilename.origin_id == origin_id
+    for name in names:
+        if session.get(FileOriginFilename, (file_id, destination.id, name)) is None:
+            session.add(
+                FileOriginFilename(file_id=file_id, origin_id=destination.id, filename=name)
             )
+    session.execute(
+        delete(FileOriginFilename).where(
+            FileOriginFilename.file_id == file_id, FileOriginFilename.origin_id == origin_id
         )
+    )
     session.delete(source)
     session.flush()
     bump(session, record)
-    return _result(owner, record, destination.id)
+    return _result(record, destination.id)
 
 
-def remove(
-    session: Session, owner: OwnerKind, owner_id: int, origin_id: int, command: OriginRemove
-) -> JsonValue:
-    record = _owner(session, owner, owner_id, command.expected_revision)
-    assoc = _require_association(session, owner, owner_id, origin_id)
-    if owner == "file":
-        session.execute(
-            delete(FileOriginFilename).where(
-                FileOriginFilename.file_id == owner_id, FileOriginFilename.origin_id == origin_id
-            )
+def remove(session: Session, file_id: int, origin_id: int, command: OriginRemove) -> JsonValue:
+    record = _file(session, file_id, command.expected_revision)
+    assoc = _require_association(session, file_id, origin_id)
+    session.execute(
+        delete(FileOriginFilename).where(
+            FileOriginFilename.file_id == file_id, FileOriginFilename.origin_id == origin_id
         )
+    )
     session.delete(assoc)
     session.flush()
-    if isinstance(record, File) and not has_manual_identity(session, record):
+    if not has_manual_identity(session, record):
         raise insufficient_identity(record.id)
     bump(session, record)
-    return _result(owner, record, origin_id)
+    return _result(record, origin_id)
 
 
 def change_filenames(
     session: Session, file_id: int, origin_id: int, command: OriginFilenames
 ) -> JsonValue:
-    record = _owner(session, "file", file_id, command.expected_revision)
-    _require_association(session, "file", file_id, origin_id)
+    record = _file(session, file_id, command.expected_revision)
+    _require_association(session, file_id, origin_id)
     changed = link_names(session, file_id, origin_id, command.add)
     for name in command.remove:
         link = session.get(FileOriginFilename, (file_id, origin_id, name))
@@ -310,4 +246,4 @@ def change_filenames(
     session.flush()
     if changed:
         bump(session, record)
-    return _result("file", record, origin_id)
+    return _result(record, origin_id)

@@ -27,7 +27,7 @@ Shared metadata shapes:
 | `PrimaryVideo` | `video_codec: string|null`, `width: integer|null`, `height: integer|null`, `scan_type: progressive|interlaced|null` |
 | `TechnicalMetadata` | `duration_us: integer|null`, `container: string|null`, `primary_video: PrimaryVideo`, `bitrate_bps: integer|null` |
 | `OriginInput` | `kind: website|url|magnet`, `value: string`, optional `label: string|null`, `notes: string|null` |
-| `OriginAssociation` | `origin_id`, `kind`, `value`, `label`, `notes`, `added_at`; file associations also include `filenames: string[]` |
+| `OriginAssociation` | `origin_id`, `kind`, `value`, `label`, `notes`, `added_at`, `filenames: string[]` |
 | `Component` | `id`, `component_video_id`, `position`, `notes: string|null` |
 | `RenameEvent` | `event_id`, `file_id`, `previous_filename`, `new_filename`, `completed_at` |
 | `Warning` | `code: string`, `message: string`, `field: string|null` |
@@ -122,7 +122,7 @@ Pages have `{items: [...], next_cursor: string|null}` with default limit 50 and 
 Resource shapes:
 
 - `VideoSummary`: `id`, `revision`, `name`, `clip_classification`, `source_video_id`.
-- `Video`: all summary fields plus `notes`, `components: Component[]` in position order, `origins: OriginAssociation[]`. File variants are retrieved through `/files?video_id=…`.
+- `Video`: all summary fields plus `notes`, `components: Component[]` in position order. File variants are retrieved through `/files?video_id=…`.
 - `VideoReference`: `kind: assigned_file|clip_source|component`, `owner_id`, `occurrence_id: integer|null` (only component references have an occurrence ID).
 - `FileSummary`: `id`, `revision`, `video_id`, `fingerprint: PartialFingerprint`, `is_provisional`, `assessment`, `derivation_type`, `technical`, `flaws`.
 - `File`: all summary fields plus `notes`, `parent_file_ids: integer[]`, `filenames: string[]`, `origins: OriginAssociation[]`. Rename history and children are separate reads. Parent details/origins remain explicitly those of the parent.
@@ -151,7 +151,7 @@ Each suggestion is `{kind: "video"|"provisional_file", id, reasons: string[]}`; 
 
 | Method and route | Request fields beyond `operation_id` | Result / operation kind |
 |---|---|---|
-| `POST /videos` | `name`; optional `notes=null`, `clip_classification=unknown`, `source_video_id=null`, `components=[]`, `origins=[]` | `{video_id, revision}` / `video.create.v1` |
+| `POST /videos` | `name`; optional `notes=null`, `clip_classification=unknown`, `source_video_id=null`, `components=[]` | `{video_id, revision}` / `video.create.v1` |
 | `PATCH /videos/{video_id}` | `expected_revision`; optional `name`, `notes`, `clip_classification`, `source_video_id`, `components` | `{video_id, revision}` / `video.edit.v1` |
 | `DELETE /videos/{video_id}` | JSON body `expected_revision` | `{video_id, deleted: true}` / `video.delete.v1` |
 | `POST /files` | Manual entry: optional `video_id=null`, `fingerprint` (all null by default), `technical`, `assessment=unreviewed`, `derivation_type=null`, `parent_file_ids=[]`, `notes=null`, `flaws=null`, `filenames=[]`, `origins=[]` | `{file_id, revision}` / `file.create.v1` |
@@ -167,27 +167,27 @@ Ordinary file PATCH may edit a provisional fingerprint only while the resulting 
 
 `parent_file_ids` similarly replaces the complete parent set and must contain no duplicates. Type, links, clip source, and components are validated against the final graph in the same transaction. Clearing a source while changing clip classification must be explicit. Neither relationship edit changes assessments.
 
-Creation `origins` contains `OriginInput` objects; file origins additionally have optional `filenames=[]`, restricted to names in that creation's `filenames`. Different entries resolving to the same locator are rejected as duplicate input. No creation implicitly copies origins from a video or parent.
+File creation `origins` contains `OriginInput` objects with optional `filenames=[]`, restricted to names in that creation's `filenames`. Different entries resolving to the same locator are rejected as duplicate input. No creation implicitly copies origins from a parent.
 
 Deleting checks incoming dependencies and returns `409 delete_blocked` with typed references when blocked. Video dependency kinds are the `VideoReference` kinds; file dependencies use kind `child_file` with the child's ID and a null occurrence ID. Successful deletion removes only owned details/outgoing links as specified in SCHEMA.md. A delete acknowledgment can still be replayed after the resource disappears; a new delete command for a missing resource returns 404. No endpoint deletes local files. Encountered names are retained; this version offers addition but no independent name-deletion command.
 
 ### Origin associations
 
-Use `/{owners}/{owner_id}/origins`, where `owners` is `files` or `videos`. Operations act on one association, never all owners of a shared locator.
+Origins belong to files only; videos have none. Use `/files/{file_id}/origins`. Operations act on one association, never all files sharing a locator.
 
 | Method and suffix | Fields beyond `operation_id` and `expected_revision` | Behavior |
 |---|---|---|
-| `POST /origins` | `origin: OriginInput`; files may also supply `filenames=[]` | Attach/reuse locator and association; add only explicitly supplied name links. |
+| `POST /origins` | `origin: OriginInput`, optional `filenames=[]` | Attach/reuse locator and association; add only explicitly supplied name links. |
 | `PATCH /origins/{origin_id}` | Optional `label`, `notes`; at least one required | Edit this association's descriptive fields. |
 | `POST /origins/{origin_id}/corrections` | `destination: {kind, value}`, `label`, `notes` | Switch this association to the destination locator, using the explicitly supplied final label/notes. |
 | `DELETE /origins/{origin_id}` | — | Remove association and its confirmed name links, retaining encountered filenames. |
-| `POST /origins/{origin_id}/filenames` | `add: string[]`, `remove: string[]` | Files only; change confirmed links. Added names must already belong to the file; lists must be disjoint. |
+| `POST /origins/{origin_id}/filenames` | `add: string[]`, `remove: string[]` | Change confirmed links. Added names must already belong to the file; lists must be disjoint. |
 
-These suffixes append to `/{owners}/{owner_id}`, except `/corrections` and `/filenames`, which append to its selected origin as shown. Result is `{owner_kind: "file"|"video", owner_id, revision, origin_id}`; correction returns the destination ID and removal returns the removed ID. Kinds are `file.origin.attach.v1`, `file.origin.edit.v1`, `file.origin.correct.v1`, `file.origin.remove.v1`, and `file.origin.filenames.v1`, with `video` equivalents except filename links.
+These suffixes append to `/files/{file_id}`, except `/corrections` and `/filenames`, which append to its selected origin as shown. Result is `{file_id, revision, origin_id}`; correction returns the destination ID and removal returns the removed ID. Kinds are `file.origin.attach.v1`, `file.origin.edit.v1`, `file.origin.correct.v1`, `file.origin.remove.v1`, and `file.origin.filenames.v1`.
 
-Attach reuses the existing date. All supplied filename links must refer to names already owned by that file; adding an encountered name is a separate command unless included in creation or collection. Omitted labels/notes preserve existing values; explicit different values on an existing association return `409 origin_details_conflict` instead of overwriting. Resolve by a revision-checked edit. Newly attached optional details default to null. Correction into an already-attached destination explicitly replaces its label/notes with the supplied final values, unions confirmed filename links, and retains the earlier date. The owner revision protects that review. Other owners are unaffected. Removing the last qualifying manual-entry detail is blocked with `409 insufficient_file_identity`.
+Attach reuses the existing date. All supplied filename links must refer to names already owned by that file; adding an encountered name is a separate command unless included in creation or collection. Omitted labels/notes preserve existing values; explicit different values on an existing association return `409 origin_details_conflict` instead of overwriting. Resolve by a revision-checked edit. Newly attached optional details default to null. Correction into an already-attached destination explicitly replaces its label/notes with the supplied final values, unions confirmed filename links, and retains the earlier date. The file revision protects that review. Other files are unaffected. Removing the last qualifying manual-entry detail is blocked with `409 insufficient_file_identity`.
 
-To attach a video origin to a collected file, the client explicitly supplies its kind/value and selects whether to copy its label/notes. Shared video assignment is never sufficient authorization to infer an origin or filename link.
+Shared video assignment is never sufficient authorization to infer an origin or filename link.
 
 ### Assessment commands
 
@@ -470,7 +470,7 @@ Implementation should validate these behaviors with shared request/response fixt
 8. At the exact 30-minute boundary a preview cannot start a new operation. An already-successful rename can still be reported, including after a key rotation retaining the old verification key.
 9. A repeated report produces one event; a later separately confirmed identical rename uses a new UUID and creates a new event. A reporting timeout stops the batch without another local rename.
 10. Platform-invalid/occupied destinations and local snapshot changes produce no successful event. The server never receives paths or retained filesystem snapshots.
-11. Owner edits cannot affect another owner's origin labels/notes. Correction into an existing association unions only confirmed names and retains the earlier association date.
+11. Edits on one file cannot affect another file's origin labels/notes. Correction into an existing association unions only confirmed names and retains the earlier association date.
 12. Browser mutations reject missing/invalid CSRF, sessions expire without renewal, logout revokes immediately, and API-key rotation invalidates sessions across restarts. Collector authentication remains independent of browser sessions.
 
 ## 12. Follow-on specifications

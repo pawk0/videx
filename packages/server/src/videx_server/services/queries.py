@@ -13,7 +13,6 @@ from videx_server.db.models import (
     RenameEvent,
     Video,
     VideoComponent,
-    VideoOrigin,
 )
 from videx_server.errors import not_found, revision_conflict
 
@@ -81,16 +80,6 @@ def file_origins_of(session: Session, file_id: int) -> list[tuple[FileOrigin, Or
         select(FileOrigin, Origin)
         .join(Origin, Origin.id == FileOrigin.origin_id)
         .where(FileOrigin.file_id == file_id)
-        .order_by(Origin.kind, Origin.value)
-    )
-    return list(rows)
-
-
-def video_origins_of(session: Session, video_id: int) -> list[tuple[VideoOrigin, Origin]]:
-    rows = session.execute(
-        select(VideoOrigin, Origin)
-        .join(Origin, Origin.id == VideoOrigin.origin_id)
-        .where(VideoOrigin.video_id == video_id)
         .order_by(Origin.kind, Origin.value)
     )
     return list(rows)

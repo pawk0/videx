@@ -33,9 +33,7 @@ erDiagram
     files ||--o{ file_parents : "input"
     files ||--o{ file_filenames : "known names"
     origins ||--o{ file_origins : "locator"
-    origins ||--o{ video_origins : "locator"
     files ||--o{ file_origins : "confirmed origin"
-    videos ||--o{ video_origins : "content origin"
     file_origins ||--o{ file_origin_filenames : "confirmed names"
     file_filenames ||--o{ file_origin_filenames : "name"
     files ||--o{ rename_events : "successful renames"
@@ -122,7 +120,7 @@ The service enforces a non-NULL derivation type when links exist; at most one pa
 
 ## 3. Origins and encountered filenames
 
-Agreed representation: share the exact origin locator, but keep descriptive information on each video/file association. This avoids one file's origin notes or readable label being silently changed by editing another file. Sharing a locator says nothing about content identity. All three kinds can be attached to a video before collection or to a file; a release-page URL and magnet link are separate origins.
+Agreed representation: share the exact origin locator, but keep descriptive information on each file association. Videos have no origins. This avoids one file's origin notes or readable label being silently changed by editing another file. Sharing a locator says nothing about content identity. All three kinds can be attached to a file; a release-page URL and magnet link are separate origins.
 
 ### `origins`
 
@@ -134,21 +132,19 @@ Agreed representation: share the exact origin locator, but keep descriptive info
 
 `UQ(kind, value)` with case-sensitive comparison for every kind. Preserve full links, including query parameters, parameter order, casing, and trailing slashes. Do not infer equivalence between kinds or normalize different links together. Different magnet links remain distinct even if they refer to the same torrent; torrent-aware deduplication is outside the initial scope. A magnet link is origin information, not the file's BLAKE3 fingerprint.
 
-Locator rows are immutable while referenced. Correcting an origin switches the relevant association to a new or existing locator, with explicit conflict resolution if that owner already has it. Other owners are unaffected.
+Locator rows are immutable while referenced. Correcting an origin switches the relevant association to a new or existing locator, with explicit conflict resolution if that file already has it. Other files are unaffected.
 
-### `file_origins` and `video_origins`
-
-Each table has:
+### `file_origins`
 
 | Column | Type | Meaning / constraint |
 |---|---|---|
-| `file_id` / `video_id` | integer FK | Association owner |
+| `file_id` | integer FK → files | Association owner |
 | `origin_id` | integer FK → origins | Locator |
 | `label` | text? | Optional readable website or release description, for any origin kind |
 | `notes` | text? | Details specific to this association |
 | `added_at` | timestamp | Server time when association was created |
 
-Composite PK `(owner_id, origin_id)`; reverse index on `origin_id`. A label never participates in locator identity. A confirmed link from a video origin to a collected file creates a file association referencing the same locator. Carry labels or notes across only when explicitly requested.
+Composite PK `(file_id, origin_id)`; reverse index on `origin_id`. A label never participates in locator identity.
 
 Repeat collection reuses the association without updating `added_at`. Different supplied labels or notes must be reviewed, not overwritten. On merge, retain the earlier association date for duplicate associations and explicitly resolve conflicting details.
 
@@ -253,7 +249,7 @@ Catalog checks cannot lock a remote local rename into the transaction. Preserve 
 ## 7. Deletion policy
 
 - Block deleting a video referenced by a file, another clip's source link, or a component entry. Block deleting a file referenced as another file's parent. Do not silently clear these references.
-- Agreed behavior: a record's own detail rows are owned data, not independent dependents. After incoming-dependency checks, deleting a video removes its own component entries and video-origin associations; deleting a file removes its names, origin associations, rename events, and outgoing parent links. Related videos/files and origins used by other records remain intact. Catalog deletion never deletes local files or reuses video numbers.
+- Agreed behavior: a record's own detail rows are owned data, not independent dependents. After incoming-dependency checks, deleting a video removes its own component entries; deleting a file removes its names, origin associations, rename events, and outgoing parent links. Related videos/files and origins used by other records remain intact. Catalog deletion never deletes local files or reuses video numbers.
 - File-parent links use RESTRICT on both ends: explicitly remove the deleted file's outgoing parent links within the deletion transaction. Incoming links must already be resolved by the user.
 - Owner foreign keys on owned detail tables use CASCADE; component target and origin locator foreign keys use RESTRICT. Composite name/origin association foreign keys use CASCADE when that association is explicitly removed.
 - An origin locator can be deleted only when unreferenced. Removing a file-origin association removes its confirmed name links, but retains encountered filenames.
@@ -283,7 +279,7 @@ Initial resolution-table storage: versioned server configuration rather than cat
 ## 9. Agreed decisions
 
 1. **Clip classification — agreed 2026-11-13:** explicit `unknown` / `clip` / `not_clip`, defaulting to `unknown`. The interface can show Unknown / Yes / No. Filename tags do not automatically classify videos; a source link requires `clip` and must be explicitly removed when changing to another classification.
-2. **Origin representation — agreed 2026-11-13:** website name, web URL, or magnet link; shared immutable kind/value with optional labels, notes, and added dates on each owner association. All values compare exactly and case-sensitively after surrounding whitespace trimming. Preserve link parameters and their order; no torrent-aware deduplication. All kinds support video and file associations.
+2. **Origin representation — agreed 2026-11-13:** website name, web URL, or magnet link; shared immutable kind/value with optional labels, notes, and added dates on each file association. All values compare exactly and case-sensitively after surrounding whitespace trimming. Preserve link parameters and their order; no torrent-aware deduplication. Only files have origins.
 3. **Metadata units — agreed 2026-11-13:** duration uses nonnegative integer microseconds, displayed as a readable duration; unknown duration remains NULL. Bitrate describes the overall file in bits per second. Only `width` / `height` dimension fields are stored, as positive whole-pixel integers. Separate encoded/display dimensions, aspect-ratio fields, and rotation fields are removed. Width/height describe final display dimensions to preserve existing resolution/orientation tagging behavior, with aspect ratio and rotation applied only during inspection. Round the final results once to the nearest whole pixel, with exact halves rounded up; do not round intermediate calculations. Manual dimension input must be positive integers. Duration extraction precedence and unusual rotation handling still need an extraction specification.
 4. **Deletion behavior — agreed 2026-11-13:** block incoming content dependencies until the user explicitly removes or changes them. Remove the deleted record's own detail rows and outgoing links in the deletion transaction, preserving related records and shared origins. Catalog deletion never deletes local files or reuses video numbers; rejection retains the catalog record and its history.
 5. **Retry retention — agreed 2026-11-13:** keep compact receipts indefinitely for the initial version, including after catalog-record deletion, so old retries acknowledge the original operation rather than recreating deleted data. Store operation identity, request digest, and minimal result, not paths, full requests, or encounter timestamps. This accepts gradual database growth; future retention limits require an explicit retry-expiry contract. Canonical request serialization and result versions are defined in the [API contracts](API.md#3-mutation-acknowledgments-retries-and-revisions).
@@ -300,8 +296,8 @@ When implementing the schema and services, verify these behaviors with transacti
 - Two complete identical fingerprints cannot coexist; hash-only provisional entries can. An unassigned complete file is valid.
 - Correcting a manually entered complete fingerprint requires a current confirmed preview; a collision with another complete record leaves both unchanged. A lost-response retry acknowledges the correction without applying it again.
 - Repeated collection preserves assessment and adds no duplicate names/origins; a lost-response retry returns the committed result.
-- A confirmed origin/name pair cannot reference different files; the same locator can have different notes on different owners.
-- All three origin kinds work on videos and files. Whitespace-only differences reuse a locator; different casing or magnet parameter order does not. Editing labels leaves locator identity and other associations unchanged.
+- A confirmed origin/name pair cannot reference different files; the same locator can have different notes on different files.
+- All three origin kinds work on files. Whitespace-only differences reuse a locator; different casing or magnet parameter order does not. Editing labels leaves locator identity and other associations unchanged.
 - Repeated components are accepted; direct, indirect, and mixed clip/component cycles are rejected.
 - Parent limits are enforced on link edits, type changes, and merge results, including concurrent graph mutations.
 - Replacing with a sibling keeps an eligible parent superseded; replacing with the parent keeps that parent; no ancestor propagation occurs.

@@ -55,7 +55,7 @@
 </details>
 
 <h2>Origins</h2>
-{{ origin_list("files", file.id, file.revision, file.origins, user, all_filenames=file.filenames) }}
+{{ origin_list(file.id, file.revision, file.origins, user, all_filenames=file.filenames) }}
 <details class="panel">
   <summary>Attach origin</summary>
   <form method="post" action="/files/{{ file.id }}/origins" class="grid">
@@ -80,7 +80,7 @@
   {% if parent.flaws %}<p class="muted">Parent's flaws (context only): {{ parent.flaws }}</p>{% endif %}
   {% if parent.origins %}
   <p class="muted">Parent's origins (belong to the parent):</p>
-  {{ origin_list("files", parent.id, parent.revision, parent.origins, user, editable=False) }}
+  {{ origin_list(parent.id, parent.revision, parent.origins, user, editable=False) }}
   {% endif %}
 </div>
 {% else %}<p class="muted">No known parent files.</p>{% endfor %}

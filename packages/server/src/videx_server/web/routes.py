@@ -370,13 +370,12 @@ async def video_create(request: Request) -> Response:
             "source_video_id": form.integer("source_video_id"),
         },
     )
-    services = services_of(request)
     result = await mutate(
         request,
         "video.create.v1",
         {},
         command,
-        lambda session: videos.create_video(session, command, services.now()),
+        lambda session: videos.create_video(session, command),
     )
     assert isinstance(result, dict)
     return see_other(f"/videos/{result['video_id']}")
@@ -516,38 +515,31 @@ def _origin_input(form: Form) -> dict[str, Any]:
     return out
 
 
-@router.post("/{owners}/{owner_id}/origins")
-async def origin_attach(request: Request, owners: str, owner_id: int) -> Response:
-    if owners not in ("files", "videos"):
-        return HTMLResponse(status_code=404)
-    owner = "file" if owners == "files" else "video"
+@router.post("/files/{file_id}/origins")
+async def origin_attach(request: Request, file_id: int) -> Response:
     _, form = await checked_form(request)
-    base = {
-        "operation_id": _op(form),
-        "expected_revision": form.integer("expected_revision"),
-        "origin": _origin_input(form),
-    }
-    command: c.FileOriginAttach | c.VideoOriginAttach
-    if owner == "file":
-        command = build(c.FileOriginAttach, {**base, "filenames": form.all("filenames")})
-    else:
-        command = build(c.VideoOriginAttach, base)
+    command = build(
+        c.FileOriginAttach,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "origin": _origin_input(form),
+            "filenames": form.all("filenames"),
+        },
+    )
     services = services_of(request)
     await mutate(
         request,
-        f"{owner}.origin.attach.v1",
-        {f"{owner}_id": owner_id},
+        "file.origin.attach.v1",
+        {"file_id": file_id},
         command,
-        lambda session: origins.attach(session, owner, owner_id, command, services.now()),
+        lambda session: origins.attach(session, file_id, command, services.now()),
     )
-    return see_other(f"/{owners}/{owner_id}")
+    return see_other(f"/files/{file_id}")
 
 
-@router.post("/{owners}/{owner_id}/origins/{origin_id}/edit")
-async def origin_edit(request: Request, owners: str, owner_id: int, origin_id: int) -> Response:
-    if owners not in ("files", "videos"):
-        return HTMLResponse(status_code=404)
-    owner = "file" if owners == "files" else "video"
+@router.post("/files/{file_id}/origins/{origin_id}/edit")
+async def origin_edit(request: Request, file_id: int, origin_id: int) -> Response:
     _, form = await checked_form(request)
     command = build(
         c.OriginEdit,
@@ -560,19 +552,16 @@ async def origin_edit(request: Request, owners: str, owner_id: int, origin_id: i
     )
     await mutate(
         request,
-        f"{owner}.origin.edit.v1",
-        {f"{owner}_id": owner_id, "origin_id": origin_id},
+        "file.origin.edit.v1",
+        {"file_id": file_id, "origin_id": origin_id},
         command,
-        lambda session: origins.edit(session, owner, owner_id, origin_id, command),
+        lambda session: origins.edit(session, file_id, origin_id, command),
     )
-    return see_other(f"/{owners}/{owner_id}")
+    return see_other(f"/files/{file_id}")
 
 
-@router.post("/{owners}/{owner_id}/origins/{origin_id}/correct")
-async def origin_correct(request: Request, owners: str, owner_id: int, origin_id: int) -> Response:
-    if owners not in ("files", "videos"):
-        return HTMLResponse(status_code=404)
-    owner = "file" if owners == "files" else "video"
+@router.post("/files/{file_id}/origins/{origin_id}/correct")
+async def origin_correct(request: Request, file_id: int, origin_id: int) -> Response:
     _, form = await checked_form(request)
     command = build(
         c.OriginCorrect,
@@ -584,17 +573,14 @@ async def origin_correct(request: Request, owners: str, owner_id: int, origin_id
             "notes": form.text("notes"),
         },
     )
-    services = services_of(request)
     await mutate(
         request,
-        f"{owner}.origin.correct.v1",
-        {f"{owner}_id": owner_id, "origin_id": origin_id},
+        "file.origin.correct.v1",
+        {"file_id": file_id, "origin_id": origin_id},
         command,
-        lambda session: origins.correct(
-            session, owner, owner_id, origin_id, command, services.now()
-        ),
+        lambda session: origins.correct(session, file_id, origin_id, command),
     )
-    return see_other(f"/{owners}/{owner_id}")
+    return see_other(f"/files/{file_id}")
 
 
 @router.post("/files/{file_id}/origins/{origin_id}/filenames")
@@ -621,11 +607,8 @@ async def origin_filenames(request: Request, file_id: int, origin_id: int) -> Re
     return see_other(f"/files/{file_id}")
 
 
-@router.post("/{owners}/{owner_id}/origins/{origin_id}/remove")
-async def origin_remove(request: Request, owners: str, owner_id: int, origin_id: int) -> Response:
-    if owners not in ("files", "videos"):
-        return HTMLResponse(status_code=404)
-    owner = "file" if owners == "files" else "video"
+@router.post("/files/{file_id}/origins/{origin_id}/remove")
+async def origin_remove(request: Request, file_id: int, origin_id: int) -> Response:
     _, form = await checked_form(request)
     command = build(
         c.OriginRemove,
@@ -633,12 +616,12 @@ async def origin_remove(request: Request, owners: str, owner_id: int, origin_id:
     )
     await mutate(
         request,
-        f"{owner}.origin.remove.v1",
-        {f"{owner}_id": owner_id, "origin_id": origin_id},
+        "file.origin.remove.v1",
+        {"file_id": file_id, "origin_id": origin_id},
         command,
-        lambda session: origins.remove(session, owner, owner_id, origin_id, command),
+        lambda session: origins.remove(session, file_id, origin_id, command),
     )
-    return see_other(f"/{owners}/{owner_id}")
+    return see_other(f"/files/{file_id}")
 
 
 # ---------------------------------------------------------------- files
