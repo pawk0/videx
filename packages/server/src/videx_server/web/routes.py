@@ -1077,6 +1077,12 @@ def _action_parameters(form: Form) -> tuple[str, dict[str, Any]]:
                 "survivor_file_id": form.integer("survivor_file_id"),
                 "same_file_confirmed": form.get("confirmed") == "1",
             }
+        case "merge_video":
+            return action, {
+                "duplicate_video_id": form.integer("video_id"),
+                "survivor_video_id": form.integer("survivor_video_id"),
+                "same_video_confirmed": form.get("confirmed") == "1",
+            }
         case _:
             raise _field_error("action", "unknown action")
 
@@ -1158,7 +1164,7 @@ async def action_commit(request: Request) -> Response:
     def planner(session: Session, claims: dict[str, JsonValue]) -> Plan:
         return actions.plan_action(session, actions.request_from_claims(claims), services.now)
 
-    await mutate(
+    result = await mutate(
         request,
         kind,
         {},
@@ -1167,6 +1173,9 @@ async def action_commit(request: Request) -> Response:
             services.signer, session, command.preview_token, action, services.now(), planner
         ),
     )
+    if action == "merge_video" and isinstance(result, dict):
+        # The page the merge started from belonged to the removed video.
+        return see_other(f"/videos/{result['survivor_video_id']}")
     return see_other(safe_back(form.get("back"), "/files"))
 
 

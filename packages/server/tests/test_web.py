@@ -285,3 +285,39 @@ def test_videos_have_no_origins(client: TestClient, api: Api) -> None:
         follow_redirects=False,
     )
     assert response.status_code in (404, 405)
+
+
+def test_video_merge_preview_and_confirm(client: TestClient, api: Api) -> None:
+    survivor = api.mutate("POST", "/videos", name="Video Title")["video_id"]
+    duplicate = api.mutate("POST", "/videos", name="Video Title (2024)")["video_id"]
+    file_id = api.mutate("POST", "/files", filenames=["x.mkv"], video_id=duplicate)["file_id"]
+    csrf = sign_in(client)
+    assert 'value="merge_video"' in client.get(f"/videos/{duplicate}").text
+    preview = client.post(
+        "/actions/preview",
+        data={
+            "csrf_token": csrf,
+            "action": "merge_video",
+            "video_id": str(duplicate),
+            "survivor_video_id": str(survivor),
+            "confirmed": "1",
+            "back": f"/videos/{duplicate}",
+        },
+    )
+    assert preview.status_code == 200
+    assert "Survivor after merge" in preview.text
+    token = re.search(r'name="preview_token" value="([^"]+)"', preview.text)
+    assert token
+    confirmed = client.post(
+        "/actions/commit",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "preview_token": token.group(1),
+            "back": f"/videos/{duplicate}",
+        },
+        follow_redirects=False,
+    )
+    assert confirmed.status_code == 303
+    assert confirmed.headers["location"] == f"/videos/{survivor}"
+    assert api.file(file_id)["video_id"] == survivor

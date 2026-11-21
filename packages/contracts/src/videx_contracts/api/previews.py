@@ -125,6 +125,7 @@ type PreviewAction = Literal[
     "correct_fingerprint",
     "complete_fingerprint",
     "merge_provisional",
+    "merge_video",
     "rename",
 ]
 
@@ -171,6 +172,12 @@ class MergeParams(Contract):
     collection: CollectionInput | None = None
 
 
+class MergeVideoParams(Contract):
+    duplicate_video_id: Id
+    survivor_video_id: Id
+    same_video_confirmed: Literal[True]
+
+
 class _ActionPreviewBase(Contract):
     resolutions: list[Resolution] = []
 
@@ -205,12 +212,18 @@ class MergePreviewRequest(_ActionPreviewBase):
     parameters: MergeParams
 
 
+class MergeVideoPreviewRequest(_ActionPreviewBase):
+    action: Literal["merge_video"]
+    parameters: MergeVideoParams
+
+
 type ActionPreviewRequest = Annotated[
     ReplacePreviewRequest
     | KeepEncodePreviewRequest
     | CorrectFingerprintPreviewRequest
     | CompleteFingerprintPreviewRequest
-    | MergePreviewRequest,
+    | MergePreviewRequest
+    | MergeVideoPreviewRequest,
     Field(discriminator="action"),
 ]
 
@@ -220,6 +233,7 @@ ACTION_KINDS: dict[str, str] = {
     "correct_fingerprint": "file.fingerprint.correct.v1",
     "complete_fingerprint": "file.fingerprint.complete.v1",
     "merge_provisional": "file.merge.v1",
+    "merge_video": "video.merge.v1",
 }
 
 
@@ -252,6 +266,19 @@ class MergeResult(Contract):
     survivor_file_id: Id
     revision: Revision
     changed_related_files: list[RelatedFileRevision]
+
+
+class RelatedVideoRevision(Contract):
+    video_id: Id
+    revision: Revision
+
+
+class VideoMergeResult(Contract):
+    removed_video_id: Id
+    survivor_video_id: Id
+    revision: Revision
+    changed_files: list[RelatedFileRevision]
+    changed_related_videos: list[RelatedVideoRevision]
 
 
 # ---------------------------------------------------------------- renames

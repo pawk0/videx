@@ -85,7 +85,7 @@ No server-side prepared-rename records or persistent local recovery queue are re
 
 ### Preview validity
 
-Replacement, keep-encode, merge, provisional-completion, reviewed-collection, fingerprint-correction, normal-rename, and filename-restoration previews use server-signed tokens identifying exactly the reviewed operation. Previews expire 30 minutes after issuance. Before starting an operation, recheck the relevant catalog state; a change or expiry requires a refreshed preview and explicit confirmation. A long rename batch pauses before the next local rename if its preview has expired, leaving completed renames intact.
+Replacement, keep-encode, file-merge, video-merge, provisional-completion, reviewed-collection, fingerprint-correction, normal-rename, and filename-restoration previews use server-signed tokens identifying exactly the reviewed operation. Previews expire 30 minutes after issuance. Before starting an operation, recheck the relevant catalog state; a change or expiry requires a refreshed preview and explicit confirmation. A long rename batch pauses before the next local rename if its preview has expired, leaving completed renames intact.
 
 Preview expiry never prevents an authenticated retry from acknowledging an already-completed operation, or prevents reporting a local rename that already succeeded. A successful rename report records completed work rather than authorizing another rename; do not repeat or undo the local rename because its preview expired.
 
@@ -116,6 +116,16 @@ A **Video** represents one piece of content. Its descriptive information consist
 Videos may exist without any files. In particular, a known source of a clip can have a minimal placeholder video record, with more information added later.
 
 Each file can be saved before identification and assigned to one video later. Combined parts and compilations have their own video records, as described below.
+
+#### Merging duplicate videos
+
+When two video records turn out to describe the same content, for example "Video Title" and "Video Title (2024)" created by mistake, the user can explicitly merge the duplicate into a surviving video instead of unlinking and relinking everything by hand. Videx never suggests or performs a video merge automatically.
+
+- The merge moves every file assigned to the duplicate, every clip whose source video is the duplicate, and every component entry referencing the duplicate to the survivor, then deletes the duplicate. Its video number is never reused.
+- The survivor keeps its name. Its empty notes, unknown clip classification, missing source video, and empty component list are filled from the duplicate. When both videos have different values, the merge is blocked until the user edits one so they agree; nothing is discarded silently. Identical values merge without conflict.
+- A link between the two videos (one is the other's source or component) would become a self-link, so it blocks the merge until removed explicitly. The final video graph must remain acyclic.
+- Preview every moved reference and the survivor's resulting values before confirmation. The merge is one database transaction; cancellation or failed validation leaves both videos unchanged.
+- Moved files may carry identity tags naming the removed video. They become stale lookup hints and are updated by the next normal rename.
 
 ### File and fingerprint
 

@@ -38,6 +38,28 @@
 </table>
 {% endif %}
 
+{% if preview.action == "merge_video" %}
+{% set dup = proposal.before.duplicate %}{% set sur = proposal.before.survivor %}{% set res = proposal.result %}
+<p>Merge <a href="/videos/{{ dup.id }}">v{{ dup.id }} {{ dup.name }}</a> into <a href="/videos/{{ sur.id }}">v{{ sur.id }} {{ sur.name }}</a>. v{{ dup.id }} is removed and its number is never reused.</p>
+<h2>Survivor after merge</h2>
+<table>
+  <thead><tr><th></th><th>Survivor now</th><th>Duplicate</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>Name</td><td>{{ sur.name }}</td><td>{{ dup.name }}</td><td><strong>{{ res.name }}</strong></td></tr>
+    <tr><td>Clip</td><td>{{ sur.clip_classification }}</td><td>{{ dup.clip_classification }}</td><td><strong>{{ res.clip_classification }}</strong></td></tr>
+    <tr><td>Source</td><td>{{ "v%s" % sur.source_video_id if sur.source_video_id else "—" }}</td><td>{{ "v%s" % dup.source_video_id if dup.source_video_id else "—" }}</td><td><strong>{{ "v%s" % res.source_video_id if res.source_video_id else "—" }}</strong></td></tr>
+    <tr><td>Components</td><td>{{ sur.components | map(attribute="component_video_id") | map("string") | join(", ") or "—" }}</td><td>{{ dup.components | map(attribute="component_video_id") | map("string") | join(", ") or "—" }}</td><td><strong>{{ res.components | map(attribute="component_video_id") | map("string") | join(", ") or "—" }}</strong></td></tr>
+    <tr><td>Notes</td><td class="wrap">{{ sur.notes or "—" }}</td><td class="wrap">{{ dup.notes or "—" }}</td><td class="wrap"><strong>{{ res.notes or "—" }}</strong></td></tr>
+  </tbody>
+</table>
+<h2>References moved to v{{ sur.id }}</h2>
+<ul>
+  <li>Files: {% for f in proposal.moved_file_ids %}<a href="/files/{{ f }}">#{{ f }}</a>{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</li>
+  <li>Clips using it as source: {% for v in proposal.redirected_clip_ids %}<a href="/videos/{{ v }}">v{{ v }}</a>{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</li>
+  <li>Component entries: {% for c in proposal.redirected_components %}<a href="/videos/{{ c.video_id }}">v{{ c.video_id }}</a> position {{ c.position }}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</li>
+</ul>
+{% endif %}
+
 {% if preview.warnings %}<ul class="warn">{% for w in preview.warnings %}<li>{{ w.message }}</li>{% endfor %}</ul>{% endif %}
 
 {% if preview.conflicts %}

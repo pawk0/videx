@@ -38,6 +38,7 @@ from videx_server.services.review import (
     require_video_exists,
     state_json,
 )
+from videx_server.services.video_merge import plan_merge_video
 
 ACCEPTED = ("kept", "needs_upgrade")
 
@@ -526,6 +527,8 @@ def plan_action(
             return plan_complete(session, request.parameters)
         case "merge_provisional":
             return plan_merge(session, request.parameters, request.resolutions, now)
+        case "merge_video":
+            return plan_merge_video(session, request.parameters)
 
 
 def no_resolutions_expected(request: ActionPreviewRequest) -> None:

@@ -89,6 +89,19 @@
 </details>
 
 <details class="panel">
+  <summary>Merge into another video</summary>
+  <form method="post" action="/actions/preview">
+    {{ hidden(user) }}
+    <input type="hidden" name="action" value="merge_video"><input type="hidden" name="video_id" value="{{ video.id }}">
+    <input type="hidden" name="back" value="/videos/{{ video.id }}">
+    <p>Move this video's files, clip-source links, and component references to the surviving video, then remove v{{ video.id }}. Empty values on the survivor are filled from this video; conflicting values must be reconciled first. You review every change before it is applied.</p>
+    <label>Surviving video number <input name="survivor_video_id" inputmode="numeric" required></label>
+    <label class="check"><input type="checkbox" name="confirmed" value="1" required> Both records describe the same video</label>
+    <button type="submit">Preview merge</button>
+  </form>
+</details>
+
+<details class="panel">
   <summary>Delete video</summary>
   <form method="post" action="/videos/{{ video.id }}/delete">
     {{ hidden(user, video.revision) }}
