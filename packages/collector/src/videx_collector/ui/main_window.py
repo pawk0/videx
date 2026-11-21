@@ -1,6 +1,7 @@
 """Main collector window: select files, collect, review, rename."""
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -137,9 +138,16 @@ def catalog_file_id(item: CollectedFile) -> int | None:
     return None
 
 
+def explorer_path(path: Path) -> str:
+    return os.path.normpath(os.path.abspath(path))
+
+
 def reveal_in_file_manager(path: Path) -> None:
     if sys.platform == "win32":
-        subprocess.Popen(["explorer", f"/select,{path}"])
+        # Explorer parses its own command line: only the path may be quoted. A list argument
+        # would quote "/select,<path>" as a whole when it has spaces, and Explorer would then
+        # ignore it and open Documents instead.
+        subprocess.Popen(f'explorer /select,"{explorer_path(path)}"')
     elif sys.platform == "darwin":
         subprocess.Popen(["open", "-R", str(path)])
     else:
