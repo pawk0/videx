@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden with context %}
+{% from "macros.html" import hidden, picker with context %}
 {% block title %}v{{ video.id }} {{ video.name }}{% endblock %}
 {% block content %}
 <h1><span class="muted">v{{ video.id }}</span> {{ video.name }}</h1>
@@ -43,20 +43,20 @@
     {% for comp in video.components %}
       <tr>
         <td><input type="hidden" name="component_id" value="{{ comp.id }}"><input name="position" value="{{ comp.position }}" size="4"></td>
-        <td><input name="component_video_id" value="{{ comp.component_video_id }}" size="6"> <a href="/videos/{{ comp.component_video_id }}">{{ names.get(comp.component_video_id, "") }}</a></td>
+        <td>{{ picker("component_video_id", "videos", "v%d %s" % (comp.component_video_id, names.get(comp.component_video_id, "")), label="Component video") }} <a href="/videos/{{ comp.component_video_id }}" title="Open v{{ comp.component_video_id }}">→</a></td>
         <td><input name="component_notes" value="{{ comp.notes or '' }}"></td>
       </tr>
     {% endfor %}
     {% for _ in range(2) %}
       <tr>
         <td><input type="hidden" name="component_id" value=""><input name="position" size="4" placeholder="new"></td>
-        <td><input name="component_video_id" size="6" placeholder="v#"></td>
+        <td>{{ picker("component_video_id", "videos", label="New component video") }}</td>
         <td><input name="component_notes"></td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
-  <p class="muted">Clear a video number to remove that occurrence. Repeats are allowed.</p>
+  <p class="muted">Clear a video to remove that occurrence. Repeats are allowed.</p>
   <button type="submit">Save components</button>
 </form>
 
@@ -81,7 +81,7 @@
         {% for c in CLIP_CLASSIFICATIONS %}<option value="{{ c }}" {% if c == video.clip_classification %}selected{% endif %}>{{ c }}</option>{% endfor %}
       </select>
     </label>
-    <label>Source video number <input name="source_video_id" value="{{ video.source_video_id or '' }}" inputmode="numeric"></label>
+    <label>Source video {{ picker("source_video_id", "videos", ("v%d %s" % (source.id, source.name)) if source else "") }}</label>
     <label class="full">Notes <textarea name="notes" rows="4">{{ video.notes or "" }}</textarea></label>
     <p class="muted full">Changing a clip's classification requires clearing its source in the same edit.</p>
     <button type="submit">Save</button>
@@ -95,7 +95,7 @@
     <input type="hidden" name="action" value="merge_video"><input type="hidden" name="video_id" value="{{ video.id }}">
     <input type="hidden" name="back" value="/videos/{{ video.id }}">
     <p>Move this video's files, clip-source links, and component references to the surviving video, then remove v{{ video.id }}. Empty values on the survivor are filled from this video; conflicting values must be reconciled first. You review every change before it is applied.</p>
-    <label>Surviving video number <input name="survivor_video_id" inputmode="numeric" required></label>
+    <label>Surviving video {{ picker("survivor_video_id", "videos", required=True) }}</label>
     <label class="check"><input type="checkbox" name="confirmed" value="1" required> Both records describe the same video</label>
     <button type="submit">Preview merge</button>
   </form>

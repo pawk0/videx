@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="htmx-config" content='{"responseHandling":[{"code":"204","swap":false},{"code":".*","swap":true}]}'>
   <title>{% block title %}Videx{% endblock %} · Videx</title>
-  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
-  <script src="{{ url_for('static', path='htmx.min.js') }}" defer></script>
+  <link rel="stylesheet" href="{{ static_url('style.css') }}">
+  <script src="{{ static_url('htmx.min.js') }}" defer></script>
+  <script src="{{ static_url('catalog.js') }}" defer></script>
 </head>
 <body hx-boost="true">
   <header class="top">
@@ -21,6 +22,7 @@
       <a href="/files?view=needs_upgrade">Needs upgrade</a>
       <a href="/files?view=rejected">Rejected</a>
       <a href="/files?view=provisional">Provisional</a>
+      <a href="/origins">Origins</a>
     </nav>
     <form method="post" action="/sign-out" class="inline">
       <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">

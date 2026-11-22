@@ -11,7 +11,7 @@
   {% for o in origins %}
   <tr>
     <td>{{ o.kind }}</td>
-    <td class="wrap">{% if o.kind == "url" %}<a href="{{ o.value }}" rel="noreferrer noopener" target="_blank">{{ o.value }}</a>{% else %}{{ o.value }}{% endif %}</td>
+    <td class="wrap">{% if o.kind == "url" %}<a href="{{ o.value }}" rel="noreferrer noopener" target="_blank">{{ o.value }}</a>{% else %}{{ o.value }}{% endif %} <a class="small" href="/origins/{{ o.origin_id }}" title="Every file recorded from this origin">all files</a></td>
     <td>{{ o.label or "" }}</td>
     <td class="wrap">{{ o.notes or "" }}</td>
     <td>{{ o.added_at | ts }}</td>
@@ -88,4 +88,17 @@
 <select name="per_page" aria-label="Rows per page">
   {% for n in PER_PAGE_CHOICES %}<option value="{{ n }}" {% if n == listing.per_page %}selected{% endif %}>{{ n }} per page</option>{% endfor %}
 </select>
+{%- endmacro %}
+{% macro picker(name, kind, value="", required=False, multiple=False, placeholder=None, label=None) -%}
+<span class="picker">
+  <input name="{{ name }}" value="{{ value }}" autocomplete="off" spellcheck="false"{% if required %} required{% endif %}
+    placeholder="{{ placeholder or ('#12, #15' if multiple else ('Number or name' if kind == 'videos' else 'Number, filename, or hash')) }}"
+    {% if label %}aria-label="{{ label }}"{% endif %}
+    hx-get="/pick/{{ kind }}" hx-trigger="input changed delay:200ms" hx-target="next .picks" hx-sync="this:replace"
+    hx-vals='{"field": "{{ name }}"{% if multiple %}, "multiple": "1"{% endif %}}'{% if multiple %} data-multiple{% endif %}>
+  <span class="picks" role="listbox"></span>
+</span>
+{%- endmacro %}
+{% macro assessment_summary(counts) -%}
+{% for a, n in counts.items() %}<span class="pill a-{{ a }}">{{ n }} {{ a | replace("_", " ") }}</span>{% endfor %}
 {%- endmacro %}

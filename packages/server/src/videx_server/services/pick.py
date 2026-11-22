@@ -1,0 +1,120 @@
+"""Record pickers for the browser catalog: find a video or file from what the user types.
+
+A picker field accepts a record number (``42``, ``v42``, ``#42``) or free text. These searches
+only suggest records; the submitted form still names one record by its number, and the usual
+services validate it.
+"""
+
+import re
+from dataclasses import dataclass
+
+from sqlalchemy import exists, func, select
+from sqlalchemy.orm import Session
+
+from videx_contracts.tags import parse_identity_tag
+from videx_server.db.models import File, FileFilename, Video
+from videx_server.services import queries as q
+
+LIMIT = 10
+_NUMBER_RE = re.compile(r"^\s*[v#]?(\d{1,18})\b", re.IGNORECASE)
+_HEX_RE = re.compile(r"^[0-9a-f]{6,64}$")
+
+
+def leading_number(text: str) -> int | None:
+    """The record number a picker value starts with: ``"v42 Name"`` and ``"#42"`` give 42."""
+    match = _NUMBER_RE.match(text)
+    return int(match.group(1)) if match else None
+
+
+@dataclass(frozen=True, slots=True)
+class Choice:
+    """One suggestion: ``value`` is what the field receives, ``detail`` is context only."""
+
+    value: str
+    detail: str
+
+
+def video_label(video: Video) -> str:
+    return f"v{video.id} {video.name}"
+
+
+def file_label(session: Session, file: File) -> str:
+    name = (q.filenames_of(session, file.id) or [""])[0]
+    return f"#{file.id} {name}".rstrip()
+
+
+def _file_count(session: Session, video_id: int) -> int:
+    return session.scalar(select(func.count(File.id)).where(File.video_id == video_id)) or 0
+
+
+def videos(session: Session, text: str) -> list[Choice]:
+    text = text.strip()
+    if not text:
+        return []
+    found: dict[int, Video] = {}
+    number = leading_number(text)
+    if number is not None and (video := session.get(Video, number)) is not None:
+        found[video.id] = video
+    stmt = (
+        select(Video)
+        .where(Video.name.contains(text, autoescape=True))
+        .order_by(func.lower(Video.name), Video.id)
+        .limit(LIMIT)
+    )
+    for video in session.scalars(stmt):
+        found.setdefault(video.id, video)
+    out: list[Choice] = []
+    for video in list(found.values())[:LIMIT]:
+        count = _file_count(session, video.id)
+        detail = f"{count} file{'' if count == 1 else 's'}"
+        if video.clip_classification == "clip":
+            detail += " · clip"
+        out.append(Choice(video_label(video), detail))
+    return out
+
+
+def files(session: Session, text: str) -> list[Choice]:
+    """Match a file number, a hash prefix, an identity tag, or part of an encountered filename."""
+    text = text.strip()
+    if not text:
+        return []
+    found: dict[int, File] = {}
+
+    def add(stmt_files: list[File]) -> None:
+        for file in stmt_files:
+            found.setdefault(file.id, file)
+
+    number = leading_number(text)
+    if number is not None and (file := session.get(File, number)) is not None:
+        found[file.id] = file
+    tag = parse_identity_tag(text).tag
+    prefix = tag.hash_prefix if tag else text.lower() if _HEX_RE.fullmatch(text.lower()) else None
+    if prefix:
+        hashed = (
+            select(File)
+            .where(File.full_hash.startswith(prefix, autoescape=True))
+            .order_by(File.id)
+            .limit(LIMIT)
+        )
+        add(list(session.scalars(hashed)))
+    named = (
+        select(File)
+        .where(
+            exists().where(
+                FileFilename.file_id == File.id,
+                FileFilename.filename.contains(text, autoescape=True),
+            )
+        )
+        .order_by(File.id.desc())
+        .limit(LIMIT)
+    )
+    add(list(session.scalars(named)))
+    out: list[Choice] = []
+    for file in list(found.values())[:LIMIT]:
+        parts = [file.assessment]
+        if file.video_id is not None:
+            parts.append(f"v{file.video_id}")
+        if file.is_provisional:
+            parts.append("provisional")
+        out.append(Choice(file_label(session, file), " · ".join(parts)))
+    return out

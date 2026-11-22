@@ -41,7 +41,7 @@ th { font-weight: 600; color: var(--muted); font-size: .85rem; }
 .notes { white-space: pre-wrap; }
 .tag { font-size: .75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 .3rem; color: var(--muted); }
 tr.a-rejected td { color: var(--muted); }
-tr.a-rejected td:first-child a { text-decoration: line-through; }
+tr.a-rejected a[href^="/files/"] { text-decoration: line-through; }
 input, select, textarea, button { font: inherit; color: inherit; }
 input, select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: .3rem .45rem; max-width: 100%; }
 textarea { width: 100%; }
@@ -90,3 +90,21 @@ th a.sort:hover, th a.sort.active { color: var(--fg); text-decoration: underline
 .tile.pending .count { color: var(--warn); }
 .tile .label { font-weight: 600; }
 .tile .hint { font-size: .85rem; }
+.small { font-size: .85rem; }
+.picker { position: relative; display: inline-block; max-width: 100%; }
+.grid .picker, .grid .picker input { width: 100%; }
+.picks { position: absolute; z-index: 10; left: 0; top: 100%; min-width: 100%; width: max-content; max-width: min(36rem, 90vw); }
+.picks:empty { display: none; }
+.picks ul, .picks p { margin: 2px 0 0; padding: .25rem; list-style: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 14px rgb(0 0 0 / .15); }
+.picks p { padding: .4rem .6rem; }
+.picks button { display: block; width: 100%; text-align: left; background: none; color: var(--fg); padding: .3rem .5rem; border-radius: 4px; overflow-wrap: anywhere; }
+.picks button:hover, .picks button:focus { background: color-mix(in srgb, var(--accent) 14%, transparent); outline: none; }
+.picks button .muted { font-size: .85rem; }
+fieldset.bulk { display: flex; flex-wrap: wrap; gap: .5rem 1.2rem; align-items: center; background: var(--panel); }
+fieldset.bulk legend { font-size: .9rem; color: var(--muted); padding: 0 .3rem; }
+.inline { display: inline-flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
+th.select, td.select { width: 1.5rem; padding-right: 0; }
+.pill { display: inline-block; font-size: .8rem; border: 1px solid var(--line); border-radius: 999px; padding: 0 .45rem; margin: 0 .2rem .1rem 0; white-space: nowrap; }
+.pill.a-kept { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.pill.a-needs_upgrade, .pill.a-unreviewed { border-color: color-mix(in srgb, var(--warn) 50%, var(--line)); color: var(--warn); }
+.pill.a-rejected, .pill.a-superseded { color: var(--muted); }

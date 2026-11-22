@@ -278,7 +278,8 @@ def test_videos_have_no_origins(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="V")["video_id"]
     assert "origins" not in api.video(video)
     csrf = sign_in(client)
-    assert "Origins" not in client.get(f"/videos/{video}").text
+    main = client.get(f"/videos/{video}").text.split("<main>", 1)[1]
+    assert "Origins" not in main
     response = client.post(
         f"/videos/{video}/origins",
         data={"csrf_token": csrf, "operation_id": str(uuid.uuid4()), "expected_revision": "1"},

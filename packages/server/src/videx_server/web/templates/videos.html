@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, sort_th, pager, per_page_select with context %}
+{% from "macros.html" import hidden, sort_th, pager, per_page_select, picker, assessment_summary with context %}
 {% block title %}Videos{% endblock %}
 {% block content %}
 <h1>{% if source_missing %}Clips without a known source{% else %}Videos{% endif %}</h1>
@@ -8,6 +8,10 @@
   <select name="clip_classification">
     <option value="">Any classification</option>
     {% for c in CLIP_CLASSIFICATIONS %}<option value="{{ c }}" {% if c == clip_classification %}selected{% endif %}>{{ c }}</option>{% endfor %}
+  </select>
+  <select name="files" aria-label="Files">
+    <option value="">Any files</option>
+    {% for key, label in file_filters.items() %}<option value="{{ key }}" {% if key == file_filter %}selected{% endif %}>{{ label }}</option>{% endfor %}
   </select>
   <label class="check"><input type="checkbox" name="source_missing" value="true" {% if source_missing %}checked{% endif %}> Clips without source</label>
   {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
@@ -18,7 +22,7 @@
 {{ pager("/videos", params, page, "videos") }}
 
 <table>
-  <thead><tr>{{ sort_th("/videos", params, listing, "id", "No.") }}{{ sort_th("/videos", params, listing, "name", "Name") }}{{ sort_th("/videos", params, listing, "clip", "Clip") }}{{ sort_th("/videos", params, listing, "source", "Source") }}</tr></thead>
+  <thead><tr>{{ sort_th("/videos", params, listing, "id", "No.") }}{{ sort_th("/videos", params, listing, "name", "Name") }}{{ sort_th("/videos", params, listing, "clip", "Clip") }}{{ sort_th("/videos", params, listing, "source", "Source") }}{{ sort_th("/videos", params, listing, "files", "Files") }}<th>Assessments</th></tr></thead>
   <tbody>
   {% for v in page.items %}
     <tr>
@@ -26,9 +30,11 @@
       <td><a href="/videos/{{ v.id }}">{{ v.name }}</a></td>
       <td>{{ v.clip_classification }}</td>
       <td>{% if v.source_video_id %}<a href="/videos/{{ v.source_video_id }}">v{{ v.source_video_id }}</a>{% endif %}</td>
+      <td>{% set n = counts[v.id].values() | sum %}{% if n %}<a href="/files?video={{ v.id }}">{{ n }}</a>{% else %}<span class="muted">0</span>{% endif %}</td>
+      <td>{{ assessment_summary(counts[v.id]) }}</td>
     </tr>
   {% else %}
-    <tr><td colspan="4" class="muted">No videos match.</td></tr>
+    <tr><td colspan="6" class="muted">No videos match.</td></tr>
   {% endfor %}
   </tbody>
 </table>
@@ -44,7 +50,7 @@
         <option value="unknown">Unknown</option><option value="clip">Clip</option><option value="not_clip">Not a clip</option>
       </select>
     </label>
-    <label>Source video number <input name="source_video_id" inputmode="numeric" placeholder="clips only"></label>
+    <label>Source video (clips only) {{ picker("source_video_id", "videos") }}</label>
     <label class="full">Notes <textarea name="notes" rows="3"></textarea></label>
     <button type="submit">Create video</button>
   </form>

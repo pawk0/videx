@@ -7,13 +7,17 @@ stability under concurrent edits.
 
 import math
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, SQLColumnExpression, func, select
+from sqlalchemy import Select, SQLColumnExpression, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from videx_contracts.api import resources as r
-from videx_server.db.models import File, Video
+from videx_contracts.common import ASSESSMENTS
+from videx_server.db.models import File, FileOrigin, FileOriginFilename, Origin, Video
+from videx_server.errors import not_found
+from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.services.reads import filter_files, filter_videos
 
@@ -28,11 +32,44 @@ FILE_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "duration": File.duration_us,
     "size": File.byte_size,
 }
+_VIDEO_FILE_COUNT = (
+    select(func.count(File.id)).where(File.video_id == Video.id).correlate(Video).scalar_subquery()
+)
 VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "id": Video.id,
     "name": func.lower(Video.name),
     "clip": Video.clip_classification,
     "source": Video.source_video_id,
+    "files": _VIDEO_FILE_COUNT,
+}
+# Filters on a video's files, for the video list: label and the condition it applies.
+_ACCEPTED = ("kept", "needs_upgrade")
+VIDEO_FILE_FILTERS: dict[str, str] = {
+    "none": "Without files",
+    "any": "With files",
+    "no_accepted": "No kept file",
+    "needs_upgrade": "Has a file needing upgrade",
+    "unreviewed": "Has an unreviewed file",
+}
+
+_ORIGIN_FILE_COUNT = (
+    select(func.count(FileOrigin.file_id))
+    .where(FileOrigin.origin_id == Origin.id)
+    .correlate(Origin)
+    .scalar_subquery()
+)
+_ORIGIN_LAST_ADDED = (
+    select(func.max(FileOrigin.added_at))
+    .where(FileOrigin.origin_id == Origin.id)
+    .correlate(Origin)
+    .scalar_subquery()
+)
+ORIGIN_SORTS: dict[str, SQLColumnExpression[Any]] = {
+    "id": Origin.id,
+    "kind": Origin.kind,
+    "value": func.lower(Origin.value),
+    "files": _ORIGIN_FILE_COUNT,
+    "added": _ORIGIN_LAST_ADDED,
 }
 
 
@@ -96,7 +133,7 @@ def _count[T](session: Session, stmt: Select[T]) -> int:
     return session.scalar(select(func.count()).select_from(subquery)) or 0
 
 
-def _browse[M: (File, Video)](
+def _browse[M: (File, Video, Origin)](
     session: Session,
     stmt: Select[M],
     listing: Listing,
@@ -121,6 +158,7 @@ def browse_files(
     listing: Listing,
     *,
     text: str | None = None,
+    video_id: int | None = None,
     unassigned: bool | None = None,
     assessment: str | None = None,
     provisional: bool | None = None,
@@ -128,6 +166,7 @@ def browse_files(
     stmt = filter_files(
         select(File),
         text=text,
+        video_id=video_id,
         unassigned=unassigned,
         assessment=assessment,
         provisional=provisional,
@@ -143,10 +182,182 @@ def browse_videos(
     text: str | None = None,
     clip_classification: str | None = None,
     source_missing: bool | None = None,
+    file_filter: str | None = None,
 ) -> BrowsePage[r.VideoSummary]:
     stmt = filter_videos(select(Video), text, clip_classification, source_missing)
+    stmt = _filter_video_files(stmt, file_filter)
     rows, total, page = _browse(session, stmt, listing, VIDEO_SORTS[listing.sort], Video.id)
     return BrowsePage([s.video_summary(v) for v in rows], total, page, listing.per_page)
+
+
+def _filter_video_files(stmt: Select[Video], file_filter: str | None) -> Select[Video]:
+    def having(*conditions: Any) -> Any:
+        return exists().where(File.video_id == Video.id, *conditions)
+
+    match file_filter:
+        case "none":
+            return stmt.where(~having())
+        case "any":
+            return stmt.where(having())
+        case "no_accepted":
+            return stmt.where(having(), ~having(File.assessment.in_(_ACCEPTED)))
+        case "needs_upgrade" | "unreviewed":
+            return stmt.where(having(File.assessment == file_filter))
+        case _:
+            return stmt
+
+
+def assessment_counts(session: Session, video_ids: list[int]) -> dict[int, dict[str, int]]:
+    """Per video, how many files have each assessment, in the order of ``ASSESSMENTS``."""
+    out: dict[int, dict[str, int]] = {v: {} for v in video_ids}
+    if not video_ids:
+        return out
+    stmt = (
+        select(File.video_id, File.assessment, func.count(File.id))
+        .where(File.video_id.in_(video_ids))
+        .group_by(File.video_id, File.assessment)
+    )
+    for video_id, assessment, count in session.execute(stmt):
+        if video_id is not None:
+            out[video_id][assessment] = count
+    return {v: {a: counts[a] for a in ASSESSMENTS if a in counts} for v, counts in out.items()}
+
+
+# ---------------------------------------------------------------- origins
+
+
+@dataclass(frozen=True, slots=True)
+class OriginRow:
+    """An origin with what its file associations add up to."""
+
+    id: int
+    kind: str
+    value: str
+    labels: list[str]
+    file_count: int
+    assessments: dict[str, int]
+    last_added: datetime | None
+
+
+def browse_origins(
+    session: Session,
+    listing: Listing,
+    *,
+    text: str | None = None,
+    kind: str | None = None,
+    assessment: str | None = None,
+) -> BrowsePage[OriginRow]:
+    stmt = select(Origin)
+    if text:
+        stmt = stmt.where(
+            or_(
+                Origin.value.contains(text, autoescape=True),
+                exists().where(
+                    FileOrigin.origin_id == Origin.id,
+                    FileOrigin.label.contains(text, autoescape=True),
+                ),
+            )
+        )
+    if kind:
+        stmt = stmt.where(Origin.kind == kind)
+    if assessment:
+        stmt = stmt.where(
+            exists().where(
+                FileOrigin.origin_id == Origin.id,
+                File.id == FileOrigin.file_id,
+                File.assessment == assessment,
+            )
+        )
+    rows, total, page = _browse(session, stmt, listing, ORIGIN_SORTS[listing.sort], Origin.id)
+    return BrowsePage(_origin_rows(session, rows), total, page, listing.per_page)
+
+
+def _origin_rows(session: Session, origins: list[Origin]) -> list[OriginRow]:
+    ids = [o.id for o in origins]
+    counts: dict[int, dict[str, int]] = {i: {} for i in ids}
+    labels: dict[int, list[str]] = {i: [] for i in ids}
+    added: dict[int, datetime | None] = dict.fromkeys(ids)
+    if ids:
+        grouped = (
+            select(FileOrigin.origin_id, File.assessment, func.count(File.id))
+            .join(File, File.id == FileOrigin.file_id)
+            .where(FileOrigin.origin_id.in_(ids))
+            .group_by(FileOrigin.origin_id, File.assessment)
+        )
+        for origin_id, assessment, count in session.execute(grouped):
+            counts[origin_id][assessment] = count
+        details = (
+            select(FileOrigin.origin_id, FileOrigin.label, FileOrigin.added_at)
+            .where(FileOrigin.origin_id.in_(ids))
+            .order_by(FileOrigin.added_at)
+        )
+        for origin_id, label, added_at in session.execute(details):
+            if label and label not in labels[origin_id]:
+                labels[origin_id].append(label)
+            added[origin_id] = added_at
+    return [
+        OriginRow(
+            id=o.id,
+            kind=o.kind,
+            value=o.value,
+            labels=labels[o.id],
+            file_count=sum(counts[o.id].values()),
+            assessments={a: counts[o.id][a] for a in ASSESSMENTS if a in counts[o.id]},
+            last_added=added[o.id],
+        )
+        for o in origins
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class OriginUse:
+    """One file's association with an origin."""
+
+    file: r.FileSummary
+    filename: str
+    video_name: str | None
+    label: str | None
+    notes: str | None
+    added_at: datetime
+    names_here: list[str]
+
+
+def origin_detail(session: Session, origin_id: int) -> tuple[Origin, list[OriginUse]]:
+    origin = session.get(Origin, origin_id)
+    if origin is None:
+        raise not_found("origin", origin_id)
+    stmt = (
+        select(FileOrigin, File)
+        .join(File, File.id == FileOrigin.file_id)
+        .where(FileOrigin.origin_id == origin_id)
+        .order_by(FileOrigin.added_at.desc(), File.id.desc())
+    )
+    uses: list[OriginUse] = []
+    for association, file in session.execute(stmt):
+        names_here = list(
+            session.scalars(
+                select(FileOriginFilename.filename)
+                .where(
+                    FileOriginFilename.file_id == file.id,
+                    FileOriginFilename.origin_id == origin_id,
+                )
+                .order_by(FileOriginFilename.filename)
+            )
+        )
+        uses.append(
+            OriginUse(
+                file=s.file_summary(file),
+                filename=(q.filenames_of(session, file.id) or [""])[0],
+                video_name=None
+                if file.video_id is None
+                else q.get_video(session, file.video_id).name,
+                label=association.label,
+                notes=association.notes,
+                added_at=association.added_at,
+                names_here=names_here,
+            )
+        )
+    return origin, uses
 
 
 @dataclass(frozen=True, slots=True)

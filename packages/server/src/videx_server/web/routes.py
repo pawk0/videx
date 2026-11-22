@@ -5,19 +5,22 @@ services and receipts. Every state-changing form carries a CSRF token and an ope
 generated when the form was rendered, so an uncertain resubmission is safe.
 """
 
+import functools
+import hashlib
 import json
+import re
 import uuid
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData
@@ -29,18 +32,22 @@ from videx_contracts.common import (
     CLIP_CLASSIFICATIONS,
     DERIVATION_TYPES,
     ORIGIN_KINDS,
+    Assessment,
+    Contract,
+    Id,
     NonBlank,
+    Revision,
     format_timestamp,
 )
 from videx_contracts.wire import canonical_value
 from videx_server.api.v1.common import validation_failure
 from videx_server.auth import credentials as cred
-from videx_server.db.models import File
+from videx_server.db.models import File, Video
 from videx_server.errors import ApiError
 from videx_server.logs import auth_log, client_address
 from videx_server.previews.tokens import peek_payload
 from videx_server.receipts.store import command_digest, run_mutation
-from videx_server.services import actions, browse, files, origins, reads, videos
+from videx_server.services import actions, browse, files, origins, pick, reads, videos
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.services.context import Services
@@ -119,6 +126,13 @@ def _query_url(path: str, params: dict[str, object], **overrides: object) -> str
     return f"{path}?{query}" if query else path
 
 
+@functools.cache
+def _static_url(path: str) -> str:
+    """A static file's URL with a content hash, so browsers fetch it again after it changes."""
+    digest = hashlib.sha256((HERE / "static" / path).read_bytes()).hexdigest()[:12]
+    return f"/static/{path}?v={digest}"
+
+
 _filters = cast(dict[str, object], templates.env.filters)
 _filters.update(
     duration=_duration, size=_size, short_size=_short_size, ts=_timestamp, pretty=_pretty
@@ -131,6 +145,7 @@ _globals.update(
     ORIGIN_KINDS=ORIGIN_KINDS,
     PER_PAGE_CHOICES=browse.PER_PAGE_CHOICES,
     query_url=_query_url,
+    static_url=_static_url,
 )
 
 
@@ -166,16 +181,30 @@ class Form:
         except ValueError as exc:
             raise _field_error(name, "must be a whole number") from exc
 
-    def integers(self, name: str) -> list[int]:
-        raw = ",".join(self.all(name))
+    def reference(self, name: str) -> int | None:
+        """A picker field: a record number, optionally prefixed and followed by its label."""
+        value = (self.get(name) or "").strip()
+        if not value:
+            return None
+        number = pick.leading_number(value)
+        if number is None:
+            raise _field_error(name, "choose a record from the suggestions or enter its number")
+        return number
+
+    def references(self, name: str) -> list[int]:
+        """A multi-record picker field: numbers such as ``#12, #15`` separated by commas."""
         out: list[int] = []
-        for part in raw.replace(" ", ",").split(","):
-            if part.strip():
-                try:
-                    out.append(int(part))
-                except ValueError as exc:
-                    raise _field_error(name, "must list whole numbers") from exc
+        for raw in self.all(name):
+            for token in re.split(r"[,\s]+", raw):
+                if not token:
+                    continue
+                if not _REFERENCE_TOKEN.fullmatch(token):
+                    raise _field_error(name, "must list record numbers, such as #12, #15")
+                out.append(int(token.lstrip("#vV")))
         return out
+
+
+_REFERENCE_TOKEN = re.compile(r"[#vV]?\d{1,18}")
 
 
 def _field_error(name: str, message: str) -> ApiError:
@@ -381,6 +410,9 @@ async def videos_page(request: Request) -> Response:
     if classification not in (None, *CLIP_CLASSIFICATIONS):
         classification = None
     missing = params.get("source_missing") == "true" or None
+    file_filter = params.get("files") or None
+    if file_filter not in browse.VIDEO_FILE_FILTERS:
+        file_filter = None
     listing = browse.Listing.parse(
         browse.VIDEO_SORTS,
         params.get("sort"),
@@ -388,20 +420,24 @@ async def videos_page(request: Request) -> Response:
         params.get("page"),
         params.get("per_page"),
     )
-    result = await read(
-        request,
-        lambda session: browse.browse_videos(
+
+    def load(session: Session) -> tuple[browse.BrowsePage[Any], dict[int, dict[str, int]]]:
+        page = browse.browse_videos(
             session,
             listing,
             text=text,
             clip_classification=classification,
             source_missing=missing,
-        ),
-    )
+            file_filter=file_filter,
+        )
+        return page, browse.assessment_counts(session, [v.id for v in page.items])
+
+    result, counts = await read(request, load)
     filters: dict[str, object] = {
         "q": text,
         "clip_classification": classification,
         "source_missing": "true" if missing else None,
+        "files": file_filter,
     }
     return render(
         request,
@@ -409,11 +445,14 @@ async def videos_page(request: Request) -> Response:
         user,
         {
             "page": result,
+            "counts": counts,
             "listing": listing,
             "params": _listing_params(listing, filters),
             "q": text,
             "clip_classification": classification,
             "source_missing": missing,
+            "file_filter": file_filter,
+            "file_filters": browse.VIDEO_FILE_FILTERS,
         },
     )
 
@@ -428,7 +467,7 @@ async def video_create(request: Request) -> Response:
             "name": form.get("name") or "",
             "notes": form.text("notes"),
             "clip_classification": form.get("clip_classification") or "unknown",
-            "source_video_id": form.integer("source_video_id"),
+            "source_video_id": form.reference("source_video_id"),
         },
     )
     result = await mutate(
@@ -488,7 +527,7 @@ async def video_edit(request: Request, video_id: int) -> Response:
         "name": form.get("name") or "",
         "notes": form.text("notes"),
         "clip_classification": form.get("clip_classification"),
-        "source_video_id": form.integer("source_video_id"),
+        "source_video_id": form.reference("source_video_id"),
     }
     command = build(c.VideoEdit, data)
     await mutate(
@@ -514,9 +553,12 @@ async def video_components(request: Request, video_id: int) -> Response:
     for index, target in enumerate(targets):
         if not target.strip():
             continue
+        component = pick.leading_number(target)
         try:
+            if component is None:
+                raise ValueError(target)
             entry: dict[str, Any] = {
-                "component_video_id": int(target),
+                "component_video_id": component,
                 "position": int(positions[index])
                 if index < len(positions) and positions[index].strip()
                 else index,
@@ -713,6 +755,10 @@ async def files_page(request: Request) -> Response:
         view_name = "all"
     view = FILE_VIEWS[view_name]
     text = params.get("q") or None
+    try:
+        video_id = int(params.get("video") or 0) or None
+    except ValueError:
+        video_id = None
     assessment = params.get("assessment") or view.get("assessment")
     if assessment not in (None, *ASSESSMENTS):
         assessment = None
@@ -729,6 +775,7 @@ async def files_page(request: Request) -> Response:
             session,
             listing,
             text=text,
+            video_id=video_id,
             unassigned=view.get("unassigned"),
             assessment=cast(str | None, assessment),
             provisional=view.get("provisional"),
@@ -740,11 +787,19 @@ async def files_page(request: Request) -> Response:
             for f in result.items
             if f.video_id is not None
         }
-        return {"page": result, "names": names, "parents": parents, "video_names": video_names}
+        video = None if video_id is None else session.get(Video, video_id)
+        return {
+            "page": result,
+            "names": names,
+            "parents": parents,
+            "video_names": video_names,
+            "video": video,
+        }
 
     context = await read(request, load)
     filters: dict[str, object] = {
         "view": None if view_name == "all" else view_name,
+        "video": video_id,
         "q": text,
         "assessment": assessment if view_name == "all" else None,
     }
@@ -770,7 +825,7 @@ async def file_create(request: Request) -> Response:
     full_hash = form.text("full_hash")
     data: dict[str, Any] = {
         "operation_id": _op(form),
-        "video_id": form.integer("video_id"),
+        "video_id": form.reference("video_id"),
         "fingerprint": {
             "hash_algorithm": "blake3" if full_hash else None,
             "full_hash": full_hash,
@@ -860,7 +915,7 @@ async def file_page(request: Request, file_id: int) -> Response:
 async def file_assign(request: Request, file_id: int) -> Response:
     """Assign an unidentified file to an existing video (a one-field file edit)."""
     _, form = await checked_form(request)
-    video_id = form.integer("video_id")
+    video_id = form.reference("video_id")
     if video_id is None:
         raise _field_error("video_id", "is required")
     command = build(
@@ -947,9 +1002,9 @@ async def file_edit(request: Request, file_id: int) -> Response:
     data: dict[str, Any] = {
         "operation_id": _op(form),
         "expected_revision": form.integer("expected_revision"),
-        "video_id": form.integer("video_id"),
+        "video_id": form.reference("video_id"),
         "derivation_type": form.text("derivation_type"),
-        "parent_file_ids": form.integers("parent_file_ids"),
+        "parent_file_ids": form.references("parent_file_ids"),
         "notes": form.text("notes"),
         "flaws": form.text("flaws"),
         "technical": {
@@ -1042,6 +1097,178 @@ async def file_delete(request: Request, file_id: int) -> Response:
     return see_other("/files")
 
 
+# ---------------------------------------------------------------- bulk file changes
+
+
+class BulkFile(Contract):
+    file_id: Id
+    expected_revision: Revision
+
+
+class BulkFiles(c.Mutation):
+    """Browser-only: one change applied to several files in one transaction."""
+
+    action: Literal["assign", "assign_new", "assess"]
+    files: Annotated[list[BulkFile], Field(min_length=1, max_length=500)]
+    video_id: Id | None = None
+    name: NonBlank | None = None
+    assessment: Assessment | None = None
+
+
+def _bulk_files(form: Form) -> list[dict[str, int]]:
+    """Checked rows carry ``id:revision`` so a file changed since the list rendered is caught."""
+    out: list[dict[str, int]] = []
+    for value in dict.fromkeys(form.all("file")):
+        file_id, _, revision = value.partition(":")
+        try:
+            out.append({"file_id": int(file_id), "expected_revision": int(revision)})
+        except ValueError as exc:
+            raise _field_error("file", "is not a listed file") from exc
+    if not out:
+        raise _field_error("file", "select at least one file")
+    return out
+
+
+@router.post("/files/bulk")
+async def files_bulk(request: Request) -> Response:
+    _, form = await checked_form(request)
+    action = form.get("bulk_action") or ""
+    data: dict[str, Any] = {
+        "operation_id": _op(form),
+        "action": action,
+        "files": _bulk_files(form),
+    }
+    match action:
+        case "assign":
+            video_id = form.reference("video_id")
+            if video_id is None:
+                raise _field_error("video_id", "choose the video to assign")
+            data["video_id"] = video_id
+        case "assign_new":
+            data["name"] = form.get("name") or ""
+        case "assess":
+            data["assessment"] = form.get("assessment")
+        case _:
+            raise _field_error("bulk_action", "unknown action")
+    command = build(BulkFiles, data)
+
+    def apply(session: Session) -> JsonValue:
+        video_id = command.video_id
+        if command.action == "assign_new":
+            assert command.name is not None
+            created = videos.create_video(
+                session, c.VideoCreate(operation_id=command.operation_id, name=command.name)
+            )
+            assert isinstance(created, dict)
+            assert isinstance(created["video_id"], int)
+            video_id = created["video_id"]
+        for item in command.files:
+            if command.action == "assess":
+                assert command.assessment is not None
+                files.set_assessment(
+                    session,
+                    item.file_id,
+                    c.AssessmentSet(
+                        operation_id=command.operation_id,
+                        expected_revision=item.expected_revision,
+                        assessment=command.assessment,
+                    ),
+                )
+            else:
+                files.edit_file(
+                    session,
+                    item.file_id,
+                    c.FileEdit(
+                        operation_id=command.operation_id,
+                        expected_revision=item.expected_revision,
+                        video_id=video_id,
+                    ),
+                )
+        return {"file_ids": [item.file_id for item in command.files], "video_id": video_id}
+
+    result = await mutate(request, "web.files.bulk.v1", {}, command, apply)
+    if command.action == "assign_new" and isinstance(result, dict):
+        return see_other(f"/videos/{result['video_id']}")
+    return see_other(safe_back(form.get("back"), "/files"))
+
+
+# ---------------------------------------------------------------- record pickers
+
+
+@router.get("/pick/{kind}")
+async def picker(request: Request, kind: str) -> Response:
+    """Suggestions for a picker field, as an HTML fragment for htmx."""
+    await run_in_threadpool(require_user, request)
+    field = request.query_params.get("field") or ""
+    text = request.query_params.get(field) or ""
+    if kind == "videos":
+        search = pick.videos
+    elif kind == "files":
+        search = pick.files
+    else:
+        raise ApiError(404, "not_found", "Unknown picker.")
+    multiple = request.query_params.get("multiple") == "1"
+    if multiple:  # A field listing several records: search only the entry being typed.
+        text = text.rsplit(",", 1)[-1]
+    choices = await read(request, lambda session: search(session, text))
+    return render(
+        request,
+        "_picks.html",
+        None,
+        {"choices": choices, "multiple": multiple, "searched": bool(text.strip())},
+    )
+
+
+# ---------------------------------------------------------------- origins
+
+
+@router.get("/origins")
+async def origins_page(request: Request) -> Response:
+    user = await run_in_threadpool(require_user, request)
+    params = request.query_params
+    text = params.get("q") or None
+    kind = params.get("kind") or None
+    if kind not in (None, *ORIGIN_KINDS):
+        kind = None
+    assessment = params.get("assessment") or None
+    if assessment not in (None, *ASSESSMENTS):
+        assessment = None
+    listing = browse.Listing.parse(
+        browse.ORIGIN_SORTS,
+        params.get("sort"),
+        params.get("dir"),
+        params.get("page"),
+        params.get("per_page"),
+    )
+    result = await read(
+        request,
+        lambda session: browse.browse_origins(
+            session, listing, text=text, kind=kind, assessment=assessment
+        ),
+    )
+    filters: dict[str, object] = {"q": text, "kind": kind, "assessment": assessment}
+    return render(
+        request,
+        "origins.html",
+        user,
+        {
+            "page": result,
+            "listing": listing,
+            "params": _listing_params(listing, filters),
+            "q": text,
+            "kind": kind,
+            "assessment": assessment,
+        },
+    )
+
+
+@router.get("/origins/{origin_id}")
+async def origin_page(request: Request, origin_id: int) -> Response:
+    user = await run_in_threadpool(require_user, request)
+    origin, uses = await read(request, lambda session: browse.origin_detail(session, origin_id))
+    return render(request, "origin.html", user, {"origin": origin, "uses": uses})
+
+
 # ---------------------------------------------------------------- confirmed actions
 
 _ACTION_ADAPTER: TypeAdapter[p.ActionPreviewRequest] = TypeAdapter(p.ActionPreviewRequest)
@@ -1074,13 +1301,13 @@ def _action_parameters(form: Form) -> tuple[str, dict[str, Any]]:
         case "merge_provisional":
             return action, {
                 "provisional_file_id": file_id,
-                "survivor_file_id": form.integer("survivor_file_id"),
+                "survivor_file_id": form.reference("survivor_file_id"),
                 "same_file_confirmed": form.get("confirmed") == "1",
             }
         case "merge_video":
             return action, {
                 "duplicate_video_id": form.integer("video_id"),
-                "survivor_video_id": form.integer("survivor_video_id"),
+                "survivor_video_id": form.reference("survivor_video_id"),
                 "same_video_confirmed": form.get("confirmed") == "1",
             }
         case _:

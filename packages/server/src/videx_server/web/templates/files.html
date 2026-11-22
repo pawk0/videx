@@ -1,10 +1,11 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, sort_th, pager, per_page_select with context %}
+{% from "macros.html" import hidden, sort_th, pager, per_page_select, picker with context %}
 {% block title %}{{ views[view].title }}{% endblock %}
 {% block content %}
-<h1>{{ views[view].title }}</h1>
+<h1>{{ views[view].title }}{% if video %} of <a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% endif %}</h1>
 <form method="get" action="/files" class="filters">
   <input type="hidden" name="view" value="{{ view }}">
+  {% if video %}<input type="hidden" name="video" value="{{ video.id }}">{% endif %}
   <input type="search" name="q" value="{{ q or '' }}" placeholder="Search encountered filenames">
   {% if view == "all" %}
   <select name="assessment">
@@ -19,11 +20,21 @@
 </form>
 {{ pager("/files", params, page, "files") }}
 
+<form method="post" action="/files/bulk" id="bulk">
+{{ hidden(user) }}
+<input type="hidden" name="back" value="{{ query_url('/files', params, page=(page.page if page.page > 1 else none)) }}">
+<fieldset class="bulk">
+  <legend data-selected-count>Select files to change them together.</legend>
+  <span class="inline">{{ picker("video_id", "videos", label="Video to assign") }} <button type="submit" name="bulk_action" value="assign">Assign to video</button></span>
+  <span class="inline"><input name="name" placeholder="New video name" aria-label="New video name"> <button type="submit" name="bulk_action" value="assign_new">Create video and assign</button></span>
+  <span class="inline"><select name="assessment" aria-label="Assessment">{% for a in ASSESSMENTS %}<option value="{{ a }}">{{ a }}</option>{% endfor %}</select> <button type="submit" name="bulk_action" value="assess">Set assessment</button></span>
+</fieldset>
 <table>
-  <thead><tr>{{ sort_th("/files", params, listing, "id", "File") }}<th>Filename</th>{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}<th>Codec</th>{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}<th>Flaws</th>{% if view == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
+  <thead><tr><th class="select"><input type="checkbox" data-select-all aria-label="Select all files on this page"></th>{{ sort_th("/files", params, listing, "id", "File") }}<th>Filename</th>{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}<th>Codec</th>{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}<th>Flaws</th>{% if view == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
   <tbody>
   {% for f in page.items %}
   <tr class="a-{{ f.assessment }}">
+    <td class="select"><input type="checkbox" name="file" value="{{ f.id }}:{{ f.revision }}" aria-label="Select file #{{ f.id }}"></td>
     <td><a href="/files/{{ f.id }}">#{{ f.id }}</a>{% if f.is_provisional %} <span class="tag">provisional</span>{% endif %}</td>
     <td class="wrap">{{ names[f.id] }}</td>
     <td>{% if f.video_id %}<a href="/videos/{{ f.video_id }}">v{{ f.video_id }} {{ video_names[f.video_id] }}</a>{% else %}<span class="muted">unidentified</span>{% endif %}</td>
@@ -35,9 +46,10 @@
     <td class="wrap">{{ f.flaws or "" }}</td>
     {% if view == "needs_upgrade" %}<td>{% for pid in parents[f.id] %}<a href="/files/{{ pid }}">#{{ pid }}</a> {% endfor %}</td>{% endif %}
   </tr>
-  {% else %}<tr><td colspan="10" class="muted">No files match.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="11" class="muted">No files match.</td></tr>{% endfor %}
   </tbody>
 </table>
+</form>
 {{ pager("/files", params, page, "files") }}
 
 <details class="panel">
@@ -50,7 +62,7 @@
     <label class="full">Origin value <input name="origin_value"></label>
     <label class="full">BLAKE3 hash <input name="full_hash" pattern="[0-9a-f]{64}" placeholder="64 lowercase hex characters"></label>
     <label>Size in bytes <input name="byte_size" inputmode="numeric"></label>
-    <label>Video number <input name="video_id" inputmode="numeric"></label>
+    <label>Video {{ picker("video_id", "videos") }}</label>
     <label>Assessment <select name="assessment">{% for a in ASSESSMENTS %}<option>{{ a }}</option>{% endfor %}</select></label>
     <label class="full">Notes <textarea name="notes" rows="2"></textarea></label>
     <label class="full">Flaws <textarea name="flaws" rows="2"></textarea></label>

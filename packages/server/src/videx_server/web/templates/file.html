@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, origin_list with context %}
+{% from "macros.html" import hidden, origin_list, picker with context %}
 {% set pv = file.technical.primary_video %}
 {% block title %}File #{{ file.id }}{% endblock %}
 {% block content %}
@@ -47,7 +47,7 @@
   <div class="actions">
     <form method="post" action="/files/{{ file.id }}/assign" class="inline">
       {{ hidden(user, file.revision) }}
-      <label>Video number <input name="video_id" inputmode="numeric" required size="6"></label>
+      <label>Existing video {{ picker("video_id", "videos", required=True) }}</label>
       <button type="submit">Assign</button>
     </form>
     <form method="post" action="/files/{{ file.id }}/assign-new" class="inline">
@@ -188,7 +188,7 @@
     <input type="hidden" name="action" value="merge_provisional"><input type="hidden" name="file_id" value="{{ file.id }}">
     <input type="hidden" name="back" value="/files">
     <p>Merge this provisional record into a complete record.</p>
-    <label>Surviving file # <input name="survivor_file_id" inputmode="numeric" required></label>
+    <label>Surviving file {{ picker("survivor_file_id", "files", required=True) }}</label>
     <label class="check"><input type="checkbox" name="confirmed" value="1" required> Both records describe the same file</label>
     <button type="submit">Preview merge</button>
   </form>
@@ -199,13 +199,14 @@
   <summary>Edit file</summary>
   <form method="post" action="/files/{{ file.id }}/edit" class="grid">
     {{ hidden(user, file.revision) }}
-    <label>Video number <input name="video_id" value="{{ file.video_id or '' }}" inputmode="numeric"></label>
+    <label>Video {{ picker("video_id", "videos", ("v%d %s" % (video.id, video.name)) if video else "") }}</label>
     <label>Derivation
       <select name="derivation_type"><option value="">none</option>
         {% for d in DERIVATION_TYPES %}<option value="{{ d }}" {% if d == file.derivation_type %}selected{% endif %}>{{ d }}</option>{% endfor %}
       </select>
     </label>
-    <label>Parent file numbers <input name="parent_file_ids" value="{{ file.parent_file_ids | join(', ') }}"></label>
+    {% set parent_value %}{% for pid in file.parent_file_ids %}#{{ pid }}{% if not loop.last %}, {% endif %}{% endfor %}{% endset %}
+    <label>Parent files {{ picker("parent_file_ids", "files", parent_value, multiple=True) }}</label>
     <label>Duration (µs) <input name="duration_us" value="{{ file.technical.duration_us if file.technical.duration_us is not none else '' }}"></label>
     <label>Container <input name="container" value="{{ file.technical.container or '' }}"></label>
     <label>Bitrate (bit/s) <input name="bitrate_bps" value="{{ file.technical.bitrate_bps or '' }}"></label>
