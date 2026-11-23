@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Select, SQLColumnExpression, exists, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from videx_contracts.api import resources as r
 from videx_contracts.common import ASSESSMENTS
@@ -133,6 +133,18 @@ def _count[T](session: Session, stmt: Select[T]) -> int:
     return session.scalar(select(func.count()).select_from(subquery)) or 0
 
 
+def _ordered[T](
+    stmt: Select[T],
+    listing: Listing,
+    column: SQLColumnExpression[Any],
+    tie_breaker: SQLColumnExpression[Any],
+) -> Select[T]:
+    order = column.desc() if listing.descending else column.asc()
+    return stmt.order_by(
+        order.nulls_last(), tie_breaker.desc() if listing.descending else tie_breaker
+    )
+
+
 def _browse[M: (File, Video, Origin)](
     session: Session,
     stmt: Select[M],
@@ -143,10 +155,7 @@ def _browse[M: (File, Video, Origin)](
     total = _count(session, stmt)
     pages = max(1, math.ceil(total / listing.per_page))
     page = min(listing.page, pages)  # A stale link past the end shows the last page.
-    order = column.desc() if listing.descending else column.asc()
-    ordered = stmt.order_by(
-        order.nulls_last(), tie_breaker.desc() if listing.descending else tie_breaker
-    )
+    ordered = _ordered(stmt, listing, column, tie_breaker)
     rows = list(
         session.scalars(ordered.offset((page - 1) * listing.per_page).limit(listing.per_page))
     )
@@ -173,6 +182,49 @@ def browse_files(
     )
     rows, total, page = _browse(session, stmt, listing, FILE_SORTS[listing.sort], File.id)
     return BrowsePage([s.file_summary(f) for f in rows], total, page, listing.per_page)
+
+
+@dataclass(frozen=True, slots=True)
+class QueuePosition:
+    """Where a file sits in the unidentified list, for reviewing files one by one.
+
+    ``index`` is 1-based and ``None`` when the file is no longer unidentified; ``total``
+    counts the unidentified files only.
+    """
+
+    index: int | None
+    total: int
+    previous_id: int | None
+    next_id: int | None
+
+
+def unidentified_queue(
+    session: Session, file_id: int, listing: Listing, text: str | None = None
+) -> QueuePosition:
+    """The neighbours of ``file_id`` in the unidentified list as sorted and filtered.
+
+    The file itself is kept in the ordering even once it has a video, so the files around
+    it stay the same after an assignment and "next" still means the one that followed it.
+    """
+    stmt = (
+        filter_files(select(File), text=text)
+        .where(or_(File.video_id.is_(None), File.id == file_id))
+        .options(load_only(File.id, File.video_id))
+    )
+    ordered = list(session.scalars(_ordered(stmt, listing, FILE_SORTS[listing.sort], File.id)))
+    ids = [f.id for f in ordered if f.video_id is None]
+    at = next((i for i, f in enumerate(ordered) if f.id == file_id), None)
+    if at is None:
+        return QueuePosition(None, len(ids), None, ids[0] if ids else None)
+    before = [f.id for f in ordered[:at] if f.video_id is None]
+    after = [f.id for f in ordered[at + 1 :] if f.video_id is None]
+    current = ordered[at].video_id is None
+    return QueuePosition(
+        index=len(before) + 1 if current else None,
+        total=len(ids),
+        previous_id=before[-1] if before else None,
+        next_id=after[0] if after else None,
+    )
 
 
 def browse_videos(

@@ -274,6 +274,69 @@ def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Ap
     assert api.file(other)["video_id"] == new_video
 
 
+def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="Target")["video_id"]
+    a, b, c, d = (
+        api.mutate("POST", "/files", filenames=[f"clip {x}.mkv"])["file_id"] for x in "abcd"
+    )
+    api.mutate("POST", "/files", filenames=["other.mkv"])  # Filtered out by the search below.
+    csrf = sign_in(client)
+
+    listing = client.get("/files?view=unidentified&q=clip").text
+    assert f'href="/files/{a}?queue=unidentified&amp;q=clip"' in listing
+    assert "Review one by one" in listing
+    assert "Review one by one" not in client.get("/files").text
+
+    page = client.get(f"/files/{b}?queue=unidentified&q=clip").text
+    assert "Unidentified · 2 of 4" in page
+    assert f'href="/files/{a}?queue=unidentified&amp;q=clip">' in page  # Prev
+    assert f'href="/files/{c}?queue=unidentified&amp;q=clip">' in page  # Skip
+    plain = client.get(f"/files/{b}").text  # Without the queue parameters: no bar.
+    assert 'class="queue' not in plain
+
+    def post(path: str, file_id: int, **data: str) -> str:
+        body = {
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "expected_revision": str(api.file(file_id)["revision"]),
+        }
+        response = client.post(path, data={**body, **data}, follow_redirects=False)
+        assert response.status_code == 303, response.text
+        return response.headers["location"]
+
+    queue = {"queue": "unidentified", "q": "clip"}
+    after = post(f"/files/{b}/assign", b, video_id=str(video), **queue)
+    assert after == f"/files/{c}?queue=unidentified&q=clip&done={b}"
+    page = client.get(after).text
+    assert "Unidentified · 2 of 3" in page  # b dropped out; c took its place.
+    assert f"#{b}</a> assigned to" in page
+    assert f'value="/files/{b}?queue=unidentified&amp;q=clip"' in page  # Undo returns to b.
+
+    undone = post(
+        f"/videos/{video}/files/{b}/unassign", b, back=f"/files/{b}?queue=unidentified&q=clip"
+    )
+    assert undone == f"/files/{b}?queue=unidentified&q=clip"
+    assert api.file(b)["video_id"] is None
+    # An off-site back address falls back to the video page.
+    post(f"/files/{b}/assign", b, video_id=str(video))
+    assert post(f"/videos/{video}/files/{b}/unassign", b, back="//example.com") == (
+        f"/videos/{video}"
+    )
+
+    # The queue follows the list's sort order.
+    descending = client.get(f"/files/{c}?queue=unidentified&q=clip&dir=desc").text
+    assert f'href="/files/{b}?queue=unidentified&amp;q=clip&amp;dir=desc">' in descending  # Skip
+
+    # Creating a video moves on too; the last file stays put and says so.
+    after = post(f"/files/{c}/assign-new", c, name="New one", **queue)
+    assert after == f"/files/{d}?queue=unidentified&q=clip&done={c}"
+    last = post(f"/files/{d}/assign", d, video_id=str(video), **queue)
+    assert last == f"/files/{d}?queue=unidentified&q=clip&done={d}"
+    assert "End of the list" in client.get(last).text
+    # Without the queue, assigning stays on the file as before.
+    assert post(f"/files/{a}/assign", a, video_id=str(video)) == f"/files/{a}"
+
+
 def test_videos_have_no_origins(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="V")["video_id"]
     assert "origins" not in api.video(video)

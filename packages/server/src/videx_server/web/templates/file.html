@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, origin_list, picker with context %}
+{% from "macros.html" import hidden, origin_list, picker, queue_fields with context %}
 {% set pv = file.technical.primary_video %}
 {% block title %}File #{{ file.id }}{% endblock %}
 {% block content %}
@@ -8,6 +8,27 @@
   {% if video %}Video: <a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% else %}<span class="muted">Unidentified (no video assigned)</span>{% endif %}
   · Revision {{ file.revision }}
 </p>
+
+{% if position %}
+<nav class="queue panel" aria-label="Unidentified files, one by one">
+  <strong>Unidentified{% if position.index %} · {{ position.index }} of {{ position.total }}{% else %} · {{ position.total }} left{% endif %}</strong>
+  {% if position.previous_id %}<a href="{{ query_url('/files/' ~ position.previous_id, queue) }}">‹ Prev</a>{% else %}<span class="muted">‹ Prev</span>{% endif %}
+  {% if position.next_id %}<a href="{{ query_url('/files/' ~ position.next_id, queue) }}">{{ "Skip" if position.index else "Next" }} ›</a>
+  {% elif position.total %}<span class="muted">End of the list</span>
+  {% else %}<span>No more unidentified files</span>{% endif %}
+  <a href="{{ query_url('/files', queue, queue=none, view='unidentified') }}">Back to list</a>
+</nav>
+{% endif %}
+{% if done %}
+<div class="note">
+  ✓ <a href="/files/{{ done.file.id }}">#{{ done.file.id }}</a> assigned to <a href="/videos/{{ done.video.id }}">v{{ done.video.id }} {{ done.video.name }}</a>
+  <form method="post" action="/videos/{{ done.video.id }}/files/{{ done.file.id }}/unassign" class="inline">
+    {{ hidden(user, done.file.revision) }}
+    <input type="hidden" name="back" value="{{ query_url('/files/' ~ done.file.id, queue or {}) }}">
+    <button type="submit">Undo</button>
+  </form>
+</div>
+{% endif %}
 
 {% if not video %}
 <section class="panel" id="identify">
@@ -27,7 +48,7 @@
       <td>
         {% if m.kind == "video" %}
         <form method="post" action="/files/{{ file.id }}/assign" class="inline">
-          {{ hidden(user, file.revision) }}
+          {{ hidden(user, file.revision) }}{{ queue_fields(queue) }}
           <input type="hidden" name="video_id" value="{{ m.id }}">
           <button type="submit">Assign</button>
         </form>
@@ -35,7 +56,7 @@
         <form method="post" action="/actions/preview" class="inline">
           {{ hidden(user) }}
           <input type="hidden" name="action" value="merge_provisional"><input type="hidden" name="file_id" value="{{ m.id }}">
-          <input type="hidden" name="survivor_file_id" value="{{ file.id }}"><input type="hidden" name="back" value="/files/{{ file.id }}">
+          <input type="hidden" name="survivor_file_id" value="{{ file.id }}"><input type="hidden" name="back" value="{{ query_url('/files/' ~ file.id, queue or {}) }}">
           <label class="check"><input type="checkbox" name="confirmed" value="1" required> Same file</label>
           <button type="submit">Preview merge into #{{ file.id }}</button>
         </form>
@@ -48,12 +69,12 @@
   {% else %}<p class="muted">No possible matches found.</p>{% endif %}
   <div class="actions">
     <form method="post" action="/files/{{ file.id }}/assign" class="inline">
-      {{ hidden(user, file.revision) }}
+      {{ hidden(user, file.revision) }}{{ queue_fields(queue) }}
       <label>Existing video {{ picker("video_id", "videos", required=True) }}</label>
       <button type="submit">Assign</button>
     </form>
     <form method="post" action="/files/{{ file.id }}/assign-new" class="inline">
-      {{ hidden(user, file.revision) }}
+      {{ hidden(user, file.revision) }}{{ queue_fields(queue) }}
       <label>New video <input name="name" value="{{ new_video_name }}" required></label>
       <button type="submit">Create and assign</button>
     </form>

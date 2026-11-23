@@ -3,6 +3,9 @@
 <input type="hidden" name="operation_id" value="{{ new_op() }}">
 {% if revision is not none %}<input type="hidden" name="expected_revision" value="{{ revision }}">{% endif %}
 {%- endmacro %}
+{% macro queue_fields(queue) -%}
+{% if queue %}{% for k, v in queue.items() if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}{% endif %}
+{%- endmacro %}
 {% macro origin_list(file_id, revision, origins, user, editable=True, all_filenames=[]) -%}
 {% if origins %}
 <table>

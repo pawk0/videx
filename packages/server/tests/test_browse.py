@@ -24,7 +24,7 @@ def _file(api: Api, index: int, **extra: object) -> int:
 
 def _file_ids(html: str) -> list[int]:
     body = html.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
-    return [int(m) for m in re.findall(r'<td><a href="/files/(\d+)">#', body)]
+    return [int(m) for m in re.findall(r'<td><a href="/files/(\d+)(?:\?[^"]*)?">#', body)]
 
 
 def test_htmx_is_served_locally(client: TestClient) -> None:

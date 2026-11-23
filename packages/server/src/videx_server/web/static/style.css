@@ -56,6 +56,8 @@ form.inline { display: inline-flex; gap: .4rem; align-items: center; }
 .grid .full { grid-column: 1 / -1; }
 label.check { display: flex; flex-direction: row; gap: .4rem; align-items: center; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .7rem 1rem; margin: .8rem 0; }
+.queue { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: baseline; }
+.note { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; margin: .8rem 0; padding: .5rem 1rem; border-left: 3px solid var(--accent); background: var(--panel); }
 details.panel > summary { cursor: pointer; font-weight: 600; }
 details.panel[open] > summary { margin-bottom: .6rem; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; }

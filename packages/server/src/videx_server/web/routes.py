@@ -11,6 +11,7 @@ import json
 import re
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -405,6 +406,47 @@ def _listing_params(listing: browse.Listing, filters: dict[str, object]) -> dict
         "dir": "desc" if listing.descending else None,
         "per_page": None if listing.per_page == browse.DEFAULT_PER_PAGE else listing.per_page,
     }
+
+
+# The unidentified review queue: a file page opened from the Unidentified list carries that
+# list's search and sort, so assigning a file can move on to the one that followed it.
+QUEUE = "unidentified"
+
+
+@dataclass(frozen=True, slots=True)
+class Queue:
+    listing: browse.Listing
+    text: str | None
+
+    @classmethod
+    def parse(cls, get: Callable[[str], str | None]) -> Queue | None:
+        if get("queue") != QUEUE:
+            return None
+        listing = browse.Listing.parse(browse.FILE_SORTS, get("sort"), get("dir"), None, None)
+        return cls(listing, get("q") or None)
+
+    @property
+    def params(self) -> dict[str, object]:
+        """Query parameters (or hidden form fields) that carry the queue along."""
+        return {
+            "queue": QUEUE,
+            "q": self.text,
+            "sort": None if self.listing.sort == "id" else self.listing.sort,
+            "dir": "desc" if self.listing.descending else None,
+        }
+
+    def position(self, session: Session, file_id: int) -> browse.QueuePosition:
+        return browse.unidentified_queue(session, file_id, self.listing, self.text)
+
+
+async def after_assign(request: Request, form: Form, file_id: int) -> Response:
+    """Back to the file, or in the review queue on to the next unidentified file."""
+    queue = Queue.parse(form.get)
+    if queue is None:
+        return see_other(f"/files/{file_id}")
+    position = await read(request, lambda session: queue.position(session, file_id))
+    target = position.next_id or file_id
+    return see_other(_query_url(f"/files/{target}", queue.params, done=file_id))
 
 
 @router.get("/videos")
@@ -820,6 +862,7 @@ async def files_page(request: Request) -> Response:
             "assessment": assessment,
             "listing": listing,
             "params": _listing_params(listing, filters),
+            "queue": (Queue(listing, text).params if view.get("unassigned") else None),
             **context,
         },
     )
@@ -862,9 +905,15 @@ async def file_create(request: Request) -> Response:
 @router.get("/files/{file_id}")
 async def file_page(request: Request, file_id: int) -> Response:
     user = await run_in_threadpool(require_user, request)
+    queue = Queue.parse(request.query_params.get)
+    try:
+        done_id = int(request.query_params.get("done") or 0) or None
+    except ValueError:
+        done_id = None
 
     def load(session: Session) -> dict[str, object]:
         file = q.get_file(session, file_id)
+        done = None if done_id is None else session.get(File, done_id)
         detail = s.file_detail(session, file)
         parents = [
             s.file_detail(session, q.get_file(session, pid)) for pid in detail.parent_file_ids
@@ -903,6 +952,12 @@ async def file_page(request: Request, file_id: int) -> Response:
             names = q.filenames_of(session, file.id)
             new_video_name = reads.suggested_title(names[0]) if names else ""
         return {
+            "queue": None if queue is None else queue.params,
+            "position": None if queue is None else queue.position(session, file_id),
+            # The note for a file just assigned from the queue, while it is still assigned.
+            "done": None
+            if done is None or done.video_id is None
+            else {"file": done, "video": q.get_video(session, done.video_id)},
             "matches": matches,
             "new_video_name": new_video_name,
             "file": detail,
@@ -940,7 +995,7 @@ async def file_assign(request: Request, file_id: int) -> Response:
         command,
         lambda session: files.edit_file(session, file_id, command),
     )
-    return see_other(f"/files/{file_id}")
+    return await after_assign(request, form, file_id)
 
 
 @router.post("/videos/{video_id}/files/{file_id}/unassign")
@@ -962,7 +1017,7 @@ async def file_unassign(request: Request, video_id: int, file_id: int) -> Respon
         command,
         lambda session: files.edit_file(session, file_id, command),
     )
-    return see_other(f"/videos/{video_id}")
+    return see_other(safe_back(form.get("back"), f"/videos/{video_id}"))
 
 
 class AssignNewVideo(c.RevisionedMutation):
@@ -999,7 +1054,7 @@ async def file_assign_new(request: Request, file_id: int) -> Response:
         return {"video_id": video_id, "file_id": file_id}
 
     await mutate(request, "web.file.assign_new_video.v1", {"file_id": file_id}, command, apply)
-    return see_other(f"/files/{file_id}")
+    return await after_assign(request, form, file_id)
 
 
 @router.post("/files/{file_id}/edit")
