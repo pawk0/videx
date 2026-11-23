@@ -72,18 +72,19 @@ router = APIRouter(include_in_schema=False)
 # ---------------------------------------------------------------- template helpers
 
 
-def _duration(value: int | None) -> str:
+def _duration(value: int | None, *, millis: bool = True) -> str:
+    """``h:mm:ss.mmm`` (or ``m:ss.mmm``); ``millis=False`` drops the fraction for tables."""
     if value is None:
         return "—"
     seconds, micros = divmod(value, 1_000_000)
     hours, rest = divmod(seconds, 3600)
     minutes, secs = divmod(rest, 60)
-    millis = micros // 1000
-    return (
-        f"{hours}:{minutes:02d}:{secs:02d}.{millis:03d}"
-        if hours
-        else f"{minutes}:{secs:02d}.{millis:03d}"
-    )
+    text = f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+    return f"{text}.{micros // 1000:03d}" if millis else text
+
+
+def _short_duration(value: int | None) -> str:
+    return _duration(value, millis=False)
 
 
 def _size(value: int | None) -> str:
@@ -135,7 +136,12 @@ def _static_url(path: str) -> str:
 
 _filters = cast(dict[str, object], templates.env.filters)
 _filters.update(
-    duration=_duration, size=_size, short_size=_short_size, ts=_timestamp, pretty=_pretty
+    duration=_duration,
+    short_duration=_short_duration,
+    size=_size,
+    short_size=_short_size,
+    ts=_timestamp,
+    pretty=_pretty,
 )
 _globals = cast(dict[str, object], templates.env.globals)
 _globals.update(
@@ -877,17 +883,18 @@ async def file_page(request: Request, file_id: int) -> Response:
             for suggestion in reads.suggest_for_file(session, file):
                 if suggestion.kind == "video":
                     video = q.get_video(session, suggestion.id)
-                    label = f"v{video.id} {video.name}"
+                    ref, label = f"v{video.id}", video.name
                     count = len(files.files_of_video(session, video.id))
                     extra = f"{count} file{'s' if count != 1 else ''}"
                 else:
                     other = q.get_file(session, suggestion.id)
-                    label = f"#{other.id} {(q.filenames_of(session, other.id) or [''])[0]}"
+                    ref, label = f"#{other.id}", (q.filenames_of(session, other.id) or [""])[0]
                     extra = "provisional record"
                 matches.append(
                     {
                         "kind": suggestion.kind,
                         "id": suggestion.id,
+                        "ref": ref,
                         "label": label,
                         "extra": extra,
                         "reasons": [MATCH_REASONS.get(x, x) for x in suggestion.reasons],

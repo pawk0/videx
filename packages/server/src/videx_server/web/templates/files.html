@@ -41,7 +41,7 @@
     <td>{{ f.assessment }}</td>
     <td>{% if f.technical.primary_video.width %}{{ f.technical.primary_video.width }}×{{ f.technical.primary_video.height }}{% endif %}</td>
     <td>{{ f.technical.primary_video.video_codec or "" }}</td>
-    <td>{% if f.technical.duration_us is not none %}{{ f.technical.duration_us | duration }}{% endif %}</td>
+    <td>{% if f.technical.duration_us is not none %}{{ f.technical.duration_us | short_duration }}{% endif %}</td>
     <td class="nowrap">{{ f.fingerprint.byte_size | short_size }}</td>
     <td class="wrap">{{ f.flaws or "" }}</td>
     {% if view == "needs_upgrade" %}<td>{% for pid in parents[f.id] %}<a href="/files/{{ pid }}">#{{ pid }}</a> {% endfor %}</td>{% endif %}

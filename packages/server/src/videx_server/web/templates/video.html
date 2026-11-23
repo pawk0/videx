@@ -20,7 +20,7 @@
     <td>{{ f.assessment }}</td>
     <td>{% if f.technical.primary_video.width %}{{ f.technical.primary_video.width }}×{{ f.technical.primary_video.height }}{% endif %}</td>
     <td>{{ f.technical.primary_video.video_codec or "" }}</td>
-    <td>{{ f.technical.duration_us | duration }}</td>
+    <td>{{ f.technical.duration_us | short_duration }}</td>
     <td>{{ f.fingerprint.byte_size | size }}</td>
     <td class="wrap">{{ f.flaws or "" }}</td>
     <td>

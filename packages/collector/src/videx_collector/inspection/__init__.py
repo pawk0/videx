@@ -251,6 +251,8 @@ def inspect(path: Path, ffprobe: str | None = None, timeout: float = 120.0) -> I
             capture_output=True,
             timeout=timeout,
             check=False,
+            # The collector has no console, so on Windows each run would flash a new one.
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise InspectionError(f"ffprobe could not run: {exc}") from exc

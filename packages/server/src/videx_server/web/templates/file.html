@@ -15,11 +15,13 @@
   <p class="muted">Suggestions use name similarity and duration. They are hints, not proof; check before assigning.</p>
   {% if matches %}
   <table>
-    <thead><tr><th>Possible match</th><th></th><th>Why</th><th></th></tr></thead>
+    <thead><tr><th>Number</th><th>Possible match</th><th></th><th>Why</th><th></th></tr></thead>
     <tbody>
     {% for m in matches %}
     <tr>
-      <td class="wrap">{% if m.kind == "video" %}<a href="/videos/{{ m.id }}">{{ m.label }}</a>{% else %}<a href="/files/{{ m.id }}">{{ m.label }}</a>{% endif %}</td>
+      {% set href = ("/videos/" if m.kind == "video" else "/files/") ~ m.id %}
+      <td><a href="{{ href }}">{{ m.ref }}</a></td>
+      <td class="wrap"><a href="{{ href }}">{{ m.label }}</a></td>
       <td class="muted">{{ m.extra }}</td>
       <td>{{ m.reasons | join(", ") }}</td>
       <td>
@@ -27,7 +29,7 @@
         <form method="post" action="/files/{{ file.id }}/assign" class="inline">
           {{ hidden(user, file.revision) }}
           <input type="hidden" name="video_id" value="{{ m.id }}">
-          <button type="submit">Assign to v{{ m.id }}</button>
+          <button type="submit">Assign</button>
         </form>
         {% elif not file.is_provisional %}
         <form method="post" action="/actions/preview" class="inline">

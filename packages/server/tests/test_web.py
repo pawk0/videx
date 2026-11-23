@@ -235,7 +235,7 @@ def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Ap
 
     page = client.get(f"/files/{loose}").text
     assert "Identify this file" in page
-    assert f"Assign to v{video}" in page
+    assert f'<a href="/videos/{video}">v{video}</a>' in page  # Number in its own column.
     assert 'value="sunset over lake"' in page  # Suggested new-video name, tags removed.
 
     def post(path: str, **data: str) -> None:
