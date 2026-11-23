@@ -816,7 +816,7 @@ wheels = [
 
 [[package]]
 name = "videx-collector"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "packages/collector" }
 dependencies = [
     { name = "blake3" },
@@ -837,7 +837,7 @@ requires-dist = [
 
 [[package]]
 name = "videx-contracts"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "packages/contracts" }
 dependencies = [
     { name = "pydantic" },
@@ -848,7 +848,7 @@ requires-dist = [{ name = "pydantic", specifier = ">=2.11" }]
 
 [[package]]
 name = "videx-server"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "packages/server" }
 dependencies = [
     { name = "alembic" },
@@ -873,7 +873,7 @@ requires-dist = [
 
 [[package]]
 name = "videx-workspace"
-version = "0.2.0"
+version = "0.3.0"
 source = { virtual = "." }
 dependencies = [
     { name = "videx-collector" },
