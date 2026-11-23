@@ -10,6 +10,22 @@
 </p>
 {% if video.notes %}<p class="notes">{{ video.notes }}</p>{% endif %}
 
+{% if position %}
+<nav class="queue panel" aria-label="Videos with files to compare, one by one">
+  <strong>Files to compare · {{ position.total }} left</strong>
+  {% if position.previous_id %}<a href="{{ query_url('/videos/' ~ position.previous_id, queue) }}">‹ Prev</a>{% else %}<span class="muted">‹ Prev</span>{% endif %}
+  {% if position.next_id %}<a href="{{ query_url('/videos/' ~ position.next_id, queue) }}">{{ "Skip" if position.index else "Next" }} ›</a>
+  {% elif position.total %}<span class="muted">End of the list</span>
+  {% else %}<span>No more videos to compare</span>{% endif %}
+  <a href="{{ query_url('/videos', queue, queue=none, files='to_compare') }}">Back to list</a>
+</nav>
+{% endif %}
+{% if done %}
+<div class="note">
+  ✓ <a href="{{ query_url('/videos/' ~ done.id, queue or {}) }}">v{{ done.id }} {{ done.name }}</a> has no files left to compare.
+</div>
+{% endif %}
+
 <h2>Files</h2>
 <table>
   <thead><tr><th>File</th><th>Assessment</th><th>Resolution</th><th>Bitrate</th><th>Codec</th><th>Duration</th><th>Size</th><th>Flaws</th><th></th></tr></thead>
@@ -36,6 +52,7 @@
 </table>
 
 {% if compare %}
+{% set decided = query_url('/videos/' ~ video.id, queue, advance=1) if queue else '/videos/' ~ video.id ~ '#compare' %}
 <section class="panel compare" id="compare">
   <h2>Compare</h2>
   <p class="muted">Unreviewed files beside the accepted ones. ▲ marks the highest value; higher is not always better, so check before deciding.</p>
@@ -61,13 +78,13 @@
             <form method="post" action="/actions/preview" class="inline">
               {{ hidden(user) }}
               <input type="hidden" name="action" value="replace"><input type="hidden" name="file_id" value="{{ old.id }}">
-              <input type="hidden" name="replacement_file_id" value="{{ f.id }}"><input type="hidden" name="back" value="/videos/{{ video.id }}">
+              <input type="hidden" name="replacement_file_id" value="{{ f.id }}"><input type="hidden" name="back" value="{{ decided }}">
               <button type="submit" class="small">Keep #{{ f.id }}, reject #{{ old.id }}…</button>
             </form>
             {% endfor %}
             <form method="post" action="/files/{{ f.id }}/assessment" class="inline">
               {{ hidden(user, f.revision) }}
-              <input type="hidden" name="assessment" value="rejected"><input type="hidden" name="back" value="/videos/{{ video.id }}#compare">
+              <input type="hidden" name="assessment" value="rejected"><input type="hidden" name="back" value="{{ decided }}">
               <button type="submit" class="small danger">Reject #{{ f.id }}</button>
             </form>
           </div>

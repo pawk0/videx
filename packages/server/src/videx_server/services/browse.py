@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, SQLColumnExpression, exists, func, or_, select
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy import Select, SQLColumnExpression, and_, exists, func, or_, select
+from sqlalchemy.orm import Session
 
 from videx_contracts.api import resources as r
 from videx_contracts.common import ASSESSMENTS
@@ -44,6 +44,17 @@ VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
 }
 # Filters on a video's files, for the video list: label and the condition it applies.
 _ACCEPTED = ("kept", "needs_upgrade")
+
+
+def _has_file(*conditions: Any) -> Any:
+    """Whether the video in the enclosing query has a file matching ``conditions``."""
+    return exists().where(File.video_id == Video.id, *conditions)
+
+
+# A video with an unreviewed file beside an accepted one: a decision to make.
+_TO_COMPARE = and_(
+    _has_file(File.assessment == "unreviewed"), _has_file(File.assessment.in_(_ACCEPTED))
+)
 VIDEO_FILE_FILTERS: dict[str, str] = {
     "none": "Without files",
     "any": "With files",
@@ -129,17 +140,17 @@ class BrowsePage[T]:
         return (self.page - 1) * self.per_page + len(self.items)
 
 
-def _count[T](session: Session, stmt: Select[T]) -> int:
+def _count[*Ts](session: Session, stmt: Select[*Ts]) -> int:
     subquery = stmt.order_by(None).subquery()
     return session.scalar(select(func.count()).select_from(subquery)) or 0
 
 
-def _ordered[T](
-    stmt: Select[T],
+def _ordered[*Ts](
+    stmt: Select[*Ts],
     listing: Listing,
     column: SQLColumnExpression[Any],
     tie_breaker: SQLColumnExpression[Any],
-) -> Select[T]:
+) -> Select[*Ts]:
     order = column.desc() if listing.descending else column.asc()
     return stmt.order_by(
         order.nulls_last(), tie_breaker.desc() if listing.descending else tie_breaker
@@ -187,10 +198,10 @@ def browse_files(
 
 @dataclass(frozen=True, slots=True)
 class QueuePosition:
-    """Where a file sits in the unidentified list, for reviewing files one by one.
+    """Where an item sits in a review queue, for going through a list one by one.
 
-    ``index`` is 1-based and ``None`` when the file is no longer unidentified; ``total``
-    counts the unidentified files only.
+    ``index`` is 1-based and ``None`` when the item no longer needs review; ``total`` counts
+    the items that still do.
     """
 
     index: int | None
@@ -199,33 +210,45 @@ class QueuePosition:
     next_id: int | None
 
 
-def unidentified_queue(
-    session: Session, file_id: int, listing: Listing, text: str | None = None
-) -> QueuePosition:
-    """The neighbours of ``file_id`` in the unidentified list as sorted and filtered.
+def _position(rows: list[tuple[int, bool]], item_id: int) -> QueuePosition:
+    """The neighbours of ``item_id`` among ``rows`` of (id, still needs review), in order.
 
-    The file itself is kept in the ordering even once it has a video, so the files around
-    it stay the same after an assignment and "next" still means the one that followed it.
+    The item itself is kept in the rows even once it is done, so the items around it stay the
+    same after a decision and "next" still means the one that followed it.
     """
-    stmt = (
-        filter_files(select(File), text=text)
-        .where(or_(File.video_id.is_(None), File.id == file_id))
-        .options(load_only(File.id, File.video_id))
-    )
-    ordered = list(session.scalars(_ordered(stmt, listing, FILE_SORTS[listing.sort], File.id)))
-    ids = [f.id for f in ordered if f.video_id is None]
-    at = next((i for i, f in enumerate(ordered) if f.id == file_id), None)
+    ids = [i for i, pending in rows if pending]
+    at = next((n for n, (i, _) in enumerate(rows) if i == item_id), None)
     if at is None:
         return QueuePosition(None, len(ids), None, ids[0] if ids else None)
-    before = [f.id for f in ordered[:at] if f.video_id is None]
-    after = [f.id for f in ordered[at + 1 :] if f.video_id is None]
-    current = ordered[at].video_id is None
+    before = [i for i, pending in rows[:at] if pending]
+    after = [i for i, pending in rows[at + 1 :] if pending]
     return QueuePosition(
-        index=len(before) + 1 if current else None,
+        index=len(before) + 1 if rows[at][1] else None,
         total=len(ids),
         previous_id=before[-1] if before else None,
         next_id=after[0] if after else None,
     )
+
+
+def unidentified_queue(
+    session: Session, file_id: int, listing: Listing, text: str | None = None
+) -> QueuePosition:
+    """The neighbours of ``file_id`` in the unidentified list as sorted and filtered."""
+    pending = File.video_id.is_(None)
+    stmt = filter_files(select(File.id, pending), text=text).where(or_(pending, File.id == file_id))
+    ordered = session.execute(_ordered(stmt, listing, FILE_SORTS[listing.sort], File.id))
+    return _position([(i, p) for i, p in ordered], file_id)
+
+
+def compare_queue(
+    session: Session, video_id: int, listing: Listing, text: str | None = None
+) -> QueuePosition:
+    """The neighbours of ``video_id`` among videos with files to compare, sorted and filtered."""
+    stmt = filter_videos(select(Video.id, _TO_COMPARE), text, None, None).where(
+        or_(_TO_COMPARE, Video.id == video_id)
+    )
+    ordered = session.execute(_ordered(stmt, listing, VIDEO_SORTS[listing.sort], Video.id))
+    return _position([(i, p) for i, p in ordered], video_id)
 
 
 def browse_videos(
@@ -243,23 +266,18 @@ def browse_videos(
     return BrowsePage([s.video_summary(v) for v in rows], total, page, listing.per_page)
 
 
-def _filter_video_files[T](stmt: Select[T], file_filter: str | None) -> Select[T]:
-    def having(*conditions: Any) -> Any:
-        return exists().where(File.video_id == Video.id, *conditions)
-
+def _filter_video_files[*Ts](stmt: Select[*Ts], file_filter: str | None) -> Select[*Ts]:
     match file_filter:
         case "none":
-            return stmt.where(~having())
+            return stmt.where(~_has_file())
         case "any":
-            return stmt.where(having())
+            return stmt.where(_has_file())
         case "no_accepted":
-            return stmt.where(having(), ~having(File.assessment.in_(_ACCEPTED)))
+            return stmt.where(_has_file(), ~_has_file(File.assessment.in_(_ACCEPTED)))
         case "needs_upgrade" | "unreviewed":
-            return stmt.where(having(File.assessment == file_filter))
+            return stmt.where(_has_file(File.assessment == file_filter))
         case "to_compare":
-            return stmt.where(
-                having(File.assessment == "unreviewed"), having(File.assessment.in_(_ACCEPTED))
-            )
+            return stmt.where(_TO_COMPARE)
         case _:
             return stmt
 

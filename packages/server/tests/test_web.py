@@ -471,3 +471,94 @@ def test_video_page_compares_unreviewed_with_kept(client: TestClient, api: Api) 
         },
     )
     assert preview.status_code == 200, preview.text
+
+
+def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Api) -> None:
+    def add(video: int, n: int, assessment: str = "unreviewed") -> int:
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}"),
+            filenames=[f"f{n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    a, b, c = (api.mutate("POST", "/videos", name=f"Show {x}")["video_id"] for x in "abc")
+    add(a, 1, "kept")
+    a_new, a_other = add(a, 2), add(a, 3)
+    b_old, b_new = add(b, 4, "kept"), add(b, 5)
+    add(c, 6)  # Unreviewed, but nothing kept to compare with.
+    csrf = sign_in(client)
+
+    listing = client.get("/videos?files=to_compare").text
+    assert "Compare one by one" in listing
+    assert f'href="/videos/{a}?queue=compare"' in listing
+    assert "Compare one by one" not in client.get("/videos").text
+
+    page = client.get(f"/videos/{a}?queue=compare").text
+    assert "Files to compare · 2 left" in page
+    assert f'href="/videos/{b}?queue=compare">Skip' in page
+    advance = f"/videos/{a}?queue=compare&advance=1"
+    assert f'value="/videos/{a}?queue=compare&amp;advance=1"' in page
+    assert 'class="queue' not in client.get(f"/videos/{a}").text
+
+    def reject(file_id: int, back: str) -> str:
+        response = client.post(
+            f"/files/{file_id}/assessment",
+            data={
+                "csrf_token": csrf,
+                "operation_id": str(uuid.uuid4()),
+                "expected_revision": str(api.file(file_id)["revision"]),
+                "assessment": "rejected",
+                "back": back,
+            },
+            follow_redirects=False,
+        )
+        assert response.status_code == 303, response.text
+        return response.headers["location"]
+
+    # One unreviewed file is left on a: the queue stays on it.
+    assert reject(a_new, advance) == advance
+    stay = client.get(advance, follow_redirects=False)
+    assert stay.status_code == 200
+    assert "Files to compare · 2 left" in stay.text
+
+    # The last one: on to b, with a note about a.
+    reject(a_other, advance)
+    moved = client.get(advance, follow_redirects=False)
+    assert moved.status_code == 303
+    assert moved.headers["location"] == f"/videos/{b}?queue=compare&done={a}"
+    page = client.get(moved.headers["location"]).text
+    assert "Files to compare · 1 left" in page
+    assert "has no files left to compare" in page
+
+    # Keeping b's new file through the replace preview finishes the queue.
+    back = f"/videos/{b}?queue=compare&advance=1"
+    preview = client.post(
+        "/actions/preview",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "action": "replace",
+            "file_id": str(b_old),
+            "replacement_file_id": str(b_new),
+            "back": back,
+        },
+    )
+    token = re.search(r'name="preview_token" value="([^"]+)"', preview.text)
+    assert token, preview.text
+    committed = client.post(
+        "/actions/commit",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "preview_token": token.group(1),
+            "back": back,
+        },
+        follow_redirects=False,
+    )
+    assert committed.headers["location"] == back
+    last = client.get(back, follow_redirects=False)
+    assert last.status_code == 200
+    assert "No more videos to compare" in last.text

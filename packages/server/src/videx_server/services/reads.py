@@ -95,12 +95,12 @@ def _page_by_id[T: (Video, File)](
     return rows, next_cursor
 
 
-def filter_videos[T](
-    stmt: Select[T],
+def filter_videos[*Ts](
+    stmt: Select[*Ts],
     text: str | None,
     clip_classification: str | None,
     source_missing: bool | None,
-) -> Select[T]:
+) -> Select[*Ts]:
     """Apply the video listing filters shared by the API and the browser catalog."""
     if text:
         stmt = stmt.where(Video.name.contains(text, autoescape=True))
@@ -129,8 +129,8 @@ def list_videos(
     )
 
 
-def filter_files[T](
-    stmt: Select[T],
+def filter_files[*Ts](
+    stmt: Select[*Ts],
     *,
     text: str | None = None,
     video_id: int | None = None,
@@ -138,7 +138,7 @@ def filter_files[T](
     assessment: str | None = None,
     provisional: bool | None = None,
     origin_id: int | None = None,
-) -> Select[T]:
+) -> Select[*Ts]:
     """Apply the file listing filters shared by the API and the browser catalog."""
     if text:
         stmt = stmt.where(

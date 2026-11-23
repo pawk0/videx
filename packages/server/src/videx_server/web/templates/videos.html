@@ -20,6 +20,7 @@
   <button type="submit">Filter</button>
 </form>
 {{ pager("/videos", params, page, "videos") }}
+{% if queue and page.items %}<p><a href="{{ query_url('/videos/' ~ page.items[0].id, queue) }}">Compare one by one ›</a> <span class="muted">Once a video has no files left to compare, it moves on to the next.</span></p>{% endif %}
 
 <table>
   <thead><tr>{{ sort_th("/videos", params, listing, "id", "No.") }}{{ sort_th("/videos", params, listing, "name", "Name") }}{{ sort_th("/videos", params, listing, "clip", "Clip") }}{{ sort_th("/videos", params, listing, "source", "Source") }}{{ sort_th("/videos", params, listing, "files", "Files") }}<th>Assessments</th></tr></thead>

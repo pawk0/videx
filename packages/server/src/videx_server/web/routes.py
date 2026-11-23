@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, ClassVar, Literal, Self, cast, override
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, FastAPI, Request
@@ -22,6 +22,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
+from sqlalchemy import SQLColumnExpression
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData
@@ -418,35 +419,48 @@ def _listing_params(listing: browse.Listing, filters: dict[str, object]) -> dict
     }
 
 
-# The unidentified review queue: a file page opened from the Unidentified list carries that
-# list's search and sort, so assigning a file can move on to the one that followed it.
-QUEUE = "unidentified"
-
-
+# Review queues: a page opened from a list to go through one by one carries that list's
+# search and sort, so a decision can move on to the item that followed it.
 @dataclass(frozen=True, slots=True)
 class Queue:
+    """The unidentified files queue: assigning a file moves on to the next."""
+
+    NAME: ClassVar[str] = "unidentified"
+    SORTS: ClassVar[dict[str, SQLColumnExpression[Any]]] = browse.FILE_SORTS
     listing: browse.Listing
     text: str | None
 
     @classmethod
-    def parse(cls, get: Callable[[str], str | None]) -> Queue | None:
-        if get("queue") != QUEUE:
+    def parse(cls, get: Callable[[str], str | None]) -> Self | None:
+        if get("queue") != cls.NAME:
             return None
-        listing = browse.Listing.parse(browse.FILE_SORTS, get("sort"), get("dir"), None, None)
+        listing = browse.Listing.parse(cls.SORTS, get("sort"), get("dir"), None, None)
         return cls(listing, get("q") or None)
 
     @property
     def params(self) -> dict[str, object]:
         """Query parameters (or hidden form fields) that carry the queue along."""
         return {
-            "queue": QUEUE,
+            "queue": self.NAME,
             "q": self.text,
             "sort": None if self.listing.sort == "id" else self.listing.sort,
             "dir": "desc" if self.listing.descending else None,
         }
 
-    def position(self, session: Session, file_id: int) -> browse.QueuePosition:
-        return browse.unidentified_queue(session, file_id, self.listing, self.text)
+    def position(self, session: Session, item_id: int) -> browse.QueuePosition:
+        return browse.unidentified_queue(session, item_id, self.listing, self.text)
+
+
+@dataclass(frozen=True, slots=True)
+class CompareQueue(Queue):
+    """Videos with files to compare: once a video has none left, it moves on to the next."""
+
+    NAME: ClassVar[str] = "compare"
+    SORTS: ClassVar[dict[str, SQLColumnExpression[Any]]] = browse.VIDEO_SORTS
+
+    @override
+    def position(self, session: Session, item_id: int) -> browse.QueuePosition:
+        return browse.compare_queue(session, item_id, self.listing, self.text)
 
 
 async def after_assign(request: Request, form: Form, file_id: int) -> Response:
@@ -511,6 +525,7 @@ async def videos_page(request: Request) -> Response:
             "source_missing": missing,
             "file_filter": file_filter,
             "file_filters": browse.VIDEO_FILE_FILTERS,
+            "queue": CompareQueue(listing, text).params if file_filter == "to_compare" else None,
         },
     )
 
@@ -583,9 +598,25 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
     }
 
 
+def _int_param(value: str | None) -> int | None:
+    try:
+        return int(value or 0) or None
+    except ValueError:
+        return None
+
+
 @router.get("/videos/{video_id}")
 async def video_page(request: Request, video_id: int) -> Response:
     user = await run_in_threadpool(require_user, request)
+    params = request.query_params
+    queue = CompareQueue.parse(params.get)
+    done_id = _int_param(params.get("done"))
+    # Decisions made in the compare queue come back with ``advance``: once this video has no
+    # files left to compare, go on to the next one.
+    if queue is not None and params.get("advance"):
+        position = await read(request, lambda session: queue.position(session, video_id))
+        if position.index is None and position.next_id is not None:
+            return see_other(_query_url(f"/videos/{position.next_id}", queue.params, done=video_id))
 
     def load(session: Session) -> dict[str, object]:
         video = q.get_video(session, video_id)
@@ -616,6 +647,9 @@ async def video_page(request: Request, video_id: int) -> Response:
             "compare": _comparison(session, video_files),
             "references": refs.items,
             "ref_names": ref_names,
+            "queue": None if queue is None else queue.params,
+            "position": None if queue is None else queue.position(session, video_id),
+            "done": None if done_id is None else session.get(Video, done_id),
         }
 
     context = await read(request, load)
@@ -962,10 +996,7 @@ async def file_create(request: Request) -> Response:
 async def file_page(request: Request, file_id: int) -> Response:
     user = await run_in_threadpool(require_user, request)
     queue = Queue.parse(request.query_params.get)
-    try:
-        done_id = int(request.query_params.get("done") or 0) or None
-    except ValueError:
-        done_id = None
+    done_id = _int_param(request.query_params.get("done"))
 
     def load(session: Session) -> dict[str, object]:
         file = q.get_file(session, file_id)
