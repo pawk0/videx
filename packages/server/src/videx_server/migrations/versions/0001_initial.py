@@ -2,7 +2,7 @@
 
 Revision ID: 0001
 Revises:
-Create Date: 2026-11-21
+Create Date: 2026-11-23
 """
 
 from collections.abc import Sequence
@@ -30,19 +30,20 @@ def upgrade() -> None:
         sa.Column("clip_classification", sa.Text(), nullable=False),
         sa.Column("source_video_id", sa.Integer(), nullable=True),
         sa.Column("revision", sa.Integer(), nullable=False),
-        sa.CheckConstraint("length(trim(name)) > 0", name="ck_videos_name_nonblank"),
+        sa.CheckConstraint("length(trim(name)) > 0", name=op.f("ck_videos_name_nonblank")),
         sa.CheckConstraint(
             "clip_classification IN ('unknown', 'clip', 'not_clip')",
-            name="ck_videos_clip_classification",
+            name=op.f("ck_videos_clip_classification"),
         ),
         sa.CheckConstraint(
             "source_video_id IS NULL OR clip_classification = 'clip'",
-            name="ck_videos_source_requires_clip",
+            name=op.f("ck_videos_source_requires_clip"),
         ),
         sa.CheckConstraint(
-            "source_video_id IS NULL OR source_video_id <> id", name="ck_videos_source_not_self"
+            "source_video_id IS NULL OR source_video_id <> id",
+            name=op.f("ck_videos_source_not_self"),
         ),
-        sa.CheckConstraint("revision >= 1", name="ck_videos_revision_positive"),
+        sa.CheckConstraint("revision >= 1", name=op.f("ck_videos_revision_positive")),
         sa.ForeignKeyConstraint(
             ["source_video_id"],
             ["videos.id"],
@@ -61,8 +62,11 @@ def upgrade() -> None:
         sa.Column("component_video_id", sa.Integer(), nullable=False),
         sa.Column("position", sa.BigInteger(), nullable=False),
         sa.Column("notes", sa.Text(), nullable=True),
-        sa.CheckConstraint("video_id <> component_video_id", name="ck_video_components_not_self"),
-        sa.CheckConstraint("position >= 0", name="ck_video_components_position_nonnegative"),
+        sa.UniqueConstraint("video_id", "position", name="uq_video_components_position"),
+        sa.CheckConstraint(
+            "video_id <> component_video_id", name=op.f("ck_video_components_not_self")
+        ),
+        sa.CheckConstraint("position >= 0", name=op.f("ck_video_components_position_nonnegative")),
         sa.ForeignKeyConstraint(
             ["video_id"],
             ["videos.id"],
@@ -76,7 +80,6 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_video_components"),
-        sa.UniqueConstraint("video_id", "position", name="uq_video_components_position"),
         sqlite_autoincrement=True,
     )
     op.create_index(
@@ -103,51 +106,54 @@ def upgrade() -> None:
         sa.Column("bitrate_bps", sa.BigInteger(), nullable=True),
         sa.Column("revision", sa.Integer(), nullable=False),
         sa.CheckConstraint(
-            "(hash_algorithm IS NULL) = (full_hash IS NULL)", name="ck_files_hash_paired"
+            "(hash_algorithm IS NULL) = (full_hash IS NULL)", name=op.f("ck_files_hash_paired")
         ),
         sa.CheckConstraint(
-            "hash_algorithm IS NULL OR hash_algorithm = 'blake3'", name="ck_files_algorithm"
+            "hash_algorithm IS NULL OR hash_algorithm = 'blake3'", name=op.f("ck_files_algorithm")
         ),
         sa.CheckConstraint(
             "full_hash IS NULL OR (length(full_hash) = 64 AND full_hash NOT GLOB '*[^0-9a-f]*')",
-            name="ck_files_full_hash_format",
+            name=op.f("ck_files_full_hash_format"),
         ),
         sa.CheckConstraint(
-            "byte_size IS NULL OR byte_size >= 0", name="ck_files_byte_size_nonnegative"
+            "byte_size IS NULL OR byte_size >= 0", name=op.f("ck_files_byte_size_nonnegative")
         ),
-        sa.CheckConstraint(f"assessment IN ({ASSESSMENTS})", name="ck_files_assessment"),
+        sa.CheckConstraint(f"assessment IN ({ASSESSMENTS})", name=op.f("ck_files_assessment")),
         sa.CheckConstraint(
             f"derivation_type IS NULL OR derivation_type IN ({DERIVATIONS})",
-            name="ck_files_derivation_type",
+            name=op.f("ck_files_derivation_type"),
         ),
         sa.CheckConstraint(
-            "duration_us IS NULL OR duration_us >= 0", name="ck_files_duration_nonnegative"
+            "duration_us IS NULL OR duration_us >= 0", name=op.f("ck_files_duration_nonnegative")
         ),
         sa.CheckConstraint(
-            "container IS NULL OR length(trim(container)) > 0", name="ck_files_container"
+            "container IS NULL OR length(trim(container)) > 0", name=op.f("ck_files_container")
         ),
         sa.CheckConstraint(
-            "video_codec IS NULL OR length(trim(video_codec)) > 0", name="ck_files_video_codec"
+            "video_codec IS NULL OR length(trim(video_codec)) > 0",
+            name=op.f("ck_files_video_codec"),
         ),
-        sa.CheckConstraint("(width IS NULL) = (height IS NULL)", name="ck_files_dimensions_paired"),
         sa.CheckConstraint(
-            "width IS NULL OR (width > 0 AND height > 0)", name="ck_files_dimensions_positive"
+            "(width IS NULL) = (height IS NULL)", name=op.f("ck_files_dimensions_paired")
+        ),
+        sa.CheckConstraint(
+            "width IS NULL OR (width > 0 AND height > 0)", name=op.f("ck_files_dimensions_positive")
         ),
         sa.CheckConstraint(
             "scan_type IS NULL OR scan_type IN ('progressive', 'interlaced')",
-            name="ck_files_scan_type",
+            name=op.f("ck_files_scan_type"),
         ),
         sa.CheckConstraint(
-            "bitrate_bps IS NULL OR bitrate_bps > 0", name="ck_files_bitrate_positive"
+            "bitrate_bps IS NULL OR bitrate_bps > 0", name=op.f("ck_files_bitrate_positive")
         ),
-        sa.CheckConstraint("revision >= 1", name="ck_files_revision_positive"),
+        sa.CheckConstraint("revision >= 1", name=op.f("ck_files_revision_positive")),
+        sa.UniqueConstraint(
+            "hash_algorithm", "full_hash", "byte_size", name="uq_files_fingerprint"
+        ),
         sa.ForeignKeyConstraint(
             ["video_id"], ["videos.id"], name="fk_files_video_id_videos", ondelete="RESTRICT"
         ),
         sa.PrimaryKeyConstraint("id", name="pk_files"),
-        sa.UniqueConstraint(
-            "hash_algorithm", "full_hash", "byte_size", name="uq_files_fingerprint"
-        ),
         sqlite_autoincrement=True,
     )
     op.create_index("ix_files_video_id", "files", ["video_id"])
@@ -158,7 +164,9 @@ def upgrade() -> None:
         "file_parents",
         sa.Column("child_file_id", sa.Integer(), nullable=False),
         sa.Column("parent_file_id", sa.Integer(), nullable=False),
-        sa.CheckConstraint("child_file_id <> parent_file_id", name="ck_file_parents_not_self"),
+        sa.CheckConstraint(
+            "child_file_id <> parent_file_id", name=op.f("ck_file_parents_not_self")
+        ),
         sa.ForeignKeyConstraint(
             ["child_file_id"],
             ["files.id"],
@@ -180,9 +188,9 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("kind", sa.Text(), nullable=False),
         sa.Column("value", sa.Text(), nullable=False),
-        sa.CheckConstraint("kind IN ('website', 'url', 'magnet')", name="ck_origins_kind"),
+        sa.CheckConstraint("kind IN ('website', 'url', 'magnet')", name=op.f("ck_origins_kind")),
         sa.CheckConstraint(
-            "length(value) > 0 AND value = trim(value)", name="ck_origins_value_trimmed"
+            "length(value) > 0 AND value = trim(value)", name=op.f("ck_origins_value_trimmed")
         ),
         sa.PrimaryKeyConstraint("id", name="pk_origins"),
         sa.UniqueConstraint("kind", "value", name="uq_origins_locator"),
@@ -213,7 +221,9 @@ def upgrade() -> None:
         "file_filenames",
         sa.Column("file_id", sa.Integer(), nullable=False),
         sa.Column("filename", sa.Text(), nullable=False),
-        sa.CheckConstraint("length(filename) > 0", name="ck_file_filenames_filename_nonempty"),
+        sa.CheckConstraint(
+            "length(filename) > 0", name=op.f("ck_file_filenames_filename_nonempty")
+        ),
         sa.ForeignKeyConstraint(
             ["file_id"],
             ["files.id"],
@@ -256,11 +266,11 @@ def upgrade() -> None:
         sa.Column("new_filename", sa.Text(), nullable=False),
         sa.Column("completed_at", UtcMicros(), nullable=False),
         sa.CheckConstraint(
-            "length(previous_filename) > 0", name="ck_rename_events_previous_nonempty"
+            "length(previous_filename) > 0", name=op.f("ck_rename_events_previous_nonempty")
         ),
-        sa.CheckConstraint("length(new_filename) > 0", name="ck_rename_events_new_nonempty"),
+        sa.CheckConstraint("length(new_filename) > 0", name=op.f("ck_rename_events_new_nonempty")),
         sa.CheckConstraint(
-            "previous_filename <> new_filename", name="ck_rename_events_names_differ"
+            "previous_filename <> new_filename", name=op.f("ck_rename_events_names_differ")
         ),
         sa.ForeignKeyConstraint(
             ["file_id"],
@@ -290,7 +300,7 @@ def upgrade() -> None:
         sa.Column("created_at", UtcMicros(), nullable=False),
         sa.Column("expires_at", UtcMicros(), nullable=False),
         sa.CheckConstraint(
-            "expires_at > created_at", name="ck_browser_sessions_expiry_after_creation"
+            "expires_at > created_at", name=op.f("ck_browser_sessions_expiry_after_creation")
         ),
         sa.PrimaryKeyConstraint("token_digest", name="pk_browser_sessions"),
     )

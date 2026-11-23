@@ -1,7 +1,10 @@
+import re
+import sqlite3
 from pathlib import Path
 
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from sqlalchemy import create_engine
 
 from videx_server.db.engine import Database
 from videx_server.db.migrate import upgrade
@@ -27,3 +30,27 @@ def test_foreign_keys_are_enforced(tmp_path: Path) -> None:
             assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
     finally:
         database.dispose()
+
+
+def _schema(path: Path) -> dict[tuple[str, str], str]:
+    with sqlite3.connect(path) as connection:
+        rows = connection.execute(
+            "SELECT type, name, sql FROM sqlite_master"
+            " WHERE name NOT LIKE 'sqlite_%' AND name != 'alembic_version'"
+        ).fetchall()
+    return {(kind, name): re.sub(r"\s+", " ", sql or "").strip() for kind, name, sql in rows}
+
+
+def test_migrations_create_the_models_ddl(tmp_path: Path) -> None:
+    """Stricter than ``compare_metadata``, which ignores CHECK constraints and their names."""
+    database = Database(tmp_path / "migrated.sqlite3")
+    try:
+        upgrade(database)
+    finally:
+        database.dispose()
+    engine = create_engine(f"sqlite:///{tmp_path / 'created.sqlite3'}")
+    try:
+        Base.metadata.create_all(engine)
+    finally:
+        engine.dispose()
+    assert _schema(tmp_path / "migrated.sqlite3") == _schema(tmp_path / "created.sqlite3")
