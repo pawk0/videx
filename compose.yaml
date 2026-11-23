@@ -1,0 +1,24 @@
+# Videx server under Docker Compose (docs/DEPLOYMENT.md "Docker").
+# Prepare the data directory first (API key, preview signing keys, ownership), then:
+#   docker compose up -d --build
+services:
+  videx:
+    build: .
+    image: videx-server:latest
+    restart: unless-stopped
+    # The image's user is 10001:10001; override to match the data directory's owner.
+    user: "${VIDEX_UID:-10001}:${VIDEX_GID:-10001}"
+    ports:
+      # Publish on the VM/container address Caddy proxies to; use 127.0.0.1:8000:8000
+      # when Caddy runs on the same host.
+      - "${VIDEX_PUBLISH:-8000}:8000"
+    volumes:
+      # Catalog database, API key, and preview signing keys: keep in backed-up local storage.
+      - ${VIDEX_DATA_DIR:-./videx-data}:/data
+    environment:
+      VIDEX_API_KEY_FILE: /data/api-key
+      VIDEX_PREVIEW_ACTIVE_KID: ${VIDEX_PREVIEW_ACTIVE_KID:-k1}
+      VIDEX_PREVIEW_KEYS_FILE: /data/preview-keys.json
+      # Caddy's address (or a CIDR range) as seen from inside the container.
+      VIDEX_FORWARDED_ALLOW_IPS: ${VIDEX_FORWARDED_ALLOW_IPS:-127.0.0.1}
+      VIDEX_LOG_LEVEL: ${VIDEX_LOG_LEVEL:-INFO}

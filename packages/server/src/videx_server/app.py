@@ -9,6 +9,8 @@ from collections.abc import Awaitable, Callable
 from importlib.metadata import PackageNotFoundError, version
 
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
 from videx_contracts import API_PREFIX
 from videx_server.api.v1.common import install_error_handlers
@@ -60,6 +62,13 @@ def create_app(services: Services | None = None) -> FastAPI:
     ) -> Response:
         request.state.request_id = uuid.uuid4().hex
         return await log_requests(request, call_next)
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz() -> JSONResponse:
+        """Unauthenticated liveness probe (container health checks): the database answers."""
+        with services.database.read() as session:
+            session.execute(text("SELECT 1"))
+        return JSONResponse({"status": "ok"})
 
     install_error_handlers(app)
     app.include_router(api_router, prefix=API_PREFIX)

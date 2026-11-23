@@ -33,3 +33,6 @@ coverage.xml
 # Local server data from run-server.bat
 data/
 preview-keys.json
+
+# Docker Compose data directory (compose.yaml)
+videx-data/

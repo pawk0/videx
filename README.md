@@ -56,6 +56,8 @@ uv run videx-server                         # listens on 127.0.0.1:8000 by defau
 
 On Windows, double-click `run-server.bat` for a local server instead: it generates a new API key and preview signing key on every run, prints the key, and keeps the database in `data\` (git-ignored). Because the key changes each run, re-enter it in the collector and sign in to the browser again after a restart.
 
+To run the server in Docker, see [Docker](docs/DEPLOYMENT.md#docker) in the deployment notes (`Dockerfile` and `compose.yaml` at the repository root).
+
 Database migrations run automatically at startup. Open the server URL in a browser and sign in with the API key to use the catalog. All variables are listed in [deployment notes](docs/DEPLOYMENT.md#configuration).
 
 ## Running the collector

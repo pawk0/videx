@@ -42,3 +42,9 @@ def test_validation_errors_do_not_echo_values(api: Api) -> None:
     assert response.status_code == 422
     assert error_code(response) == "validation_error"
     assert "secret-value" not in response.text
+
+
+def test_healthz_needs_no_credentials(client: TestClient) -> None:
+    response = client.get("/healthz")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}

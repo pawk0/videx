@@ -101,3 +101,18 @@ def test_failed_browser_sign_in_is_logged(
         response = client.post("/sign-in", data={"csrf_token": csrf, "api_key": "x" * 40})
     assert response.status_code == 401
     assert "Rejected browser sign-in from testclient" in caplog.text
+
+
+def test_api_key_can_come_from_a_file(tmp_path: Path) -> None:
+    key_file = tmp_path / "api-key"
+    key_file.write_text(API_KEY + "\n", encoding="utf-8")
+    base = env(tmp_path)
+    del base["VIDEX_API_KEY"]
+    settings = Settings.from_env({**base, "VIDEX_API_KEY_FILE": str(key_file)})
+    assert settings.api_key == API_KEY
+    with pytest.raises(ConfigError, match="only one"):
+        Settings.from_env(env(tmp_path, VIDEX_API_KEY_FILE=str(key_file)))
+    with pytest.raises(ConfigError, match="could not be read"):
+        Settings.from_env({**base, "VIDEX_API_KEY_FILE": str(tmp_path / "missing")})
+    with pytest.raises(ConfigError, match="is required"):
+        Settings.from_env(base)

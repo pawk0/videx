@@ -78,7 +78,8 @@ async def log_requests(
 
 
 def _log_request(request: Request, status: int, started: float) -> None:
-    if request.url.path.startswith("/static/") and status < 400:
+    path = request.url.path
+    if (path.startswith("/static/") or path == "/healthz") and status < 400:
         level = logging.DEBUG
     else:
         level = logging.WARNING if status >= 500 else logging.INFO

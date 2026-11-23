@@ -2,7 +2,8 @@
 
 Required:
 
-- ``VIDEX_API_KEY``: collector and browser key, at least 32 characters.
+- ``VIDEX_API_KEY``: collector and browser key, at least 32 characters; or
+  ``VIDEX_API_KEY_FILE``: a file holding it (e.g. a Docker secret), trailing newline ignored.
 - ``VIDEX_PREVIEW_ACTIVE_KID``: key ID used to sign new preview tokens.
 - ``VIDEX_PREVIEW_KEYS_FILE``: JSON map of key ID to base64 secret (at least 32 bytes).
 
@@ -76,7 +77,7 @@ class Settings:
                 raise ConfigError(f"{name} is required")
             return value
 
-        api_key = required("VIDEX_API_KEY")
+        api_key = read_api_key(env)
         keys = load_preview_keys(Path(required("VIDEX_PREVIEW_KEYS_FILE")))
         try:
             port = int(env.get("VIDEX_PORT", "8000"))
@@ -107,6 +108,21 @@ class Settings:
             log_level=env.get("VIDEX_LOG_LEVEL", "INFO").upper(),
             log_file=Path(log_file) if log_file else None,
         )
+
+
+def read_api_key(env: Mapping[str, str]) -> str:
+    value = env.get("VIDEX_API_KEY", "")
+    key_file = env.get("VIDEX_API_KEY_FILE", "")
+    if value and key_file:
+        raise ConfigError("set only one of VIDEX_API_KEY and VIDEX_API_KEY_FILE")
+    if not key_file:
+        if not value:
+            raise ConfigError("VIDEX_API_KEY or VIDEX_API_KEY_FILE is required")
+        return value
+    try:
+        return Path(key_file).read_text(encoding="utf-8").rstrip("\r\n")
+    except OSError as exc:
+        raise ConfigError(f"VIDEX_API_KEY_FILE could not be read: {exc}") from exc
 
 
 def load_preview_keys(path: Path) -> dict[str, bytes]:
