@@ -111,6 +111,15 @@ def _short_size(value: int | None) -> str:
     return f"{size:.2f} TiB"
 
 
+def _bitrate(value: int | None) -> str:
+    """Compact bitrate for table cells."""
+    if not value:
+        return "—"
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.1f} Mbit/s"
+    return f"{value / 1000:.0f} kbit/s"
+
+
 def _timestamp(value: object) -> str:
     if isinstance(value, datetime):
         return format_timestamp(value).replace("T", " ")[:19] + " UTC"
@@ -141,6 +150,7 @@ _filters.update(
     short_duration=_short_duration,
     size=_size,
     short_size=_short_size,
+    bitrate=_bitrate,
     ts=_timestamp,
     pretty=_pretty,
 )
@@ -529,6 +539,50 @@ async def video_create(request: Request) -> Response:
     return see_other(f"/videos/{result['video_id']}")
 
 
+# Columns of the comparison panel that are marked where a file has the highest value.
+COMPARED = ("pixels", "bitrate", "size")
+
+
+def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] | None:
+    """Accepted files beside unreviewed ones, for deciding which to keep.
+
+    ``None`` unless the video has both kinds. Each file's highest values among those shown are
+    listed in ``best``; ties mark every file that shares the value, and a value nobody else has
+    to compare with is not marked.
+    """
+    accepted = [f for f in video_files if f.assessment in actions.ACCEPTED]
+    unreviewed = [f for f in video_files if f.assessment == "unreviewed"]
+    if not accepted or not unreviewed:
+        return None
+    shown = [*accepted, *unreviewed]
+
+    def values(f: Any) -> dict[str, int | None]:
+        pv = f.technical.primary_video
+        return {
+            "pixels": pv.width * pv.height if pv.width and pv.height else None,
+            "bitrate": f.technical.bitrate_bps,
+            "size": f.fingerprint.byte_size,
+        }
+
+    by_file = {f.id: values(f) for f in shown}
+    best: dict[int, list[str]] = {f.id: [] for f in shown}
+    for key in COMPARED:
+        known = [x for v in by_file.values() if (x := v[key])]
+        if len(known) < 2 or len(set(known)) < 2:
+            continue
+        top = max(known)
+        for fid, v in by_file.items():
+            if v[key] == top:
+                best[fid].append(key)
+    return {
+        "accepted": accepted,
+        "unreviewed": unreviewed,
+        "files": shown,
+        "best": best,
+        "names": {f.id: (q.filenames_of(session, f.id) or [""])[0] for f in shown},
+    }
+
+
 @router.get("/videos/{video_id}")
 async def video_page(request: Request, video_id: int) -> Response:
     user = await run_in_threadpool(require_user, request)
@@ -553,11 +607,13 @@ async def video_page(request: Request, video_id: int) -> Response:
         for ref in refs.items:
             if ref.kind != "assigned_file":
                 ref_names[ref.owner_id] = q.get_video(session, ref.owner_id).name
+        video_files = [s.file_summary(f) for f in files.files_of_video(session, video_id)]
         return {
             "video": detail,
             "names": names,
             "source": source,
-            "files": [s.file_summary(f) for f in files.files_of_video(session, video_id)],
+            "files": video_files,
+            "compare": _comparison(session, video_files),
             "references": refs.items,
             "ref_names": ref_names,
         }
@@ -1117,7 +1173,7 @@ async def file_assessment(request: Request, file_id: int) -> Response:
         command,
         lambda session: files.set_assessment(session, file_id, command),
     )
-    return see_other(f"/files/{file_id}")
+    return see_other(safe_back(form.get("back"), f"/files/{file_id}"))
 
 
 @router.post("/files/{file_id}/filenames")

@@ -11,6 +11,7 @@
     ("/files?assessment=unreviewed", counts.unreviewed, "Unreviewed files", "No assessment recorded yet."),
     ("/files?view=provisional", counts.provisional, "Provisional files", "Missing a full hash or size; merge when collected."),
     ("/files?view=needs_upgrade", counts.needs_upgrade, "Needs upgrade", "Kept for now; a better copy is wanted."),
+    ("/videos?files=to_compare", counts.to_compare, "Files to compare", "Videos with an unreviewed file beside a kept one."),
     ("/videos?source_missing=true", counts.clips_without_source, "Clips without source", "Clips whose source video is not recorded."),
   ] %}
   {% for href, count, label, hint in tiles %}

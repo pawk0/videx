@@ -50,6 +50,7 @@ VIDEO_FILE_FILTERS: dict[str, str] = {
     "no_accepted": "No kept file",
     "needs_upgrade": "Has a file needing upgrade",
     "unreviewed": "Has an unreviewed file",
+    "to_compare": "Unreviewed file beside a kept one",
 }
 
 _ORIGIN_FILE_COUNT = (
@@ -242,7 +243,7 @@ def browse_videos(
     return BrowsePage([s.video_summary(v) for v in rows], total, page, listing.per_page)
 
 
-def _filter_video_files(stmt: Select[Video], file_filter: str | None) -> Select[Video]:
+def _filter_video_files[T](stmt: Select[T], file_filter: str | None) -> Select[T]:
     def having(*conditions: Any) -> Any:
         return exists().where(File.video_id == Video.id, *conditions)
 
@@ -255,6 +256,10 @@ def _filter_video_files(stmt: Select[Video], file_filter: str | None) -> Select[
             return stmt.where(having(), ~having(File.assessment.in_(_ACCEPTED)))
         case "needs_upgrade" | "unreviewed":
             return stmt.where(having(File.assessment == file_filter))
+        case "to_compare":
+            return stmt.where(
+                having(File.assessment == "unreviewed"), having(File.assessment.in_(_ACCEPTED))
+            )
         case _:
             return stmt
 
@@ -421,6 +426,7 @@ class AttentionCounts:
     provisional: int
     needs_upgrade: int
     clips_without_source: int
+    to_compare: int
 
 
 def attention_counts(session: Session) -> AttentionCounts:
@@ -437,6 +443,7 @@ def attention_counts(session: Session) -> AttentionCounts:
         clips_without_source=_count(
             session, filter_videos(select(Video.id), None, None, source_missing=True)
         ),
+        to_compare=_count(session, _filter_video_files(select(Video.id), "to_compare")),
     )
 
 

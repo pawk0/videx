@@ -12,13 +12,14 @@
 
 <h2>Files</h2>
 <table>
-  <thead><tr><th>File</th><th>Assessment</th><th>Resolution</th><th>Codec</th><th>Duration</th><th>Size</th><th>Flaws</th><th></th></tr></thead>
+  <thead><tr><th>File</th><th>Assessment</th><th>Resolution</th><th>Bitrate</th><th>Codec</th><th>Duration</th><th>Size</th><th>Flaws</th><th></th></tr></thead>
   <tbody>
   {% for f in files %}
   <tr class="a-{{ f.assessment }}">
     <td><a href="/files/{{ f.id }}">#{{ f.id }}</a>{% if f.is_provisional %} <span class="tag">provisional</span>{% endif %}</td>
     <td>{{ f.assessment }}</td>
     <td>{% if f.technical.primary_video.width %}{{ f.technical.primary_video.width }}×{{ f.technical.primary_video.height }}{% endif %}</td>
+    <td class="nowrap">{{ f.technical.bitrate_bps | bitrate }}</td>
     <td>{{ f.technical.primary_video.video_codec or "" }}</td>
     <td>{{ f.technical.duration_us | short_duration }}</td>
     <td>{{ f.fingerprint.byte_size | size }}</td>
@@ -30,9 +31,56 @@
       </form>
     </td>
   </tr>
-  {% else %}<tr><td colspan="8" class="muted">No files assigned.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="9" class="muted">No files assigned.</td></tr>{% endfor %}
   </tbody>
 </table>
+
+{% if compare %}
+<section class="panel compare" id="compare">
+  <h2>Compare</h2>
+  <p class="muted">Unreviewed files beside the accepted ones. ▲ marks the highest value; higher is not always better, so check before deciding.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th></th>{% for f in compare.files %}<th><a href="/files/{{ f.id }}">#{{ f.id }}</a> <span class="pill a-{{ f.assessment }}">{{ f.assessment }}</span></th>{% endfor %}</tr></thead>
+    <tbody>
+      {% set best = compare.best %}
+      <tr><th>Filename</th>{% for f in compare.files %}<td class="wrap"><code>{{ compare.names[f.id] or "—" }}</code></td>{% endfor %}</tr>
+      <tr><th>Resolution</th>{% for f in compare.files %}{% set pv = f.technical.primary_video %}<td class="{{ 'best' if 'pixels' in best[f.id] }}">{% if pv.width %}{{ pv.width }}×{{ pv.height }}{% else %}—{% endif %}{% if 'pixels' in best[f.id] %} ▲{% endif %}</td>{% endfor %}</tr>
+      <tr><th>Bitrate</th>{% for f in compare.files %}<td class="{{ 'best' if 'bitrate' in best[f.id] }}">{{ f.technical.bitrate_bps | bitrate }}{% if 'bitrate' in best[f.id] %} ▲{% endif %}</td>{% endfor %}</tr>
+      <tr><th>Codec</th>{% for f in compare.files %}<td>{{ f.technical.primary_video.video_codec or "—" }}</td>{% endfor %}</tr>
+      <tr><th>Scan</th>{% for f in compare.files %}<td>{{ f.technical.primary_video.scan_type or "unknown" }}</td>{% endfor %}</tr>
+      <tr><th>Duration</th>{% for f in compare.files %}<td>{{ f.technical.duration_us | short_duration }}</td>{% endfor %}</tr>
+      <tr><th>Size</th>{% for f in compare.files %}<td class="{{ 'best' if 'size' in best[f.id] }}">{{ f.fingerprint.byte_size | short_size }}{% if 'size' in best[f.id] %} ▲{% endif %}</td>{% endfor %}</tr>
+      <tr><th>Flaws</th>{% for f in compare.files %}<td class="wrap">{{ f.flaws or "—" }}</td>{% endfor %}</tr>
+      <tr><th>Decide</th>
+        {% for f in compare.files %}
+        <td>
+          {% if f.assessment == "unreviewed" %}
+          <div class="decide">
+            {% for old in compare.accepted %}
+            <form method="post" action="/actions/preview" class="inline">
+              {{ hidden(user) }}
+              <input type="hidden" name="action" value="replace"><input type="hidden" name="file_id" value="{{ old.id }}">
+              <input type="hidden" name="replacement_file_id" value="{{ f.id }}"><input type="hidden" name="back" value="/videos/{{ video.id }}">
+              <button type="submit" class="small">Keep #{{ f.id }}, reject #{{ old.id }}…</button>
+            </form>
+            {% endfor %}
+            <form method="post" action="/files/{{ f.id }}/assessment" class="inline">
+              {{ hidden(user, f.revision) }}
+              <input type="hidden" name="assessment" value="rejected"><input type="hidden" name="back" value="/videos/{{ video.id }}#compare">
+              <button type="submit" class="small danger">Reject #{{ f.id }}</button>
+            </form>
+          </div>
+          {% endif %}
+        </td>
+        {% endfor %}
+      </tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="muted small">“Keep …, reject …” opens a preview of every status change before anything is saved. To keep both, set the new file's assessment on its own page.</p>
+</section>
+{% endif %}
 
 <h2>Components</h2>
 <form method="post" action="/videos/{{ video.id }}/components">

@@ -8,10 +8,19 @@
   {% if video %}Video: <a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% else %}<span class="muted">Unidentified (no video assigned)</span>{% endif %}
   · Revision {{ file.revision }}
 </p>
+{% if not video %}
+<div class="current-name">
+  {% if file.filenames %}<code class="wrap">{{ file.filenames[0] }}</code>
+  {% if file.filenames | length > 1 %}<details><summary class="muted">{{ file.filenames | length - 1 }} more name{{ "" if file.filenames | length == 2 else "s" }}</summary>
+    <ul>{% for n in file.filenames[1:] %}<li><code class="wrap">{{ n }}</code></li>{% endfor %}</ul></details>{% endif %}
+  {% else %}<span class="muted">No filename recorded.</span>{% endif %}
+  <p class="muted">{{ file.technical.duration_us | duration }}{% if pv.width %} · {{ pv.width }}×{{ pv.height }}{% endif %} · {{ file.fingerprint.byte_size | size }}</p>
+</div>
+{% endif %}
 
 {% if position %}
 <nav class="queue panel" aria-label="Unidentified files, one by one">
-  <strong>Unidentified{% if position.index %} · {{ position.index }} of {{ position.total }}{% else %} · {{ position.total }} left{% endif %}</strong>
+  <strong>Unidentified · {{ position.total }} left</strong>
   {% if position.previous_id %}<a href="{{ query_url('/files/' ~ position.previous_id, queue) }}">‹ Prev</a>{% else %}<span class="muted">‹ Prev</span>{% endif %}
   {% if position.next_id %}<a href="{{ query_url('/files/' ~ position.next_id, queue) }}">{{ "Skip" if position.index else "Next" }} ›</a>
   {% elif position.total %}<span class="muted">End of the list</span>
@@ -73,7 +82,7 @@
       <label>Existing video {{ picker("video_id", "videos", required=True) }}</label>
       <button type="submit">Assign</button>
     </form>
-    <form method="post" action="/files/{{ file.id }}/assign-new" class="inline">
+    <form method="post" action="/files/{{ file.id }}/assign-new" class="inline new-video">
       {{ hidden(user, file.revision) }}{{ queue_fields(queue) }}
       <label>New video <input name="name" value="{{ new_video_name }}" required></label>
       <button type="submit">Create and assign</button>

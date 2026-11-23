@@ -4,7 +4,16 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from server_helpers import API_KEY, Api, Clock, fingerprint, make_settings, technical
+from server_helpers import (
+    API_KEY,
+    HASH_A,
+    HASH_B,
+    Api,
+    Clock,
+    fingerprint,
+    make_settings,
+    technical,
+)
 from videx_server.app import build_services, create_app
 from videx_server.services.context import Services
 
@@ -288,7 +297,9 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     assert "Review one by one" not in client.get("/files").text
 
     page = client.get(f"/files/{b}?queue=unidentified&q=clip").text
-    assert "Unidentified · 2 of 4" in page
+    assert "Unidentified · 4 left" in page
+    assert '<code class="wrap">clip b.mkv</code>' in page  # The filename sits under the title.
+    assert 'class="inline new-video"' in page
     assert f'href="/files/{a}?queue=unidentified&amp;q=clip">' in page  # Prev
     assert f'href="/files/{c}?queue=unidentified&amp;q=clip">' in page  # Skip
     plain = client.get(f"/files/{b}").text  # Without the queue parameters: no bar.
@@ -308,7 +319,7 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     after = post(f"/files/{b}/assign", b, video_id=str(video), **queue)
     assert after == f"/files/{c}?queue=unidentified&q=clip&done={b}"
     page = client.get(after).text
-    assert "Unidentified · 2 of 3" in page  # b dropped out; c took its place.
+    assert "Unidentified · 3 left" in page  # b dropped out; c took its place.
     assert f"#{b}</a> assigned to" in page
     assert f'value="/files/{b}?queue=unidentified&amp;q=clip"' in page  # Undo returns to b.
 
@@ -385,3 +396,78 @@ def test_video_merge_preview_and_confirm(client: TestClient, api: Api) -> None:
     assert confirmed.status_code == 303
     assert confirmed.headers["location"] == f"/videos/{survivor}"
     assert api.file(file_id)["video_id"] == survivor
+
+
+def test_video_page_compares_unreviewed_with_kept(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="V")["video_id"]
+    kept = api.mutate(
+        "POST",
+        "/files",
+        fingerprint=fingerprint(HASH_A, 5000),
+        technical={**technical(width=1920, height=1080), "bitrate_bps": 8_000_000},
+        filenames=["v 1080p.mkv"],
+        video_id=video,
+        assessment="kept",
+    )["file_id"]
+    worse = api.mutate(
+        "POST",
+        "/files",
+        fingerprint=fingerprint(HASH_B, 1000),
+        technical={**technical(width=854, height=480), "bitrate_bps": 900_000},
+        filenames=["v 480p.mp4"],
+        video_id=video,
+    )["file_id"]
+    csrf = sign_in(client)
+
+    home = client.get("/").text
+    assert 'href="/videos?files=to_compare"' in home
+    listed = client.get("/videos?files=to_compare").text
+    assert f'href="/videos/{video}"' in listed
+
+    page = client.get(f"/videos/{video}").text
+    assert 'id="compare"' in page
+    assert "8.0 Mbit/s" in page and "900 kbit/s" in page
+    assert re.search(r'class="best">1920.1080 ▲', page)
+    assert f"Keep #{worse}, reject #{kept}" in page
+    assert f"Reject #{worse}" in page
+
+    # Rejecting the worse file returns to the video, and the panel is gone.
+    response = client.post(
+        f"/files/{worse}/assessment",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "expected_revision": str(api.file(worse)["revision"]),
+            "assessment": "rejected",
+            "back": f"/videos/{video}#compare",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/videos/{video}#compare"
+    assert api.file(worse)["assessment"] == "rejected"
+    assert 'id="compare"' not in client.get(f"/videos/{video}").text
+    assert f'href="/videos/{video}"' not in client.get("/videos?files=to_compare").text
+
+    # Keeping the new file goes through the replace preview with both files filled in.
+    better = api.mutate(
+        "POST",
+        "/files",
+        fingerprint=fingerprint("c3" * 32, 9000),
+        filenames=["v 4k.mkv"],
+        video_id=video,
+    )["file_id"]
+    page = client.get(f"/videos/{video}").text
+    assert f'name="replacement_file_id" value="{better}"' in page
+    preview = client.post(
+        "/actions/preview",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "action": "replace",
+            "file_id": str(kept),
+            "replacement_file_id": str(better),
+            "back": f"/videos/{video}",
+        },
+    )
+    assert preview.status_code == 200, preview.text

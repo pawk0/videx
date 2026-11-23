@@ -110,3 +110,17 @@ th.select, td.select { width: 1.5rem; padding-right: 0; }
 .pill.a-kept { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
 .pill.a-needs_upgrade, .pill.a-unreviewed { border-color: color-mix(in srgb, var(--warn) 50%, var(--line)); color: var(--warn); }
 .pill.a-rejected, .pill.a-superseded { color: var(--muted); }
+.current-name { margin: -.5rem 0 1rem; }
+.current-name > code { font-size: 1.05rem; }
+.current-name details { margin-top: .2rem; }
+.current-name summary { cursor: pointer; font-size: .9rem; }
+.current-name ul { margin: .2rem 0; }
+.current-name p { margin: .2rem 0 0; }
+.actions form.new-video { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: center; }
+.actions form.new-video label { flex: 1; display: flex; gap: .5rem; align-items: center; min-width: min(100%, 280px); }
+.actions form.new-video input[name="name"] { flex: 1; min-width: 0; }
+.compare h2 { margin-top: 0; }
+.compare .scroll { overflow-x: auto; }
+.compare th[scope], .compare tbody th { white-space: nowrap; }
+.compare td.best { font-weight: 600; }
+.decide { display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; }
