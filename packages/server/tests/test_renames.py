@@ -85,17 +85,19 @@ def test_full_rename_flow_and_restore(api: Api) -> None:
     assert [r["filename"] for r in restorable] == sorted(["Show.mkv", new])
 
 
-def test_normal_rename_ineligible_and_stale(api: Api) -> None:
+def test_normal_rename_any_assessment_and_stale(api: Api) -> None:
     file_id = setup_file(api, assessment="unreviewed")
+    plan = rename_preview(api, file_id, "Show.mkv")
+    assert plan["status"] == "ready"
+    assert "[vx-v" in plan["proposal"]["new_filename"]
+    # Assessment does not affect the proposal, so changing it leaves the preview valid.
+    api.mutate("POST", f"/files/{file_id}/assessment", expected_revision=1, assessment="rejected")
+    assert check(api, plan["preview_token"]).status_code == 200
+    api.mutate("PATCH", f"/files/{file_id}", expected_revision=2, video_id=None)
+    assert error_code(check(api, plan["preview_token"])) == "preview_stale"
     blocked = rename_preview(api, file_id, "Show.mkv")
     assert blocked["status"] == "blocked"
-    assert blocked["proposal"]["blockers"][0]["code"] == "assessment_ineligible"
-    api.mutate("POST", f"/files/{file_id}/assessment", expected_revision=1, assessment="kept")
-    plan = rename_preview(api, file_id, "Show.mkv")
-    api.mutate(
-        "POST", f"/files/{file_id}/assessment", expected_revision=2, assessment="needs_upgrade"
-    )
-    assert error_code(check(api, plan["preview_token"])) == "preview_stale"
+    assert blocked["proposal"]["blockers"][0]["code"] == "video_unassigned"
 
 
 def test_encountered_name_is_not_restorable(api: Api) -> None:

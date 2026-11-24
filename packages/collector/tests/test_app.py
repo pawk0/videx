@@ -10,6 +10,8 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
 
 from videx_collector import app
 from videx_collector.credentials import KeyStore
+from videx_collector.hashing import HashResult, LocalSnapshot
+from videx_collector.trashing import RejectedCheck, TrashItem
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import SettingsDialog
 from videx_collector.ui.main_window import (
@@ -18,6 +20,7 @@ from videx_collector.ui.main_window import (
     format_bytes,
     format_duration,
 )
+from videx_contracts.common import Fingerprint
 
 
 def test_entry_point_is_importable() -> None:
@@ -156,3 +159,41 @@ def test_fit_columns_resizes_to_contents(tmp_path: Path) -> None:
     window.table.setColumnWidth(0, 20)
     window.fit_columns()
     assert window.table.columnWidth(0) > 100
+
+
+def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = QApplication.instance() or QApplication([])
+    gone, changed = tmp_path / "gone.mkv", tmp_path / "changed.mkv"
+    for path in (gone, changed):
+        path.write_bytes(b"1")
+    trashed: list[Path] = []
+
+    def trash(path: Path) -> bool:
+        trashed.append(path)
+        return True
+
+    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
+    window = MainWindow(KeyStore(backend=Keyring()), settings, trash=trash)
+    window.add_paths([gone, changed])
+    snapshots = {p: LocalSnapshot.of(p) for p in (gone, changed)}
+    changed.write_bytes(b"22")
+    fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
+    check = RejectedCheck(
+        rejected=[
+            TrashItem(p, n, HashResult(fingerprint, snapshots[p]))
+            for n, p in enumerate((gone, changed), 1)
+        ],
+        not_rejected=2,
+    )
+
+    def yes(*_args: object) -> QMessageBox.StandardButton:
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", yes)
+    window.confirm_trash(check)
+    assert trashed == [gone]
+    assert [i.path for i in window.items] == [changed]
+    assert "Moved 1 rejected file(s)" in window.status.text()
+    assert "changed.mkv" in window.status.text()

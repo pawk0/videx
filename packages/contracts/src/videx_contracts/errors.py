@@ -37,7 +37,6 @@ type ErrorCode = Literal[
 
 # Preview blocker and warning codes.
 type BlockerCode = Literal[
-    "assessment_ineligible",
     "video_unassigned",
     "fingerprint_mismatch",
     "identity_tag_ambiguous",

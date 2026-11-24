@@ -14,6 +14,7 @@ from videx_collector.client import UncertainOutcome, VidexClient
 from videx_collector.collecting import collect_one, resolve_review
 from videx_collector.inspection import Inspection
 from videx_collector.renaming import RenameItem, preview_item, report_pending, run_batch
+from videx_collector.trashing import TrashItem, find_rejected, move_to_trash
 from videx_contracts.api.commands import AssessmentSet, VideoCreate
 from videx_contracts.api.previews import CollectionOrigin, Resolution
 from videx_contracts.common import OriginInput, PrimaryVideo, TechnicalMetadata
@@ -264,3 +265,44 @@ def test_cancelled_collection_leaves_the_file_queued(
     item = collect_one(client, path, cancelled=lambda: True)
     assert item.state == "queued" and item.result is None and item.command is None
     assert "Cancelled" in item.message
+
+
+def test_trash_only_rejected_and_unchanged_files(
+    tmp_path: Path, server: TestClient, client: VidexClient, inspected: list[str]
+) -> None:
+    del inspected
+    items: list[TrashItem] = []
+    for n, name in enumerate(["Rejected.mkv", "Kept.mkv", "Changed.mkv"]):
+        path = tmp_path / name
+        path.write_bytes(bytes([n]) * 4096)
+        collected = collect_one(client, path)
+        assert collected.result is not None and collected.hashed is not None
+        items.append(TrashItem(path, collected.result.file_id, collected.hashed))
+        assessment = "kept" if name == "Kept.mkv" else "rejected"
+        post(
+            server,
+            f"/files/{collected.result.file_id}/assessment",
+            to_wire(
+                AssessmentSet(
+                    operation_id=str(uuid.uuid4()), expected_revision=1, assessment=assessment
+                )
+            ),
+        )
+
+    check = find_rejected(client, items)
+    assert [i.path.name for i in check.rejected] == ["Rejected.mkv", "Changed.mkv"]
+    assert check.not_rejected == 1 and not check.errors
+
+    trashed: list[Path] = []
+
+    def trash(path: Path) -> bool:
+        trashed.append(path)
+        return True
+
+    (tmp_path / "Changed.mkv").write_bytes(b"\xff" * 10)
+    rejected, changed = check.rejected
+    assert move_to_trash(rejected, trash) is None
+    assert move_to_trash(changed, trash) is not None
+    assert trashed == [tmp_path / "Rejected.mkv"]
+    # The catalog keeps the record.
+    assert client.file(rejected.file_id).assessment == "rejected"

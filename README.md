@@ -64,4 +64,4 @@ Database migrations run automatically at startup. Open the server URL in a brows
 
 `uv run videx-collector` opens the desktop app. Enter the server URL and API key under **Settings**; the key is saved in the system credential store when one is available, otherwise only for the current session. Media inspection uses `ffprobe` from [FFmpeg](https://ffmpeg.org/) (on `PATH`, or set its location in Settings); without it, files are still fingerprinted and saved without technical metadata.
 
-Workflow: add files or folders (drag and drop works), **Collect** to hash, inspect, and save them, assign and assess them in the browser catalog, then select them in the collector and choose **Rename…** to preview and apply identity-tag renames.
+Workflow: add files or folders (drag and drop works), **Collect** to hash, inspect, and save them, assign and assess them in the browser catalog, then select them in the collector and choose **Rename…** to preview and apply identity-tag renames. **Trash rejected…** moves the selected files (or all listed ones) that the catalog marks as rejected to the Recycle Bin, after confirmation; their catalog records stay.

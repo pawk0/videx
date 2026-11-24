@@ -346,7 +346,7 @@ Renaming is optional and requires a preview. The original descriptive name is re
 
 Established behavior:
 
-- Only kept and needs-upgrade files are eligible for normal tag-generating renames, after video assignment and full-hash verification. Skip unreviewed, superseded, and rejected files for that operation. Explicit filename restoration is a separate action described below.
+- Any file assigned to a video is eligible for normal tag-generating renames after full-hash verification, whatever its assessment. Tagging unreviewed, superseded, and rejected files too makes them easy to find again, for example to move or delete them after review. Explicit filename restoration is a separate action described below.
 - Identify both the video and the particular file through an identity tag.
 - Support resolution and codec labels, including the accepted display conventions AV1/x265/x264.
 - Add `[vertical]` for vertical video and `[clip]` for clips.
@@ -367,7 +367,7 @@ Catalog edits never trigger immediate renaming. Their effects appear only when t
 
 For both normal renaming and filename restoration, retain a temporary snapshot of the local file's filesystem identity, byte size, and modification time from full-hash verification. Immediately before each local rename, compare the current attributes with that snapshot. If an attribute changed, the file disappeared, or the check cannot be completed, skip that file and require fresh collection or verification and a newly approved preview. Do not routinely hash unchanged files a second time. The snapshot stays in collector memory and is not stored in the catalog.
 
-Before a normal rename, also recheck the catalog values used for eligibility and the proposed tags, including video assignment, assessment, clip classification, and relevant technical metadata. A change invalidates that file's preview; recalculate it and require confirmation before proceeding. For restoration, recheck that the file record and selected historical filename are still valid; assessment changes alone do not block restoration. If the server cannot confirm the relevant state, do not perform the local rename.
+Before a normal rename, also recheck the catalog values used for eligibility and the proposed tags, including video assignment, clip classification, and relevant technical metadata. Assessment changes do not invalidate a normal rename preview. A change invalidates that file's preview; recalculate it and require confirmation before proceeding. For restoration, recheck that the file record and selected historical filename are still valid; assessment changes alone do not block restoration. If the server cannot confirm the relevant state, do not perform the local rename.
 
 These are lightweight checks, not a guarantee against concurrent edits. Changes that preserve all checked filesystem attributes, or occur after the final check, may go undetected. This limitation is accepted for the initial version; mandatory repeat hashing and file locking are not required.
 
@@ -422,7 +422,19 @@ Provide an explicit restoration action:
 4. If the destination name is occupied or invalid, warn and skip without overwriting.
 5. Report and record the successful restoration using the same [reporting sequence](#atomicity-and-connection-failures) and [retention rules](#origins-and-filenames) as a normal rename.
 
-Restoration is allowed regardless of current assessment status, including rejected or superseded. It restores the chosen historical name rather than regenerating tags; the kept/needs-upgrade restriction applies only to normal tag-generating renames.
+Restoration is allowed regardless of current assessment status, including rejected or superseded. It restores the chosen historical name rather than regenerating tags, and unlike a normal rename does not require video assignment.
+
+### Removing rejected files
+
+The collector can move selected local copies of rejected files to the system trash (the Recycle Bin on Windows), so cleaning up after review does not require finding each file by hand:
+
+1. Only files hashed and saved in the current collector session are considered.
+2. Ask the catalog for each file's current assessment; only files that are rejected now are offered.
+3. List them and require confirmation.
+4. Immediately before moving each file, compare its filesystem identity, size, and modification time with the snapshot from hashing; skip a file that changed or disappeared.
+5. Move it to the trash, never delete it permanently.
+
+This is a local action only. Nothing is reported to the server: the catalog keeps the file record, its rejected assessment, and its history, as for any file deleted from disk.
 
 ## Catalog views
 

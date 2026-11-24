@@ -121,17 +121,14 @@ def plan_rename(session: Session, request: RenamePreviewRequest, naming: NamingC
     state = {
         **identity_state,
         "video_id": file.video_id,
-        "assessment": file.assessment,
         "clip_classification": None if video is None else video.clip_classification,
         "metadata": [file.width, file.height, file.scan_type, file.video_codec],
         "naming_config": naming.digest,
         "min_prefix_length": min_prefix,
     }
+    # Any assessment is eligible: tagging unreviewed and rejected files too makes them easy to
+    # find again, to move or delete after review.
     blockers: list[JsonValue] = []
-    if file.assessment not in ("kept", "needs_upgrade"):
-        blockers.append(
-            blocked("assessment_ineligible", "Only kept and needs-upgrade files are renamed.")
-        )
     if video is None:
         blockers.append(blocked("video_unassigned", "Assign the file to a video first."))
     if blockers or video is None:

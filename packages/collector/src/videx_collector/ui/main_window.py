@@ -1,4 +1,4 @@
-"""Main collector window: select files, collect, review, rename."""
+"""Main collector window: select files, collect, review, rename, trash rejected files."""
 
 import json
 import os
@@ -13,7 +13,16 @@ from pathlib import Path
 from typing import cast, override
 
 from pydantic import ValidationError
-from PySide6.QtCore import QByteArray, QPoint, QSettings, QStringListModel, Qt, QThreadPool, QUrl
+from PySide6.QtCore import (
+    QByteArray,
+    QFile,
+    QPoint,
+    QSettings,
+    QStringListModel,
+    Qt,
+    QThreadPool,
+    QUrl,
+)
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -58,6 +67,7 @@ from videx_collector.collecting import (
 )
 from videx_collector.credentials import KeyStore
 from videx_collector.renaming import RenameItem
+from videx_collector.trashing import RejectedCheck, Trash, TrashItem, find_rejected, move_to_trash
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
 from videx_contracts.api.previews import CollectionOrigin
@@ -98,6 +108,16 @@ VIDEO_FILE_FILTER = (
 RECENT_ORIGINS_LIMIT = 20
 ITEM_INDEX_ROLE = Qt.ItemDataRole.UserRole
 STOP_WAIT_MS = 35_000  # Longer than the HTTP timeout, so an in-flight save can finish.
+TRASH_NAME = "Recycle Bin" if sys.platform == "win32" else "Trash"
+CONFIRM_LIST_LIMIT = 15
+
+
+def system_trash(path: Path) -> bool:
+    # PySide6 6.12 returns a bool, though its stubs declare (bool, path in trash).
+    result: object = QFile.moveToTrash(str(path))
+    if isinstance(result, tuple):
+        return bool(cast(tuple[object, ...], result)[0])
+    return bool(result)
 
 
 def suggestions_tooltip(suggestions: list[Suggestion]) -> str:
@@ -190,8 +210,14 @@ class Refreshed:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, keys: KeyStore | None = None, settings: QSettings | None = None) -> None:
+    def __init__(
+        self,
+        keys: KeyStore | None = None,
+        settings: QSettings | None = None,
+        trash: Trash = system_trash,
+    ) -> None:
         super().__init__()
+        self.trash = trash
         self.setWindowTitle("Videx Collector")
         self.setAcceptDrops(True)
         self.settings = settings or QSettings("Videx", "Collector")
@@ -249,6 +275,12 @@ class MainWindow(QMainWindow):
         self.rename_button.clicked.connect(self.rename_selected)
         self.restore_button = QPushButton("Restore name…")
         self.restore_button.clicked.connect(self.restore_selected)
+        self.trash_button = QPushButton("Trash rejected…")
+        self.trash_button.setToolTip(
+            f"Move the selected files (or all, if none are selected) that the catalog marks as "
+            f"rejected to the {TRASH_NAME}. The catalog keeps their records."
+        )
+        self.trash_button.clicked.connect(self.trash_rejected)
         self.refresh_button = QPushButton("Refresh status")
         self.refresh_button.setToolTip(
             "Ask the catalog again about collected files, without reading them again."
@@ -312,6 +344,7 @@ class MainWindow(QMainWindow):
             self.retry_button,
             self.rename_button,
             self.restore_button,
+            self.trash_button,
             self.refresh_button,
             self.open_button,
         ):
@@ -582,6 +615,9 @@ class MainWindow(QMainWindow):
         rename = menu.addAction("Rename…")
         rename.setEnabled(not self.running and any(i.state == "saved" for i in selected))
         rename.triggered.connect(self.rename_selected)
+        trash = menu.addAction(f"Move to {TRASH_NAME} if rejected…")
+        trash.setEnabled(not self.running and any(i.state == "saved" for i in selected))
+        trash.triggered.connect(self.trash_rejected)
         menu.addSeparator()
         self.remove_action.setEnabled(not self.running)
         menu.addAction(self.remove_action)
@@ -611,6 +647,7 @@ class MainWindow(QMainWindow):
             self.retry_button,
             self.rename_button,
             self.restore_button,
+            self.trash_button,
             self.refresh_button,
             self.origin_kind,
             self.origin_value,
@@ -919,6 +956,84 @@ class MainWindow(QMainWindow):
                     item.path = rename.renamed_to
                     item.message = f"Renamed to {rename.renamed_to.name}"
         self.refresh_table()
+
+    # ------------------------------------------------------------ trashing rejected files
+
+    def trash_rejected(self) -> None:
+        """Move files the catalog marks as rejected to the system trash, after confirmation."""
+        candidates = [
+            TrashItem(item.path, item.result.file_id, item.hashed)
+            for item in self.selected_items() or self.items
+            if item.state == "saved" and item.result is not None and item.hashed is not None
+        ]
+        if not candidates:
+            QMessageBox.information(
+                self, "Videx", "Collect files first; only saved files can be checked."
+            )
+            return
+        client = self.client()
+        if client is None:
+            return
+        self._busy(True, cancellable=True)
+        cancelled = self.cancel_event.is_set
+        self.status.setText(f"Checking {len(candidates)} file(s) in the catalog…")
+
+        def work(_: Callable[[object], None]) -> object:
+            try:
+                return find_rejected(client, candidates, cancelled)
+            finally:
+                client.close()
+
+        def done(value: object) -> None:
+            self._busy(False)
+            assert isinstance(value, RejectedCheck)
+            self.confirm_trash(value)
+
+        def failed(error: str) -> None:
+            self._busy(False)
+            self.status.setText(f"Check stopped: {error}")
+
+        tasks.start(work, done, failed)
+
+    def confirm_trash(self, check: RejectedCheck) -> None:
+        notes: list[str] = []
+        if check.not_rejected:
+            notes.append(f"{check.not_rejected} file(s) not rejected are left alone.")
+        if check.errors:
+            notes.append(f"Could not check: {'; '.join(check.errors[:3])}")
+        if not check.rejected:
+            self.status.setText(" ".join(["No rejected files to move.", *notes]))
+            return
+        names = [item.path.name for item in check.rejected[:CONFIRM_LIST_LIMIT]]
+        if len(check.rejected) > CONFIRM_LIST_LIMIT:
+            names.append(f"… and {len(check.rejected) - CONFIRM_LIST_LIMIT} more")
+        answer = QMessageBox.question(
+            self,
+            "Videx",
+            f"Move {len(check.rejected)} rejected file(s) to the {TRASH_NAME}?\n\n"
+            + "\n".join(names)
+            + "\n\nThe catalog keeps their records. "
+            + " ".join(notes),
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self.status.setText("Nothing moved.")
+            return
+        moved: set[Path] = set()
+        problems: list[str] = []
+        for item in check.rejected:
+            problem = move_to_trash(item, self.trash)
+            if problem is None:
+                moved.add(item.path)
+            else:
+                problems.append(f"{item.path.name}: {problem}")
+        self.items = [i for i in self.items if i.path not in moved]
+        self.refresh_table()
+        message = f"Moved {len(moved)} rejected file(s) to the {TRASH_NAME}."
+        if problems:
+            message += f" Not moved: {'; '.join(problems[:3])}"
+            if len(problems) > 3:
+                message += f" (and {len(problems) - 3} more)"
+        self.status.setText(message)
 
     # ------------------------------------------------------------ catalog links
 
