@@ -55,7 +55,7 @@
 {% set decided = query_url('/videos/' ~ video.id, queue, advance=1) if queue else '/videos/' ~ video.id ~ '#compare' %}
 <section class="panel compare" id="compare">
   <h2>Compare</h2>
-  <p class="muted">Unreviewed files beside the accepted ones. ▲ marks the highest value; higher is not always better, so check before deciding.</p>
+  <p class="muted">{{ "Unreviewed files beside the accepted ones." if compare.accepted else "Unreviewed files, none accepted yet." }} ▲ marks the highest value; higher is not always better, so check before deciding.</p>
   <div class="scroll">
   <table>
     <thead><tr><th></th>{% for f in compare.files %}<th><a href="/files/{{ f.id }}">#{{ f.id }}</a> <span class="pill a-{{ f.assessment }}">{{ f.assessment }}</span></th>{% endfor %}</tr></thead>
@@ -82,6 +82,16 @@
               <button type="submit" class="small">Keep #{{ f.id }}, reject #{{ old.id }}…</button>
             </form>
             {% endfor %}
+            {% if not compare.accepted %}
+            {% set others = compare.unreviewed | rejectattr("id", "equalto", f.id) | list %}
+            <form method="post" action="/videos/{{ video.id }}/keep" class="inline">
+              {{ hidden(user) }}
+              <input type="hidden" name="keep" value="{{ f.id }}:{{ f.revision }}">
+              {% for o in others %}<input type="hidden" name="reject" value="{{ o.id }}:{{ o.revision }}">{% endfor %}
+              <input type="hidden" name="back" value="{{ decided }}">
+              <button type="submit" class="small">Keep #{{ f.id }}, reject {% if others | length == 1 %}#{{ others[0].id }}{% else %}the others{% endif %}</button>
+            </form>
+            {% endif %}
             <form method="post" action="/files/{{ f.id }}/assessment" class="inline">
               {{ hidden(user, f.revision) }}
               <input type="hidden" name="assessment" value="rejected"><input type="hidden" name="back" value="{{ decided }}">
@@ -95,7 +105,11 @@
     </tbody>
   </table>
   </div>
+  {% if compare.accepted %}
   <p class="muted small">“Keep …, reject …” opens a preview of every status change before anything is saved. To keep both, set the new file's assessment on its own page.</p>
+  {% else %}
+  <p class="muted small">“Keep …, reject …” marks one file kept and the other unreviewed files rejected. To keep several, set each file's assessment on its own page.</p>
+  {% endif %}
 </section>
 {% endif %}
 

@@ -51,9 +51,17 @@ def _has_file(*conditions: Any) -> Any:
     return exists().where(File.video_id == Video.id, *conditions)
 
 
-# A video with an unreviewed file beside an accepted one: a decision to make.
+_UNREVIEWED_COUNT = (
+    select(func.count(File.id))
+    .where(File.video_id == Video.id, File.assessment == "unreviewed")
+    .correlate(Video)
+    .scalar_subquery()
+)
+# A video with an unreviewed file beside an accepted one, or with several unreviewed files and
+# none accepted yet: a decision to make.
 _TO_COMPARE = and_(
-    _has_file(File.assessment == "unreviewed"), _has_file(File.assessment.in_(_ACCEPTED))
+    _has_file(File.assessment == "unreviewed"),
+    or_(_has_file(File.assessment.in_(_ACCEPTED)), _UNREVIEWED_COUNT > 1),
 )
 VIDEO_FILE_FILTERS: dict[str, str] = {
     "none": "Without files",
@@ -61,7 +69,7 @@ VIDEO_FILE_FILTERS: dict[str, str] = {
     "no_accepted": "No kept file",
     "needs_upgrade": "Has a file needing upgrade",
     "unreviewed": "Has an unreviewed file",
-    "to_compare": "Unreviewed file beside a kept one",
+    "to_compare": "Files to compare",
 }
 
 _ORIGIN_FILE_COUNT = (

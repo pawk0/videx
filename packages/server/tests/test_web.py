@@ -1,6 +1,7 @@
 import re
 import uuid
 from pathlib import Path
+from typing import Any
 
 from fastapi.testclient import TestClient
 
@@ -471,6 +472,65 @@ def test_video_page_compares_unreviewed_with_kept(client: TestClient, api: Api) 
         },
     )
     assert preview.status_code == 200, preview.text
+
+
+def test_video_page_compares_unreviewed_files_with_each_other(client: TestClient, api: Api) -> None:
+    def add(video: int, n: int, assessment: str = "unreviewed") -> int:
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            filenames=[f"f{n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    video = api.mutate("POST", "/videos", name="Fresh")["video_id"]
+    lone = api.mutate("POST", "/videos", name="Lone")["video_id"]
+    first, second, third = add(video, 1), add(video, 2), add(video, 3)
+    add(lone, 4)
+    csrf = sign_in(client)
+
+    listed = client.get("/videos?files=to_compare").text
+    assert f'href="/videos/{video}"' in listed
+    assert f'href="/videos/{lone}"' not in listed
+    assert 'id="compare"' not in client.get(f"/videos/{lone}").text
+
+    page = client.get(f"/videos/{video}").text
+    assert 'id="compare"' in page
+    assert "none accepted yet" in page
+    assert f"Keep #{second}, reject the others" in page
+    assert 'name="replacement_file_id"' not in page
+
+    def keep(keep_id: int, reject_ids: list[int], revision: int | None = None) -> Any:
+        data: dict[str, Any] = {
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "keep": f"{keep_id}:{revision or api.file(keep_id)['revision']}",
+            "reject": [f"{r}:{api.file(r)['revision']}" for r in reject_ids],
+            "back": f"/videos/{video}#compare",
+        }
+        return client.post(f"/videos/{video}/keep", data=data, follow_redirects=False)
+
+    # A stale revision changes nothing.
+    stale = keep(second, [first, third], revision=api.file(second)["revision"] + 1)
+    assert stale.status_code == 409
+    assert [api.file(f)["assessment"] for f in (first, second, third)] == ["unreviewed"] * 3
+
+    response = keep(second, [first, third])
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/videos/{video}#compare"
+    assert [api.file(f)["assessment"] for f in (first, second, third)] == [
+        "rejected",
+        "kept",
+        "rejected",
+    ]
+    assert 'id="compare"' not in client.get(f"/videos/{video}").text
+    assert f'href="/videos/{video}"' not in client.get("/videos?files=to_compare").text
+
+    # Files must still be unreviewed and belong to the video.
+    other = add(lone, 5)
+    assert keep(other, [first]).status_code == 409
 
 
 def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Api) -> None:

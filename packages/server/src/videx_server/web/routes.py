@@ -45,7 +45,7 @@ from videx_contracts.wire import canonical_value
 from videx_server.api.v1.common import validation_failure
 from videx_server.auth import credentials as cred
 from videx_server.db.models import File, Video
-from videx_server.errors import ApiError
+from videx_server.errors import ApiError, invalid_state
 from videx_server.logs import auth_log, client_address
 from videx_server.previews.tokens import peek_payload
 from videx_server.receipts.store import command_digest, run_mutation
@@ -559,15 +559,16 @@ COMPARED = ("pixels", "bitrate", "size")
 
 
 def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] | None:
-    """Accepted files beside unreviewed ones, for deciding which to keep.
+    """Unreviewed files beside the accepted ones, or each other, for deciding which to keep.
 
-    ``None`` unless the video has both kinds. Each file's highest values among those shown are
+    ``None`` unless the video has an unreviewed file and something to compare it with: an
+    accepted file, or another unreviewed one. Each file's highest values among those shown are
     listed in ``best``; ties mark every file that shares the value, and a value nobody else has
     to compare with is not marked.
     """
     accepted = [f for f in video_files if f.assessment in actions.ACCEPTED]
     unreviewed = [f for f in video_files if f.assessment == "unreviewed"]
-    if not accepted or not unreviewed:
+    if not unreviewed or len(accepted) + len(unreviewed) < 2:
         return None
     shown = [*accepted, *unreviewed]
 
@@ -1264,17 +1265,17 @@ class BulkFiles(c.Mutation):
     assessment: Assessment | None = None
 
 
-def _bulk_files(form: Form) -> list[dict[str, int]]:
+def _bulk_files(form: Form, field: str = "file") -> list[dict[str, int]]:
     """Checked rows carry ``id:revision`` so a file changed since the list rendered is caught."""
     out: list[dict[str, int]] = []
-    for value in dict.fromkeys(form.all("file")):
+    for value in dict.fromkeys(form.all(field)):
         file_id, _, revision = value.partition(":")
         try:
             out.append({"file_id": int(file_id), "expected_revision": int(revision)})
         except ValueError as exc:
-            raise _field_error("file", "is not a listed file") from exc
+            raise _field_error(field, "is not a listed file") from exc
     if not out:
-        raise _field_error("file", "select at least one file")
+        raise _field_error(field, "select at least one file")
     return out
 
 
@@ -1339,6 +1340,52 @@ async def files_bulk(request: Request) -> Response:
     if command.action == "assign_new" and isinstance(result, dict):
         return see_other(f"/videos/{result['video_id']}")
     return see_other(safe_back(form.get("back"), "/files"))
+
+
+class KeepOne(c.Mutation):
+    """Browser-only: keep one unreviewed file of a video and reject the others in one go."""
+
+    keep: BulkFile
+    reject: Annotated[list[BulkFile], Field(min_length=1, max_length=500)]
+
+
+@router.post("/videos/{video_id}/keep")
+async def video_keep_one(request: Request, video_id: int) -> Response:
+    _, form = await checked_form(request)
+    keep = _bulk_files(form, "keep")
+    reject = [f for f in _bulk_files(form, "reject") if f["file_id"] != keep[0]["file_id"]]
+    if len(keep) != 1:
+        raise _field_error("keep", "choose one file to keep")
+    command = build(KeepOne, {"operation_id": _op(form), "keep": keep[0], "reject": reject})
+
+    def apply(session: Session) -> JsonValue:
+        decisions: list[tuple[BulkFile, Assessment]] = [
+            (command.keep, "kept"),
+            *((item, "rejected") for item in command.reject),
+        ]
+        for item, assessment in decisions:
+            file = q.get_file(session, item.file_id)
+            if file.video_id != video_id or file.assessment != "unreviewed":
+                raise invalid_state(
+                    f"File #{file.id} is no longer an unreviewed file of this video.",
+                    {"file_id": file.id},
+                )
+            files.set_assessment(
+                session,
+                item.file_id,
+                c.AssessmentSet(
+                    operation_id=command.operation_id,
+                    expected_revision=item.expected_revision,
+                    assessment=assessment,
+                ),
+            )
+        return {
+            "kept_file_id": command.keep.file_id,
+            "rejected_file_ids": [item.file_id for item in command.reject],
+        }
+
+    await mutate(request, "web.video.keep_one.v1", {"video_id": video_id}, command, apply)
+    return see_other(safe_back(form.get("back"), f"/videos/{video_id}"))
 
 
 # ---------------------------------------------------------------- record pickers
