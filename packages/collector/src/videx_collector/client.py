@@ -5,7 +5,7 @@ exact command (and its ID) and resend it after a timeout or connection failure.
 """
 
 import uuid
-from typing import Any, cast
+from typing import Any, Self, cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -86,6 +86,12 @@ class VidexClient:
 
     def close(self) -> None:
         self._http.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     # ------------------------------------------------------------ transport
 

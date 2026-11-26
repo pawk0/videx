@@ -2,6 +2,7 @@
 workflow"). One failure never stops the rest of a batch; a lost response is retried with the
 same command and operation ID."""
 
+import dataclasses
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +38,28 @@ VIDEO_EXTENSIONS = frozenset(
 
 type CollectState = Literal["queued", "saved", "review", "merge_required", "uncertain", "failed"]
 
+# Outcomes of sending a collection command (``save``).
+_SAVE_OUTCOMES: frozenset[CollectState] = frozenset(
+    {"saved", "review", "merge_required", "uncertain", "failed"}
+)
+# The only state changes an item makes in place. A failed item is collected again as a new
+# item (from "queued"); "saved" and "merge_required" are final for this session.
+TRANSITIONS: dict[CollectState, frozenset[CollectState]] = {
+    "queued": _SAVE_OUTCOMES | frozenset[CollectState]({"queued"}),
+    "uncertain": _SAVE_OUTCOMES,
+    "review": _SAVE_OUTCOMES,
+    "failed": frozenset(),
+    "saved": frozenset(),
+    "merge_required": frozenset(),
+}
+COLLECTABLE: frozenset[CollectState] = frozenset({"queued", "failed"})
+RETRYABLE: frozenset[CollectState] = frozenset({"review", "uncertain"})
+
+
+class InvalidTransition(ValueError):
+    """A state change the item's lifecycle does not allow: a programming error."""
+
+
 _CONFLICTS: TypeAdapter[list[Conflict]] = TypeAdapter(list[Conflict])
 
 
@@ -56,6 +79,34 @@ class CollectedFile:
     @property
     def collection(self) -> CollectionInput | None:
         return None if self.command is None else self.command.collection()
+
+    @property
+    def collectable(self) -> bool:
+        """Collect (hash and save) this file: never tried, or the last try failed."""
+        return self.state in COLLECTABLE
+
+    @property
+    def retryable(self) -> bool:
+        """Resend the unconfirmed save, or review the conflicting values."""
+        return self.state in RETRYABLE
+
+    @property
+    def saved_record(self) -> tuple[int, HashResult] | None:
+        """The catalog file ID and local snapshot, once the server confirmed the save."""
+        if self.state != "saved" or self.result is None or self.hashed is None:
+            return None
+        return self.result.file_id, self.hashed
+
+    def move_to(self, state: CollectState, message: str) -> None:
+        if state not in TRANSITIONS[self.state]:
+            raise InvalidTransition(f"a {self.state} item cannot become {state}")
+        self.state, self.message = state, message
+
+    def copy(self) -> CollectedFile:
+        """An independent copy for background work; the lists it changes are not shared."""
+        return dataclasses.replace(
+            self, warnings=list(self.warnings), conflicts=list(self.conflicts)
+        )
 
 
 def expand_selection(paths: Iterable[Path], include_subfolders: bool) -> list[Path]:
@@ -97,10 +148,10 @@ def collect_one(
         item.message = "Cancelled before it was saved."  # Stays queued for the next Collect.
         return item
     except FileChangedError:
-        item.state, item.message = "failed", "The file changed while it was read; try again."
+        item.move_to("failed", "The file changed while it was read; try again.")
         return item
     except HashError as exc:
-        item.state, item.message = "failed", f"Hashing failed: {exc}"
+        item.move_to("failed", f"Hashing failed: {exc}")
         return item
     try:
         item.inspection = inspect(path, ffprobe)
@@ -110,7 +161,7 @@ def collect_one(
     item.warnings.extend(item.inspection.warnings)
     if not item.hashed.snapshot.matches(path):
         # Never combine a hash and metadata from different versions of the file.
-        item.state, item.message = "failed", "The file changed during collection; try again."
+        item.move_to("failed", "The file changed during collection; try again.")
         item.hashed = None
         return item
 
@@ -138,23 +189,19 @@ def save(client: VidexClient, item: CollectedFile) -> None:
     try:
         result, _ = client.save_collection(item.command)
     except UncertainOutcome as exc:
-        item.state = "uncertain"
-        item.message = f"No answer from the server; retry to confirm the save. ({exc})"
+        item.move_to("uncertain", f"No answer from the server; retry to confirm the save. ({exc})")
         return
     except ApiError as exc:
         if exc.code == "collection_review_required":
-            item.state = "review"
             item.conflicts = _CONFLICTS.validate_python(exc.details.get("conflicts", []))
-            item.message = "Collected values differ from the catalog; review them."
+            item.move_to("review", "Collected values differ from the catalog; review them.")
         elif exc.code == "merge_required":
-            item.state = "merge_required"
-            item.message = "Matches a provisional record; merge it in the catalog."
+            item.move_to("merge_required", "Matches a provisional record; merge it in the catalog.")
         else:
-            item.state, item.message = "failed", exc.message
+            item.move_to("failed", exc.message)
         return
     item.result = result
-    item.state = "saved"
-    item.message = f"{'New' if result.created else 'Known'} file #{result.file_id}"
+    item.move_to("saved", f"{'New' if result.created else 'Known'} file #{result.file_id}")
 
 
 def resolve_review(client: VidexClient, item: CollectedFile, resolutions: list[Resolution]) -> None:
@@ -169,7 +216,7 @@ def resolve_review(client: VidexClient, item: CollectedFile, resolutions: list[R
         return
     item.conflicts = preview.conflicts
     if preview.status != "ready" or preview.preview_token is None:
-        item.state, item.message = "review", f"Preview is {preview.status}; choose every value."
+        item.move_to("review", f"Preview is {preview.status}; choose every value.")
         return
     item.command = CollectionSave(
         operation_id=new_operation_id(),

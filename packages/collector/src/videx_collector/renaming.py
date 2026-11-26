@@ -6,6 +6,7 @@ If the report fails, the batch stops and the report stays in memory for retry, n
 repeating or undoing the local rename.
 """
 
+import dataclasses
 import errno
 import os
 import sys
@@ -41,6 +42,29 @@ type RenameState = Literal[
     "reported",
     "report_rejected",
 ]
+
+# A preview can be fetched again for any item whose local file was not renamed yet.
+_PREVIEWABLE: frozenset[RenameState] = frozenset(
+    {"new", "ready", "unchanged", "blocked", "skipped", "paused", "failed"}
+)
+# The local file was renamed: never preview or rename it again in this batch.
+RENAMED: frozenset[RenameState] = frozenset({"pending_report", "reported", "report_rejected"})
+TRANSITIONS: dict[RenameState, frozenset[RenameState]] = {
+    "new": frozenset({"ready", "unchanged", "blocked", "skipped", "failed"}),
+    "ready": frozenset[RenameState]({"paused", "failed", "skipped", "new"}) | RENAMED,
+    "unchanged": frozenset({"new"}),
+    "blocked": frozenset({"new"}),
+    "skipped": frozenset({"new"}),
+    "paused": frozenset({"new"}),
+    "failed": frozenset({"new"}),
+    "pending_report": RENAMED,
+    "reported": frozenset(),
+    "report_rejected": frozenset(),
+}
+
+
+class InvalidTransition(ValueError):
+    """A state change the rename lifecycle does not allow: a programming error."""
 
 
 def destination_problem(name: str, platform: str = sys.platform) -> str | None:
@@ -106,6 +130,26 @@ class RenameItem:
     renamed_to: Path | None = None
 
     @property
+    def previewable(self) -> bool:
+        return self.state in _PREVIEWABLE
+
+    def move_to(self, state: RenameState, message: str) -> None:
+        if state not in TRANSITIONS[self.state]:
+            raise InvalidTransition(f"a {self.state} rename cannot become {state}")
+        self.state, self.message = state, message
+
+    def reset(self) -> None:
+        """Back to "new" before fetching a fresh preview."""
+        if self.state != "new":
+            self.move_to("new", "")
+        self.preview = None
+        self.warnings = []
+
+    def copy(self) -> RenameItem:
+        """An independent copy for background work; the lists it changes are not shared."""
+        return dataclasses.replace(self, warnings=list(self.warnings))
+
+    @property
     def new_filename(self) -> str | None:
         if self.preview is None:
             return None
@@ -126,7 +170,7 @@ def preview_item(client: VidexClient, item: RenameItem) -> None:
     item.warnings = [w.message for w in item.preview.warnings]
     status = item.preview.status
     if status == "unchanged":
-        item.state, item.message = "unchanged", "Already correct; nothing to do."
+        item.move_to("unchanged", "Already correct; nothing to do.")
         return
     if status != "ready":
         blockers = item.preview.proposal.get("blockers")
@@ -135,17 +179,17 @@ def preview_item(client: VidexClient, item: RenameItem) -> None:
             for blocker in blockers:
                 if isinstance(blocker, dict):
                     texts.append(str(blocker.get("message", blocker.get("code", ""))))
-        item.state, item.message = "blocked", "; ".join(texts) or status
+        item.move_to("blocked", "; ".join(texts) or status)
         return
     new = item.new_filename
     assert new is not None
     problem = destination_problem(new)
     if problem is not None:
-        item.state, item.message = "skipped", f"Invalid destination: {problem}."
+        item.move_to("skipped", f"Invalid destination: {problem}.")
     elif destination_occupied(item.path, item.path.with_name(new)):
-        item.state, item.message = "skipped", "A file with the new name already exists."
+        item.move_to("skipped", "A file with the new name already exists.")
     else:
-        item.state, item.message = "ready", f"→ {new}"
+        item.move_to("ready", f"→ {new}")
 
 
 def execute(
@@ -162,15 +206,12 @@ def execute(
         check = client.rename_check(item.preview.preview_token)
     except ApiError as exc:
         if exc.code in ("preview_expired", "preview_stale"):
-            item.state, item.message = (
-                "paused",
-                "Approval expired or the catalog changed; preview again.",
-            )
+            item.move_to("paused", "Approval expired or the catalog changed; preview again.")
         else:
-            item.state, item.message = "failed", exc.message
+            item.move_to("failed", exc.message)
         return
     except UncertainOutcome as exc:
-        item.state, item.message = "failed", f"Server unavailable; nothing renamed. {exc}"
+        item.move_to("failed", f"Server unavailable; nothing renamed. {exc}")
         return
     deadline = started + (check.expires_at - check.checked_at).total_seconds()
 
@@ -178,22 +219,19 @@ def execute(
     assert new is not None
     destination = item.path.with_name(new)
     if not item.hashed.snapshot.matches(item.path):
-        item.state, item.message = (
-            "skipped",
-            "The local file changed or disappeared; collect it again.",
-        )
+        item.move_to("skipped", "The local file changed or disappeared; collect it again.")
         return
     problem = destination_problem(new)
     if problem is not None or destination_occupied(item.path, destination):
-        item.state, item.message = "skipped", problem or "A file with the new name already exists."
+        item.move_to("skipped", problem or "A file with the new name already exists.")
         return
     if monotonic() >= deadline:
-        item.state, item.message = "paused", "Approval expired; preview again."
+        item.move_to("paused", "Approval expired; preview again.")
         return
     try:
         rename_no_replace(item.path, destination)
     except OSError as exc:
-        item.state, item.message = "failed", f"Rename failed: {exc.strerror or exc}"
+        item.move_to("failed", f"Rename failed: {exc.strerror or exc}")
         return
 
     event_id = str(uuid.uuid4())
@@ -214,23 +252,21 @@ def report_pending(client: VidexClient, item: RenameItem) -> None:
     try:
         client.rename_report(item.pending)
     except UncertainOutcome:
-        item.state = "pending_report"
-        item.message = "Renamed locally; catalog update pending. Retry the report."
+        item.move_to("pending_report", "Renamed locally; catalog update pending. Retry the report.")
         return
     except ApiError as exc:
         if exc.retryable or exc.status in (401, 503):
-            item.state = "pending_report"
-            item.message = f"Renamed locally; catalog update pending ({exc.message})."
+            item.move_to(
+                "pending_report", f"Renamed locally; catalog update pending ({exc.message})."
+            )
             return
-        item.state = "report_rejected"
-        item.message = f"Renamed locally, but the catalog refused the report: {exc.message}"
+        item.move_to(
+            "report_rejected", f"Renamed locally, but the catalog refused the report: {exc.message}"
+        )
         item.pending = None
         return
-    item.state, item.message, item.pending = (
-        "reported",
-        f"Renamed to {item.renamed_to.name if item.renamed_to else ''}",
-        None,
-    )
+    item.move_to("reported", f"Renamed to {item.renamed_to.name if item.renamed_to else ''}")
+    item.pending = None
     if item.renamed_to is not None:
         item.path = item.renamed_to
 

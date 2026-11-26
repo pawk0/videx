@@ -5,10 +5,9 @@ import os
 import subprocess
 import sys
 import threading
-import time
 import webbrowser
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import replace
 from pathlib import Path
 from typing import cast, override
 
@@ -55,23 +54,25 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from videx_collector.client import ApiError, UncertainOutcome, VidexClient
-from videx_collector.collecting import (
-    VIDEO_EXTENSIONS,
-    CollectedFile,
-    CollectState,
-    collect_one,
-    expand_selection,
-    resolve_review,
-    save,
+from videx_collector.batch import (
+    Batch,
+    BatchProgress,
+    Collected,
+    FileStarted,
+    Refreshed,
+    collect_batch,
+    refresh,
+    retry,
 )
+from videx_collector.client import VidexClient
+from videx_collector.collecting import VIDEO_EXTENSIONS, CollectedFile, CollectState
 from videx_collector.credentials import KeyStore
 from videx_collector.renaming import RenameItem
-from videx_collector.trashing import RejectedCheck, Trash, TrashItem, find_rejected, move_to_trash
+from videx_collector.trashing import RejectedCheck, Trash, find_rejected, move_to_trash
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
-from videx_contracts.api.previews import CollectionOrigin
-from videx_contracts.api.resources import IdentificationResult, Suggestion
+from videx_contracts.api.previews import CollectionOrigin, Resolution
+from videx_contracts.api.resources import Suggestion
 from videx_contracts.common import OriginInput
 
 STATE_LABELS: dict[CollectState, str] = {
@@ -189,27 +190,10 @@ class SortItem(QTableWidgetItem):
         return super().__lt__(other)
 
 
-@dataclass(frozen=True, slots=True)
-class FileStarted:
-    index: int
-    total: int
-    name: str
-
-
-@dataclass(frozen=True, slots=True)
-class BatchProgress:
-    done: int
-    total: int
-    elapsed: float
-
-
-@dataclass(frozen=True, slots=True)
-class Refreshed:
-    results: list[tuple[CollectedFile, IdentificationResult]]
-    errors: list[str]
-
-
 class MainWindow(QMainWindow):
+    """Widgets and task wiring. The file list and its rules live in ``Batch``; background
+    work only ever sees copies or plain values, and results are applied on this thread."""
+
     def __init__(
         self,
         keys: KeyStore | None = None,
@@ -222,7 +206,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.settings = settings or QSettings("Videx", "Collector")
         self.keys = keys or KeyStore()
-        self.items: list[CollectedFile] = []
+        self.batch = Batch()
         self.running = False
         self.cancel_event = threading.Event()
         self.current_file = ""
@@ -366,6 +350,10 @@ class MainWindow(QMainWindow):
             self.resize(1100, 620)
         self._update_server_label()
 
+    @property
+    def items(self) -> list[CollectedFile]:
+        return self.batch.items
+
     # ------------------------------------------------------------ configuration
 
     def _setting_str(self, key: str) -> str:
@@ -457,7 +445,7 @@ class MainWindow(QMainWindow):
             self.cancel_event.set()
             self.status.setText("Stopping…")
             QThreadPool.globalInstance().waitForDone(STOP_WAIT_MS)
-        unconfirmed = sum(1 for i in self.items if i.state == "uncertain")
+        unconfirmed = self.batch.unconfirmed
         if unconfirmed and not self.running:
             answer = QMessageBox.question(
                 self,
@@ -502,26 +490,22 @@ class MainWindow(QMainWindow):
     def add_paths(self, paths: list[Path]) -> None:
         if self.running:
             return
-        found = expand_selection(paths, self.subfolders.isChecked())
-        known = {i.path for i in self.items}
-        for path in found:
-            if path not in known:
-                self.items.append(CollectedFile(path))
+        self.batch.add(paths, self.subfolders.isChecked())
         self.status.setText(f"{len(self.items)} file(s) selected.")
         self.refresh_table()
 
     def clear(self) -> None:
         if not self.running:
-            self.items = []
+            self.batch.clear()
             self.refresh_table()
 
     def remove_selected(self) -> None:
         if self.running:
             return
-        selected = {id(i) for i in self.selected_items()}
+        selected = self.selected_items()
         if not selected:
             return
-        self.items = [i for i in self.items if id(i) not in selected]
+        self.batch.remove(selected)
         self.status.setText(f"{len(self.items)} file(s) selected.")
         self.refresh_table()
 
@@ -608,15 +592,13 @@ class MainWindow(QMainWindow):
         copy_hash.triggered.connect(lambda: self._copy(hashes))
         menu.addSeparator()
         retry = menu.addAction("Retry / review")
-        retry.setEnabled(
-            not self.running and len(selected) == 1 and first.state in ("review", "uncertain")
-        )
+        retry.setEnabled(not self.running and len(selected) == 1 and first.retryable)
         retry.triggered.connect(self.retry_selected)
         rename = menu.addAction("Rename…")
-        rename.setEnabled(not self.running and any(i.state == "saved" for i in selected))
+        rename.setEnabled(not self.running and any(i.saved_record for i in selected))
         rename.triggered.connect(self.rename_selected)
         trash = menu.addAction(f"Move to {TRASH_NAME} if rejected…")
-        trash.setEnabled(not self.running and any(i.state == "saved" for i in selected))
+        trash.setEnabled(not self.running and any(i.saved_record for i in selected))
         trash.triggered.connect(self.trash_rejected)
         menu.addSeparator()
         self.remove_action.setEnabled(not self.running)
@@ -670,10 +652,7 @@ class MainWindow(QMainWindow):
             self.status.setText("Cancelling after the current read…")
 
     def _summary(self) -> str:
-        counts: dict[CollectState, int] = {}
-        for item in self.items:
-            counts[item.state] = counts.get(item.state, 0) + 1
-        return ", ".join(f"{STATE_LABELS[k]}: {v}" for k, v in counts.items())
+        return ", ".join(f"{STATE_LABELS[k]}: {v}" for k, v in self.batch.counts().items())
 
     # ------------------------------------------------------------ collection
 
@@ -696,7 +675,7 @@ class MainWindow(QMainWindow):
         ]
 
     def collect(self) -> None:
-        targets = [i for i in self.items if i.state in ("queued", "failed")]
+        targets, job = self.batch.collect_job(self.ffprobe, [])
         if not targets:
             self.status.setText("Nothing to collect.")
             return
@@ -710,37 +689,13 @@ class MainWindow(QMainWindow):
             return
         if origins:
             self.remember_origin(origins[0].origin.value)
+        job = replace(job, origins=origins)
         self._busy(True, cancellable=True)
-        ffprobe = self.ffprobe
-        paths = [i.path for i in targets]
-        sizes: list[int] = []
-        for path in paths:
-            try:
-                sizes.append(path.stat().st_size)
-            except OSError:
-                sizes.append(0)
-        total = sum(sizes)
         cancelled = self.cancel_event.is_set
 
         def work(emit: Callable[[object], None]) -> object:
-            started = time.monotonic()
-            finished_bytes = 0
-            try:
-                for index, path in enumerate(paths):
-                    if cancelled():
-                        break
-                    emit(FileStarted(index, len(paths), path.name))
-
-                    def read(done: int, _total: int, base: int = finished_bytes) -> None:
-                        emit(BatchProgress(base + done, total, time.monotonic() - started))
-
-                    item = collect_one(
-                        client, path, ffprobe, progress=read, cancelled=cancelled, origins=origins
-                    )
-                    emit(item)
-                    finished_bytes += sizes[index]
-            finally:
-                client.close()
+            with client:
+                collect_batch(client, job, emit, cancelled)
             return None
 
         def progress(value: object) -> None:
@@ -749,8 +704,9 @@ class MainWindow(QMainWindow):
                 self.status.setText(self.current_file)
             elif isinstance(value, BatchProgress):
                 self._show_progress(value)
-            elif isinstance(value, CollectedFile):
-                self._replace(value)
+            elif isinstance(value, Collected):
+                self.batch.replace(targets[value.index], value.item)
+                self.refresh_table()
 
         def done(_: object) -> None:
             was_cancelled = self.cancel_event.is_set()
@@ -779,44 +735,37 @@ class MainWindow(QMainWindow):
         if not self.cancel_event.is_set():
             self.status.setText(" · ".join(parts))
 
-    def _replace(self, finished: CollectedFile) -> None:
-        for index, item in enumerate(self.items):
-            if item.path == finished.path:
-                self.items[index] = finished
-        self.refresh_table()
-
     def retry_selected(self) -> None:
         selected = self.selected_items()
         if len(selected) != 1:
             QMessageBox.information(self, "Videx", "Select one file to retry or review.")
             return
         item = selected[0]
-        client = self.client()
-        if client is None:
+        if not item.retryable:
+            QMessageBox.information(
+                self, "Videx", "Only unconfirmed or review items can be retried."
+            )
             return
+        resolutions: list[Resolution] | None = None
         if item.state == "review":
             dialog = ReviewDialog(self, item.path.name, item.conflicts)
             if not dialog.exec():
                 return
             resolutions = dialog.resolutions()
-
-            def work(_: Callable[[object], None]) -> object:
-                resolve_review(client, item, resolutions)
-                return item
-        elif item.state == "uncertain":
-
-            def work(_: Callable[[object], None]) -> object:
-                save(client, item)  # Same command and operation ID.
-                return item
-        else:
-            QMessageBox.information(
-                self, "Videx", "Only unconfirmed or review items can be retried."
-            )
+        client = self.client()
+        if client is None:
             return
+        working = item.copy()  # The worker changes only its own copy.
         self._busy(True)
 
-        def finished(_: object) -> None:
+        def work(_: Callable[[object], None]) -> object:
+            with client:
+                return retry(client, working, resolutions)
+
+        def finished(result: object) -> None:
             self._busy(False)
+            assert isinstance(result, CollectedFile)
+            self.batch.replace(item, result)
             self.refresh_table()
 
         def failed(error: str) -> None:
@@ -829,7 +778,7 @@ class MainWindow(QMainWindow):
 
     def refresh_status(self) -> None:
         """Identify already-hashed files again, so catalog changes made in the browser show."""
-        targets = [i for i in self.items if i.hashed is not None and i.inspection is not None]
+        targets = self.batch.refresh_targets()
         if not targets:
             self.status.setText("Collect files first; only hashed files can be refreshed.")
             return
@@ -840,25 +789,8 @@ class MainWindow(QMainWindow):
         cancelled = self.cancel_event.is_set
 
         def work(emit: Callable[[object], None]) -> object:
-            results: list[tuple[CollectedFile, IdentificationResult]] = []
-            errors: list[str] = []
-            try:
-                for index, item in enumerate(targets):
-                    if cancelled():
-                        break
-                    emit(index)
-                    assert item.hashed is not None and item.inspection is not None
-                    try:
-                        result = client.identify(
-                            item.hashed.fingerprint, item.path.name, item.inspection.technical
-                        )
-                    except (ApiError, UncertainOutcome) as exc:
-                        errors.append(f"{item.path.name}: {exc}")
-                        continue
-                    results.append((item, result))
-            finally:
-                client.close()
-            return Refreshed(results, errors)
+            with client:
+                return refresh(client, targets, emit, cancelled)
 
         def progress(value: object) -> None:
             if isinstance(value, int):
@@ -868,8 +800,7 @@ class MainWindow(QMainWindow):
         def done(value: object) -> None:
             self._busy(False)
             assert isinstance(value, Refreshed)
-            for item, result in value.results:
-                item.identification = result
+            self.batch.apply_refresh(value)
             self.refresh_table()
             message = f"Refreshed {len(value.results)} of {len(targets)} file(s)."
             if value.errors:
@@ -886,22 +817,8 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ renaming
 
-    def _rename_items(self, mode: str) -> list[RenameItem]:
-        out: list[RenameItem] = []
-        for item in self.selected_items() or self.items:
-            if item.state == "saved" and item.result is not None and item.hashed is not None:
-                out.append(
-                    RenameItem(
-                        item.path,
-                        item.result.file_id,
-                        item.hashed,
-                        "normal" if mode == "normal" else "restore",
-                    )
-                )
-        return out
-
     def rename_selected(self) -> None:
-        items = self._rename_items("normal")
+        items = self.batch.rename_items(self.selected_items())
         if not items:
             QMessageBox.information(
                 self, "Videx", "Collect files first; only saved files can be renamed."
@@ -910,12 +827,13 @@ class MainWindow(QMainWindow):
         client = self.client()
         if client is None:
             return
-        RenameDialog(self, client, items).exec()
-        self._sync_paths(items)
+        with client:
+            self._run_renames(client, items)
 
     def restore_selected(self) -> None:
-        selected = [i for i in self.selected_items() if i.state == "saved"]
-        if len(selected) != 1:
+        selected = self.selected_items()
+        items = self.batch.rename_items(selected, "restore") if len(selected) == 1 else []
+        if len(items) != 1:
             QMessageBox.information(
                 self, "Videx", "Select one saved file to restore a previous name."
             )
@@ -923,49 +841,39 @@ class MainWindow(QMainWindow):
         client = self.client()
         if client is None:
             return
-        source = selected[0]
-        assert source.result is not None and source.hashed is not None
-        try:
-            names = client.restorable_filenames(source.result.file_id)
-        except Exception as exc:  # noqa: BLE001 — any failure becomes a dialog, not a crash.
-            QMessageBox.warning(self, "Videx", f"Could not load rename history: {exc}")
-            return
-        names = [n for n in names if n != source.path.name]
-        if not names:
-            QMessageBox.information(
-                self, "Videx", "This file has no other names in its rename history."
+        [item] = items
+        with client:
+            try:
+                names = client.restorable_filenames(item.file_id)
+            except Exception as exc:  # noqa: BLE001 — any failure becomes a dialog, not a crash.
+                QMessageBox.warning(self, "Videx", f"Could not load rename history: {exc}")
+                return
+            names = [n for n in names if n != item.path.name]
+            if not names:
+                QMessageBox.information(
+                    self, "Videx", "This file has no other names in its rename history."
+                )
+                return
+            name, ok = QInputDialog.getItem(
+                self, "Restore name", "Previous filename:", names, 0, False
             )
-            return
-        name, ok = QInputDialog.getItem(self, "Restore name", "Previous filename:", names, 0, False)
-        if not ok:
-            return
-        item = RenameItem(source.path, source.result.file_id, source.hashed, "restore", name)
-        RenameDialog(self, client, [item]).exec()
-        self._sync_paths([item])
+            if not ok:
+                return
+            item.restore_filename = name
+            self._run_renames(client, [item])
 
-    def _sync_paths(self, renamed: list[RenameItem]) -> None:
-        for rename in renamed:
-            if rename.renamed_to is None:
-                continue
-            for item in self.items:
-                if (
-                    item.result is not None
-                    and item.result.file_id == rename.file_id
-                    and item.hashed is rename.hashed
-                ):
-                    item.path = rename.renamed_to
-                    item.message = f"Renamed to {rename.renamed_to.name}"
+    def _run_renames(self, client: VidexClient, items: list[RenameItem]) -> None:
+        """Run the rename dialog, then follow the files it moved."""
+        dialog = RenameDialog(self, client, items)
+        dialog.exec()  # It refuses to close while work runs, so the client is free afterwards.
+        self.batch.sync_renamed(dialog.items)
         self.refresh_table()
 
     # ------------------------------------------------------------ trashing rejected files
 
     def trash_rejected(self) -> None:
         """Move files the catalog marks as rejected to the system trash, after confirmation."""
-        candidates = [
-            TrashItem(item.path, item.result.file_id, item.hashed)
-            for item in self.selected_items() or self.items
-            if item.state == "saved" and item.result is not None and item.hashed is not None
-        ]
+        candidates = self.batch.trash_candidates(self.selected_items())
         if not candidates:
             QMessageBox.information(
                 self, "Videx", "Collect files first; only saved files can be checked."
@@ -979,10 +887,8 @@ class MainWindow(QMainWindow):
         self.status.setText(f"Checking {len(candidates)} file(s) in the catalog…")
 
         def work(_: Callable[[object], None]) -> object:
-            try:
+            with client:
                 return find_rejected(client, candidates, cancelled)
-            finally:
-                client.close()
 
         def done(value: object) -> None:
             self._busy(False)
@@ -1026,7 +932,7 @@ class MainWindow(QMainWindow):
                 moved.add(item.path)
             else:
                 problems.append(f"{item.path.name}: {problem}")
-        self.items = [i for i in self.items if i.path not in moved]
+        self.batch.drop_paths(moved)
         self.refresh_table()
         message = f"Moved {len(moved)} rejected file(s) to the {TRASH_NAME}."
         if problems:

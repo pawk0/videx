@@ -1,6 +1,7 @@
 import gc
 import time
 from pathlib import Path
+from typing import cast
 
 import pytest
 from keyring.backends.fail import Keyring
@@ -9,11 +10,13 @@ from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
 
 from videx_collector import app
+from videx_collector.client import UncertainOutcome, VidexClient
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import HashResult, LocalSnapshot
+from videx_collector.renaming import RenameItem
 from videx_collector.trashing import RejectedCheck, TrashItem
 from videx_collector.ui import tasks
-from videx_collector.ui.dialogs import SettingsDialog
+from videx_collector.ui.dialogs import RenameDialog, SettingsDialog
 from videx_collector.ui.main_window import (
     VIDEO_FILE_FILTER,
     MainWindow,
@@ -197,3 +200,25 @@ def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
     assert [i.path for i in window.items] == [changed]
     assert "Moved 1 rejected file(s)" in window.status.text()
     assert "changed.mkv" in window.status.text()
+
+
+class DownClient:
+    def rename_preview(self, request: object) -> object:
+        raise UncertainOutcome("down")
+
+
+def test_rename_dialog_applies_worker_results_to_its_own_rows(tmp_path: Path) -> None:
+    qt = QApplication.instance() or QApplication([])
+    path = tmp_path / "a.mkv"
+    path.write_bytes(b"1")
+    fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
+    original = RenameItem(path, 1, HashResult(fingerprint, LocalSnapshot.of(path)))
+    dialog = RenameDialog(None, cast(VidexClient, DownClient()), [original])
+    deadline = time.monotonic() + 5
+    while dialog.busy and time.monotonic() < deadline:
+        qt.processEvents()
+        time.sleep(0.01)
+    [shown] = dialog.items
+    assert shown is not original and original.state == "new"  # The worker had a copy.
+    assert shown.state == "failed" and "down" in shown.message
+    assert not dialog.busy

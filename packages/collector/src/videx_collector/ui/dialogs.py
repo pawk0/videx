@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Callable
-from typing import override
+from typing import cast, override
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -91,11 +91,8 @@ class SettingsDialog(QDialog):
         self.test_result.setText("Connecting…")
 
         def work(_: Callable[[object], None]) -> object:
-            client = VidexClient(url, key)
-            try:
+            with VidexClient(url, key) as client:
                 return client.server_info()
-            finally:
-                client.close()
 
         tasks.start(
             lambda report: work(report),
@@ -240,51 +237,83 @@ class RenameDialog(QDialog):
         self.status.setText(message)
         self._render()
 
-    def _preview(self) -> None:
-        targets = [
-            i
-            for i in self.items
-            if i.state not in ("reported", "pending_report", "report_rejected")
-        ]
-        self._set_busy(True, "Fetching previews…")
+    def _start(
+        self,
+        message: str,
+        indexes: list[int],
+        step: Callable[[list[RenameItem], Callable[[RenameItem], None]], None],
+        then: Callable[[], None],
+    ) -> None:
+        """Run ``step`` on copies of the given rows; each copy reported back replaces its row.
+
+        The worker never touches ``self.items``: rows are copied here and put back on the UI
+        thread, both as each item changes (``update``) and when the step ends.
+        """
+        copies = [self.items[i].copy() for i in indexes]
+        rows = {id(c): i for c, i in zip(copies, indexes, strict=True)}
+        self._set_busy(True, message)
 
         def work(report: Callable[[object], None]) -> object:
-            del report
-            for item in targets:
-                item.state, item.message = "new", ""
+            def update(item: RenameItem) -> None:
+                report((rows[id(item)], item.copy()))
+
+            try:
+                step(copies, update)
+            except BaseException:
+                # Keep what already happened (a local rename and its pending report) visible.
+                for copy in copies:
+                    update(copy)
+                raise
+            return [(rows[id(c)], c) for c in copies]
+
+        def progress(value: object) -> None:
+            self._put(value)
+            self._render()
+
+        def finished(value: object) -> None:
+            assert isinstance(value, list)
+            for entry in cast(list[object], value):
+                self._put(entry)
+            then()
+
+        tasks.start(work, finished, self._failed, progress)
+
+    def _put(self, entry: object) -> None:
+        row, item = cast(tuple[int, RenameItem], entry)
+        self.items[row] = item
+
+    def _preview(self) -> None:
+        def step(items: list[RenameItem], update: Callable[[RenameItem], None]) -> None:
+            for item in items:
+                item.reset()
                 try:
                     preview_item(self.client, item)
                 except (ApiError, UncertainOutcome) as exc:
-                    item.state, item.message = "failed", str(exc)
-            return None
+                    item.move_to("failed", str(exc))
+                update(item)
 
-        tasks.start(work, lambda _: self._previewed(), self._failed)
+        indexes = [i for i, item in enumerate(self.items) if item.previewable]
+        self._start("Fetching previews…", indexes, step, self._previewed)
 
     def _previewed(self) -> None:
         ready = sum(1 for i in self.items if i.state == "ready")
         self._set_busy(False, f"{ready} file(s) ready. Review the new names, then confirm.")
 
     def _run(self) -> None:
-        self._set_busy(True, "Renaming one file at a time…")
+        def step(items: list[RenameItem], update: Callable[[RenameItem], None]) -> None:
+            run_batch(self.client, items, on_update=update)
 
-        def work(report: Callable[[object], None]) -> object:
-            del report
-            run_batch(self.client, self.items)
-            return None
-
-        tasks.start(work, lambda _: self._finished(), self._failed)
+        indexes = list(range(len(self.items)))
+        self._start("Renaming one file at a time…", indexes, step, self._finished)
 
     def _retry_report(self) -> None:
-        self._set_busy(True, "Retrying the catalog update…")
+        def step(items: list[RenameItem], update: Callable[[RenameItem], None]) -> None:
+            for item in items:
+                report_pending(self.client, item)
+                update(item)
 
-        def work(report: Callable[[object], None]) -> object:
-            del report
-            for item in self.items:
-                if item.state == "pending_report":
-                    report_pending(self.client, item)
-            return None
-
-        tasks.start(work, lambda _: self._finished(), self._failed)
+        indexes = [i for i, item in enumerate(self.items) if item.state == "pending_report"]
+        self._start("Retrying the catalog update…", indexes, step, self._finished)
 
     def _finished(self) -> None:
         pending = any(i.state == "pending_report" for i in self.items)
