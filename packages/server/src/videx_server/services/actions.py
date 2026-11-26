@@ -9,6 +9,8 @@ from sqlalchemy import delete, update
 from sqlalchemy.orm import Session
 
 from videx_contracts.api.previews import (
+    ACTION_KINDS,
+    ActionCommit,
     ActionPreviewRequest,
     CompleteFingerprintParams,
     CorrectFingerprintParams,
@@ -19,13 +21,15 @@ from videx_contracts.api.previews import (
 )
 from videx_contracts.wire import canonical_value
 from videx_server.db.models import File, FileParent, RenameEvent
-from videx_server.errors import invalid_state, validation_error
+from videx_server.errors import ApiError, invalid_state, validation_error
+from videx_server.previews.tokens import peek_payload
+from videx_server.receipts.store import MutationOutcome, command_digest, run_mutation
 from videx_server.services import graph
 from videx_server.services import queries as q
 from videx_server.services.collection import merge_required
-from videx_server.services.context import bump
+from videx_server.services.context import Services, bump
 from videx_server.services.files import fingerprint_exists
-from videx_server.services.plans import Plan
+from videx_server.services.plans import Plan, commit
 from videx_server.services.review import (
     Resolver,
     apply_collection,
@@ -549,3 +553,37 @@ def request_from_claims(claims: dict[str, JsonValue]) -> ActionPreviewRequest:
             "resolutions": claims["resolutions"],
         }
     )
+
+
+def action_of(token: str) -> tuple[str, str]:
+    """The action a preview token names and its receipt kind, read before verification.
+
+    Only the receipt lookup uses these; ``commit`` verifies the token before anything changes.
+    """
+    try:
+        action = peek_payload(token).get("action")
+    except ApiError:
+        action = None
+    kind = ACTION_KINDS.get(action) if isinstance(action, str) else None
+    if kind is None or not isinstance(action, str):
+        raise ApiError(400, "invalid_preview_token", "The preview token is invalid.")
+    return action, kind
+
+
+def commit_action(services: Services, command: ActionCommit) -> tuple[str, MutationOutcome]:
+    """Apply a reviewed action once: the plan is recomputed and must still match the preview."""
+    action, kind = action_of(command.preview_token)
+
+    def planner(session: Session, claims: dict[str, JsonValue]) -> Plan:
+        return plan_action(session, request_from_claims(claims), services.now)
+
+    outcome = run_mutation(
+        services.database,
+        operation_id=command.operation_id,
+        kind=kind,
+        digest=command_digest(kind, {}, command),
+        apply=lambda session: commit(
+            services.signer, session, command.preview_token, action, services.now(), planner
+        ),
+    )
+    return action, outcome

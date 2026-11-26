@@ -52,6 +52,32 @@ def file_edges(session: Session) -> dict[int, set[int]]:
     return edges
 
 
+def ensure_file_not_own_ancestor(session: Session, file_id: int) -> None:
+    """Fail when ``file_id`` is among its own ancestors after a change to its parent links.
+
+    Any new cycle must pass through the edited file, so walking its ancestors one generation
+    per query is enough; the rest of the catalog was acyclic before the change.
+    """
+    came_from: dict[int, int] = {}
+    frontier = {file_id}
+    while frontier:
+        rows = session.execute(
+            select(FileParent.child_file_id, FileParent.parent_file_id).where(
+                FileParent.child_file_id.in_(sorted(frontier))
+            )
+        ).all()
+        frontier = set()
+        for child, parent in rows:
+            if parent == file_id:
+                path = [file_id, child]
+                while path[-1] != file_id:
+                    path.append(came_from[path[-1]])
+                raise _cycle("file", [*reversed(path)])
+            if parent not in came_from:
+                came_from[parent] = child
+                frontier.add(parent)
+
+
 def video_edges(session: Session) -> dict[int, set[int]]:
     """Combined video graph: combined → component and clip → source."""
     edges: dict[int, set[int]] = {}
@@ -70,12 +96,16 @@ def video_edges(session: Session) -> dict[int, set[int]]:
 def ensure_acyclic(edges: Mapping[int, Iterable[int]], graph: str) -> None:
     cycle = find_cycle(edges)
     if cycle is not None:
-        raise ApiError(
-            409,
-            "cycle_detected",
-            f"The change would create a cycle in the {graph} graph.",
-            {"graph": graph, "cycle": list(cycle)},
-        )
+        raise _cycle(graph, cycle)
+
+
+def _cycle(graph: str, cycle: list[int]) -> ApiError:
+    return ApiError(
+        409,
+        "cycle_detected",
+        f"The change would create a cycle in the {graph} graph.",
+        {"graph": graph, "cycle": list(cycle)},
+    )
 
 
 def parent_limit_problem(derivation_type: str | None, parent_count: int) -> str | None:

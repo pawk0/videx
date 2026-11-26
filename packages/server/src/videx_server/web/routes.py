@@ -14,14 +14,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Literal, Self, cast, override
+from typing import Any, ClassVar, Self, cast, override
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -34,26 +34,20 @@ from videx_contracts.common import (
     CLIP_CLASSIFICATIONS,
     DERIVATION_TYPES,
     ORIGIN_KINDS,
-    Assessment,
-    Contract,
-    Id,
-    NonBlank,
-    Revision,
     format_timestamp,
 )
 from videx_contracts.wire import canonical_value
 from videx_server.api.v1.common import validation_failure
 from videx_server.auth import credentials as cred
 from videx_server.db.models import File, Video
-from videx_server.errors import ApiError, invalid_state
+from videx_server.errors import ApiError
 from videx_server.logs import auth_log, client_address
-from videx_server.previews.tokens import peek_payload
 from videx_server.receipts.store import command_digest, run_mutation
-from videx_server.services import actions, browse, files, origins, pick, reads, videos
+from videx_server.services import actions, browse, bulk, files, origins, pick, reads, videos
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.services.context import Services
-from videx_server.services.plans import Plan, commit, envelope
+from videx_server.services.plans import envelope
 from videx_server.web.session import (
     PREAUTH_COOKIE,
     SESSION_COOKIE,
@@ -1108,40 +1102,24 @@ async def file_unassign(request: Request, video_id: int, file_id: int) -> Respon
     return see_other(safe_back(form.get("back"), f"/videos/{video_id}"))
 
 
-class AssignNewVideo(c.RevisionedMutation):
-    """Browser-only: create a video and assign the file to it in one transaction."""
-
-    name: NonBlank
-
-
 @router.post("/files/{file_id}/assign-new")
 async def file_assign_new(request: Request, file_id: int) -> Response:
     _, form = await checked_form(request)
     command = build(
-        AssignNewVideo,
+        bulk.AssignNewVideo,
         {
             "operation_id": _op(form),
             "expected_revision": form.integer("expected_revision"),
             "name": form.get("name") or "",
         },
     )
-
-    def apply(session: Session) -> JsonValue:
-        created = videos.create_video(
-            session, c.VideoCreate(operation_id=command.operation_id, name=command.name)
-        )
-        assert isinstance(created, dict)
-        video_id = created["video_id"]
-        assert isinstance(video_id, int)
-        edit = c.FileEdit(
-            operation_id=command.operation_id,
-            expected_revision=command.expected_revision,
-            video_id=video_id,
-        )
-        files.edit_file(session, file_id, edit)
-        return {"video_id": video_id, "file_id": file_id}
-
-    await mutate(request, "web.file.assign_new_video.v1", {"file_id": file_id}, command, apply)
+    await mutate(
+        request,
+        bulk.ASSIGN_NEW_VIDEO_KIND,
+        {"file_id": file_id},
+        command,
+        lambda session: bulk.assign_new_video(session, file_id, command),
+    )
     return await after_assign(request, form, file_id)
 
 
@@ -1250,21 +1228,6 @@ async def file_delete(request: Request, file_id: int) -> Response:
 # ---------------------------------------------------------------- bulk file changes
 
 
-class BulkFile(Contract):
-    file_id: Id
-    expected_revision: Revision
-
-
-class BulkFiles(c.Mutation):
-    """Browser-only: one change applied to several files in one transaction."""
-
-    action: Literal["assign", "assign_new", "assess"]
-    files: Annotated[list[BulkFile], Field(min_length=1, max_length=500)]
-    video_id: Id | None = None
-    name: NonBlank | None = None
-    assessment: Assessment | None = None
-
-
 def _bulk_files(form: Form, field: str = "file") -> list[dict[str, int]]:
     """Checked rows carry ``id:revision`` so a file changed since the list rendered is caught."""
     out: list[dict[str, int]] = []
@@ -1300,53 +1263,17 @@ async def files_bulk(request: Request) -> Response:
             data["assessment"] = form.get("assessment")
         case _:
             raise _field_error("bulk_action", "unknown action")
-    command = build(BulkFiles, data)
-
-    def apply(session: Session) -> JsonValue:
-        video_id = command.video_id
-        if command.action == "assign_new":
-            assert command.name is not None
-            created = videos.create_video(
-                session, c.VideoCreate(operation_id=command.operation_id, name=command.name)
-            )
-            assert isinstance(created, dict)
-            assert isinstance(created["video_id"], int)
-            video_id = created["video_id"]
-        for item in command.files:
-            if command.action == "assess":
-                assert command.assessment is not None
-                files.set_assessment(
-                    session,
-                    item.file_id,
-                    c.AssessmentSet(
-                        operation_id=command.operation_id,
-                        expected_revision=item.expected_revision,
-                        assessment=command.assessment,
-                    ),
-                )
-            else:
-                files.edit_file(
-                    session,
-                    item.file_id,
-                    c.FileEdit(
-                        operation_id=command.operation_id,
-                        expected_revision=item.expected_revision,
-                        video_id=video_id,
-                    ),
-                )
-        return {"file_ids": [item.file_id for item in command.files], "video_id": video_id}
-
-    result = await mutate(request, "web.files.bulk.v1", {}, command, apply)
+    command = build(bulk.BulkFiles, data)
+    result = await mutate(
+        request,
+        bulk.FILES_BULK_KIND,
+        {},
+        command,
+        lambda session: bulk.change_files(session, command),
+    )
     if command.action == "assign_new" and isinstance(result, dict):
         return see_other(f"/videos/{result['video_id']}")
     return see_other(safe_back(form.get("back"), "/files"))
-
-
-class KeepOne(c.Mutation):
-    """Browser-only: keep one unreviewed file of a video and reject the others in one go."""
-
-    keep: BulkFile
-    reject: Annotated[list[BulkFile], Field(min_length=1, max_length=500)]
 
 
 @router.post("/videos/{video_id}/keep")
@@ -1356,35 +1283,14 @@ async def video_keep_one(request: Request, video_id: int) -> Response:
     reject = [f for f in _bulk_files(form, "reject") if f["file_id"] != keep[0]["file_id"]]
     if len(keep) != 1:
         raise _field_error("keep", "choose one file to keep")
-    command = build(KeepOne, {"operation_id": _op(form), "keep": keep[0], "reject": reject})
-
-    def apply(session: Session) -> JsonValue:
-        decisions: list[tuple[BulkFile, Assessment]] = [
-            (command.keep, "kept"),
-            *((item, "rejected") for item in command.reject),
-        ]
-        for item, assessment in decisions:
-            file = q.get_file(session, item.file_id)
-            if file.video_id != video_id or file.assessment != "unreviewed":
-                raise invalid_state(
-                    f"File #{file.id} is no longer an unreviewed file of this video.",
-                    {"file_id": file.id},
-                )
-            files.set_assessment(
-                session,
-                item.file_id,
-                c.AssessmentSet(
-                    operation_id=command.operation_id,
-                    expected_revision=item.expected_revision,
-                    assessment=assessment,
-                ),
-            )
-        return {
-            "kept_file_id": command.keep.file_id,
-            "rejected_file_ids": [item.file_id for item in command.reject],
-        }
-
-    await mutate(request, "web.video.keep_one.v1", {"video_id": video_id}, command, apply)
+    command = build(bulk.KeepOne, {"operation_id": _op(form), "keep": keep[0], "reject": reject})
+    await mutate(
+        request,
+        bulk.KEEP_ONE_KIND,
+        {"video_id": video_id},
+        command,
+        lambda session: bulk.keep_one(session, video_id, command),
+    )
     return see_other(safe_back(form.get("back"), f"/videos/{video_id}"))
 
 
@@ -1578,24 +1484,9 @@ async def action_commit(request: Request) -> Response:
         p.ActionCommit,
         {"operation_id": _op(form), "preview_token": form.get("preview_token") or ""},
     )
-    action = peek_payload(command.preview_token).get("action")
-    kind = p.ACTION_KINDS.get(action) if isinstance(action, str) else None
-    if kind is None or not isinstance(action, str):
-        raise ApiError(400, "invalid_preview_token", "The preview token is invalid.")
     services = services_of(request)
-
-    def planner(session: Session, claims: dict[str, JsonValue]) -> Plan:
-        return actions.plan_action(session, actions.request_from_claims(claims), services.now)
-
-    result = await mutate(
-        request,
-        kind,
-        {},
-        command,
-        lambda session: commit(
-            services.signer, session, command.preview_token, action, services.now(), planner
-        ),
-    )
+    action, outcome = await run_in_threadpool(actions.commit_action, services, command)
+    result = outcome.acknowledgment["result"]
     if action == "merge_video" and isinstance(result, dict):
         # The page the merge started from belonged to the removed video.
         return see_other(f"/videos/{result['survivor_video_id']}")

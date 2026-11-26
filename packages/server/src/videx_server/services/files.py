@@ -161,10 +161,11 @@ def edit_file(session: Session, file_id: int, command: FileEdit) -> JsonValue:
             changed = True
     session.flush()
 
-    if "parent_file_ids" in fields and command.parent_file_ids is not None:
-        changed = set_parents(session, file, command.parent_file_ids) or changed
+    parents = command.parent_file_ids if "parent_file_ids" in fields else None
+    if parents is not None and set_parents(session, file, parents):
+        changed = True
+        graph.ensure_file_not_own_ancestor(session, file.id)
     graph.ensure_parent_limit(file.id, file.derivation_type, len(q.parent_ids_of(session, file.id)))
-    graph.ensure_acyclic(graph.file_edges(session), "file")
     if not has_manual_identity(session, file):
         raise insufficient_identity(file.id)
     if changed:

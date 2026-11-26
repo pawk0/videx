@@ -17,9 +17,10 @@ from videx_contracts.api.previews import (
 from videx_contracts.wire import canonical_value
 from videx_server.db.models import File
 from videx_server.errors import ApiError, invalid_state
+from videx_server.receipts.store import MutationOutcome, command_digest, run_mutation
 from videx_server.services import queries as q
-from videx_server.services.context import bump
-from videx_server.services.plans import Plan
+from videx_server.services.context import Services, bump
+from videx_server.services.plans import Plan, commit
 from videx_server.services.review import (
     FileState,
     Resolver,
@@ -193,3 +194,30 @@ def planner_from_claims(
         return plan_collection(session, collection, cast(int | None, target), resolutions, now)
 
     return planner
+
+
+SAVE_KIND = "collection.save.v1"
+
+
+def save(services: Services, command: CollectionSave) -> MutationOutcome:
+    """Save one collected file: directly, or as the reviewed preview its token names."""
+    token = command.preview_token
+
+    def apply(session: Session) -> JsonValue:
+        if token is None:
+            return save_unreviewed(session, command, services.now)
+        planner = planner_from_claims(services.now)
+
+        def checked(session: Session, claims: dict[str, JsonValue]) -> Plan:
+            check_token_matches(claims, command.collection())
+            return planner(session, claims)
+
+        return commit(services.signer, session, token, "collection", services.now(), checked)
+
+    return run_mutation(
+        services.database,
+        operation_id=command.operation_id,
+        kind=SAVE_KIND,
+        digest=command_digest(SAVE_KIND, {}, command),
+        apply=apply,
+    )

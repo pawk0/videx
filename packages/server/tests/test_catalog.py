@@ -235,6 +235,31 @@ def test_parent_limits_and_file_cycles(api: Api) -> None:
     assert error_code(cycle) == "cycle_detected"
 
 
+def test_file_cycle_through_several_generations_reports_its_path(api: Api) -> None:
+    root = make_file(api)
+    middle = make_file(api, derivation_type="reencode", parent_file_ids=[root])
+    leaf = make_file(api, derivation_type="reencode", parent_file_ids=[middle])
+    cycle = api.send(
+        "PATCH",
+        f"/files/{root}",
+        {
+            "operation_id": str(uuid.uuid4()),
+            "expected_revision": 1,
+            "derivation_type": "other_unknown",
+            "parent_file_ids": [leaf],
+        },
+    )
+    assert error_code(cycle) == "cycle_detected"
+    # Child → parent edges: root → leaf → middle → root.
+    assert cycle.json()["error"]["details"]["cycle"] == [root, leaf, middle, root]
+    # Unchanged parent links skip the check; other edits still save.
+    api.ok(
+        "PATCH",
+        f"/files/{leaf}",
+        {"operation_id": str(uuid.uuid4()), "expected_revision": 1, "parent_file_ids": [middle]},
+    )
+
+
 def test_blocked_deletion_and_permanent_video_numbers(api: Api) -> None:
     video = make_video(api)
     file_id = make_file(api, video_id=video)

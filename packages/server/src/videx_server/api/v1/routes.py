@@ -25,14 +25,13 @@ from videx_server.api.v1.common import (
     require_api_key,
     validation_failure,
 )
-from videx_server.errors import ApiError, validation_error
-from videx_server.previews.tokens import peek_payload
+from videx_server.errors import validation_error
 from videx_server.receipts.store import command_digest, run_mutation
 from videx_server.services import actions, collection, files, origins, reads, renames, videos
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.services.context import Services
-from videx_server.services.plans import Plan, commit, envelope
+from videx_server.services.plans import envelope
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 
@@ -403,21 +402,7 @@ def origin_filenames(
 
 @router.post("/collections")
 def save_collection(body: RawBody, services: ServicesDep) -> JSONResponse:
-    command = parse_body(body, p.CollectionSave)
-    token = command.preview_token
-
-    def apply(session: Session) -> JsonValue:
-        if token is None:
-            return collection.save_unreviewed(session, command, services.now)
-        planner = collection.planner_from_claims(services.now)
-
-        def checked(session: Session, claims: dict[str, JsonValue]) -> Plan:
-            collection.check_token_matches(claims, command.collection())
-            return planner(session, claims)
-
-        return commit(services.signer, session, token, "collection", services.now(), checked)
-
-    return _mutate(services, "collection.save.v1", {}, command, apply)
+    return ack_response(collection.save(services, parse_body(body, p.CollectionSave)))
 
 
 @router.post("/collection-previews")
@@ -468,28 +453,8 @@ def action_preview(body: RawBody, services: ServicesDep) -> JSONResponse:
 
 @router.post("/actions")
 def run_action(body: RawBody, services: ServicesDep) -> JSONResponse:
-    command = parse_body(body, p.ActionCommit)
-    try:
-        action = peek_payload(command.preview_token).get("action")
-    except ApiError:
-        action = None
-    kind = p.ACTION_KINDS.get(action) if isinstance(action, str) else None
-    if kind is None:
-        raise ApiError(400, "invalid_preview_token", "The preview token is invalid.")
-    assert isinstance(action, str)
-
-    def planner(session: Session, claims: dict[str, JsonValue]) -> Plan:
-        return actions.plan_action(session, actions.request_from_claims(claims), services.now)
-
-    return _mutate(
-        services,
-        kind,
-        {},
-        command,
-        lambda session: commit(
-            services.signer, session, command.preview_token, action, services.now(), planner
-        ),
-    )
+    _, outcome = actions.commit_action(services, parse_body(body, p.ActionCommit))
+    return ack_response(outcome)
 
 
 # ---------------------------------------------------------------- renames
