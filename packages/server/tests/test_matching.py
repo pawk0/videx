@@ -18,13 +18,16 @@ MINUTE = 60_000_000
 
 
 def similarity(a: str, b: str) -> float:
-    return m.name_similarity(m.normalize(a), m.normalize(b), NO_WEIGHTS)
+    return max(
+        m.name_similarity(x, y, NO_WEIGHTS) for x in m.name_forms(a) for y in m.name_forms(b)
+    )
 
 
 def video(video_id: int, title: str, **metadata: Any) -> m.Candidate:
-    candidate = m.Candidate("video", video_id, title=m.normalize(title, has_extension=False))
+    candidate = m.Candidate("video", video_id)
+    candidate.add_title(m.name_forms(title, has_extension=False))
     for name in metadata.pop("names", []):
-        candidate.add_name(m.normalize(name))
+        candidate.add_name(m.name_forms(name))
     candidate.add_file_metadata(
         metadata.pop("duration", None), m.Technical(*metadata.pop("technical", (None,) * 3))
     )
@@ -34,7 +37,7 @@ def video(video_id: int, title: str, **metadata: Any) -> m.Candidate:
 
 def provisional(file_id: int, name: str, **fields: Any) -> m.Candidate:
     candidate = m.Candidate("provisional_file", file_id, **fields)
-    candidate.add_name(m.normalize(name))
+    candidate.add_name(m.name_forms(name))
     return candidate
 
 
@@ -74,6 +77,30 @@ def test_normalize_strips_release_labels_and_reads_sequence_markers() -> None:
     assert m.normalize("Talk 2021 3.mp4").year == 2021
     assert m.normalize("Talk 2021 3.mp4").numbers == frozenset({3})
     assert m.normalize("Some.Video.Name", has_extension=False).text == "some video name"
+
+
+def test_punctuation_and_compound_words() -> None:
+    def texts(name: str) -> list[str]:
+        return [form.text for form in m.name_forms(name)]
+
+    assert texts("Talk \u2014 Live: Q, A!.mp4") == ["talk live q a"]  # Em dash, punctuation.
+    assert texts("Spider-Man.mp4") == ["spider man", "spiderman"]
+    assert texts("Rock\u2019n\u2019Roll.mp4") == ["rock n roll", "rocknroll"]
+    for mark in "'`\u00b4\u02bc\u2018\u2019":  # Every apostrophe-like mark acts the same.
+        assert texts(f"Don{mark}t Stop.mp4") == ["don t stop", "dont stop"]
+    assert texts("Directors' Cut.mp4") == ["directors cut"]  # Not between letters: dropped.
+    assert texts("Show.S02E05.WEB-DL.mkv") == ["show s2 e5"]  # Both forms are the same.
+    assert texts("2019-2020 Season.mp4") == ["2019 2020 season"]  # Digits are not joined.
+    assert m.normalize("Spider-Man.mp4").text == "spider man"
+
+
+def test_compound_forms_reach_titles_and_names_through_the_index() -> None:
+    index = m.Index([video(1, "Spiderman"), video(2, "Garden", names=["Rock n Roll Night.mkv"])])
+    assert [s.id for s in index.suggest(m.Query(["Spider-Man 1080p.mkv"]))] == [1]
+    assert [s.id for s in index.suggest(m.Query(["Rock'n'Roll Night.mp4"]))] == [2]
+    assert m.Candidate("video", 1).documents == []
+    both = video(3, "Spider-Man", names=["Spider-Man.mkv", "spider man.mp4"])
+    assert len(both.documents) == 2  # The title and one distinct name, each counted once.
 
 
 def test_rare_shared_words_count_more_than_common_ones() -> None:

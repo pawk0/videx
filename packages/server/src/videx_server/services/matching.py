@@ -9,8 +9,11 @@ Scoring, one combined score compared with ``THRESHOLD``:
 
 - Name, 0 to 1: the best similarity between any of the file's names and the candidate's
   title or names. Names are normalized first: bracketed tags, release labels such as ``1080p``
-  or ``x264``, copy suffixes, accents, and case are removed, CamelCase is split, and episode
-  and part markers get one spelling (``1x03`` and ``S01E03``; ``Pt 2`` and ``Part II``).
+  or ``x264``, copy suffixes, accents, apostrophes, and case are removed, CamelCase is split,
+  and episode and part markers get one spelling (``1x03`` and ``S01E03``; ``Pt 2`` and
+  ``Part II``). Dashes and other punctuation separate words. A word joined by a hyphen or
+  apostrophe is compared both split and joined, so ``Spider-Man`` matches ``Spider Man`` and
+  ``Spiderman``.
   Similarity blends a character ratio (the better of in-order and sorted words) with a word
   overlap in which words rare in the catalog count more and longer words may differ by a typo.
   Conflicting episode, part, or other sequence numbers cut it by more than half; conflicting
@@ -71,7 +74,11 @@ _COPY_SUFFIX_RE = re.compile(r"(?:\s*-\s*copy|\s*\(\d{1,2}\))+\s*$", re.IGNORECA
 _DOTTED_NOISE_RE = re.compile(
     r"(?<![^\W_])(?:[hx]\.26[45]|(?:ddp?|aac)?[257]\.[01])(?![^\W_])", re.IGNORECASE
 )
-_APOSTROPHE_RE = re.compile("['`\u2019]")
+# Apostrophe-like marks. They are unified before Unicode decomposition, which would otherwise
+# turn an acute accent (U+00B4) used as an apostrophe into a space and split the word.
+_APOSTROPHE_RE = re.compile("[`\u00b4\u02b9\u02bb\u02bc\u02bd\u2018\u2019\u201b\u2032]")
+# A hyphen or apostrophe between two letters joins a compound: "Spider-Man", "Rock'n'Roll".
+_JOINER_RE = re.compile(r"(?<=[^\W\d_])['\u2010\u2011-](?=[^\W\d_])")
 _TOKEN_RE = re.compile(r"[^\W_]+")
 
 # Release labels that say nothing about the content: resolution, codec, source, audio, container.
@@ -181,13 +188,36 @@ def _loose_words(token: str) -> tuple[str, ...]:
     return ()
 
 
-def normalize(name: str, *, has_extension: bool = True) -> Name:
+def name_forms(name: str, *, has_extension: bool = True) -> list[Name]:
+    """A name normalized for comparison, in one or two forms.
+
+    Words joined by a hyphen or apostrophe give two forms, with the parts separate and joined
+    ("spider man", "spiderman"; "don t", "dont"), so that either spelling elsewhere matches.
+    Callers compare every form and keep the best.
+    """
     stem = split_extension(name)[0] if has_extension else name
     stem = _COPY_SUFFIX_RE.sub("", _TAG_RE.sub(" ", stem))
     stem = _CAMEL_RE.sub(" ", _DOTTED_NOISE_RE.sub(" ", stem))
+    stem = _APOSTROPHE_RE.sub("'", stem)
+    variants = [stem]
+    if _JOINER_RE.search(stem):
+        variants = [_JOINER_RE.sub(" ", stem), _JOINER_RE.sub("", stem)]
+    forms: dict[str, Name] = {}
+    for variant in variants:
+        form = _normalize_stem(variant)
+        forms.setdefault(form.text, form)
+    return [f for f in forms.values() if f.text] or list(forms.values())[:1]
+
+
+def normalize(name: str, *, has_extension: bool = True) -> Name:
+    """The first form of ``name_forms``: any compound's parts kept separate."""
+    return name_forms(name, has_extension=has_extension)[0]
+
+
+def _normalize_stem(stem: str) -> Name:
     stem = unicodedata.normalize("NFKD", stem)
     stem = "".join(c for c in stem if not unicodedata.combining(c)).casefold()
-    raw: list[str] = _TOKEN_RE.findall(_APOSTROPHE_RE.sub("", stem))
+    raw: list[str] = _TOKEN_RE.findall(stem.replace("'", ""))
 
     tokens: list[str] = []
     episode: tuple[int | None, int] | None = None
@@ -344,8 +374,9 @@ class Technical:
 class Candidate:
     kind: Kind
     id: int
-    title: Name | None = None
-    names: dict[str, Name] = field(default_factory=dict)  # By normalized text, deduplicated.
+    titles: dict[str, Name] = field(default_factory=dict)  # Forms by text, deduplicated.
+    names: dict[str, Name] = field(default_factory=dict)
+    documents: list[frozenset[str]] = field(default_factory=list)  # Words of each distinct name.
     durations: list[int] = field(default_factory=list)
     technical: set[tuple[int, int, str]] = field(default_factory=set)
     hash_algorithm: str | None = None
@@ -353,11 +384,21 @@ class Candidate:
     byte_size: int | None = None
 
     def all_names(self) -> list[Name]:
-        return [*self.names.values(), *([] if self.title is None else [self.title])]
+        return [*self.names.values(), *self.titles.values()]
 
-    def add_name(self, name: Name) -> None:
-        if name.text:
-            self.names.setdefault(name.text, name)
+    def add_title(self, forms: list[Name]) -> None:
+        self._add(self.titles, forms)
+
+    def add_name(self, forms: list[Name]) -> None:
+        self._add(self.names, forms)
+
+    def _add(self, target: dict[str, Name], forms: list[Name]) -> None:
+        new = [f for f in forms if f.text and f.text not in target]
+        if not new:
+            return
+        for form in new:
+            target[form.text] = form
+        self.documents.append(frozenset().union(*(f.tokens for f in new)))
 
     def add_file_metadata(self, duration_us: int | None, technical: Technical) -> None:
         if duration_us is not None:
@@ -408,15 +449,13 @@ class Index:
     def __init__(self, candidates: list[Candidate]) -> None:
         self.candidates = candidates
         self._postings: dict[str, set[int]] = defaultdict(set)
-        documents: list[frozenset[str]] = []
         for position, candidate in enumerate(candidates):
             for name in candidate.all_names():
-                documents.append(name.tokens)
                 for token in name.tokens:
                     self._postings[token].add(position)
         self._loose = [t for t in self._postings if _loose_words(t)]
         self._always = {i for i, c in enumerate(candidates) if c.kind == "provisional_file"}
-        self.weights = Weights(documents)
+        self.weights = Weights([d for c in candidates for d in c.documents])
 
     def _related(self, names: list[Name]) -> list[Candidate]:
         positions = set(self._always)
@@ -430,7 +469,8 @@ class Index:
         return [self.candidates[i] for i in sorted(positions)]
 
     def suggest(self, query: Query, limit: int = 20) -> list[r.Suggestion]:
-        names = list({n.text: n for n in map(normalize, query.filenames) if n.text}.values())
+        forms = (form for filename in query.filenames for form in name_forms(filename))
+        names = list({n.text: n for n in forms if n.text}.values())
         scored = [s for c in self._related(names) if (s := self._score(query, names, c))]
         scored.sort(key=lambda s: (-s.rank, s.id))
         return [s.suggestion() for s in scored[:limit]]
@@ -446,7 +486,7 @@ class Index:
         if candidate.kind == "provisional_file" and candidate.id == query.exclude_file_id:
             return None
         reasons: list[Reason] = []
-        title = 0.0 if candidate.title is None else self._best(names, [candidate.title])
+        title = self._best(names, list(candidate.titles.values()))
         filename = self._best(names, list(candidate.names.values()))
         if title >= NAME_FLOOR:
             reasons.append("title_similarity")
@@ -494,17 +534,17 @@ class Index:
 
 def load_index(session: Session) -> Index:
     """Load every video and provisional record with their names and metadata, in four queries."""
-    videos: dict[int, Candidate] = {
-        video_id: Candidate("video", video_id, title=normalize(name, has_extension=False))
-        for video_id, name in session.execute(select(Video.id, Video.name))
-    }
+    videos: dict[int, Candidate] = {}
+    for video_id, name in session.execute(select(Video.id, Video.name)):
+        videos[video_id] = Candidate("video", video_id)
+        videos[video_id].add_title(name_forms(name, has_extension=False))
     for video_id, filename in session.execute(
         select(File.video_id, FileFilename.filename)
         .join(FileFilename, FileFilename.file_id == File.id)
         .where(File.video_id.is_not(None))
     ):
         if video_id in videos:
-            videos[video_id].add_name(normalize(filename))
+            videos[video_id].add_name(name_forms(filename))
     for video_id, duration, width, height, codec in session.execute(
         select(File.video_id, File.duration_us, File.width, File.height, File.video_codec).where(
             File.video_id.is_not(None)
@@ -532,7 +572,7 @@ def load_index(session: Session) -> Index:
         .join(File, File.id == FileFilename.file_id)
         .where(is_provisional)
     ):
-        provisional[file_id].add_name(normalize(filename))
+        provisional[file_id].add_name(name_forms(filename))
     return Index([*videos.values(), *provisional.values()])
 
 

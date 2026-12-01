@@ -11,7 +11,15 @@
     ["Mountain Hike Pt 2.mp4", "mountain hike part 2.webm"],
     ["Lecture Vol. II.mp4", "Lecture Vol 2.mp4"],
     ["Documentry About Bees.mp4", "Documentary About Bees.mkv"],
-    ["Director's Commentary.mp4", "Directors Commentary.mkv"]
+    ["Director's Commentary.mp4", "Directors Commentary.mkv"],
+    ["Spider-Man.mp4", "Spiderman.mkv"],
+    ["Spider-Man.mp4", "Spider Man.mkv"],
+    ["Rock'n'Roll Night.mp4", "Rock n Roll Night.mkv"],
+    ["Rock’n’Roll Night.mp4", "Rocknroll Night.mkv"],
+    ["Don´t Stop.mp4", "Don't Stop.mkv"],
+    ["Donʼt Stop.mp4", "Dont Stop.mkv"],
+    ["Talk — Live.mp4", "Talk - Live.mkv"],
+    ["Talk–Live.mp4", "Talk Live.mkv"]
   ],
   "different": [
     ["Concert Live Part 1.mp4", "Concert Live Part 2.mp4"],
@@ -21,7 +29,8 @@
     ["Highlights 3.mp4", "Highlights 4.mp4"],
     ["Lecture Part II.mp4", "Lecture Part III.mp4"],
     ["Cooking Pasta.mp4", "Cleaning the Garage.mp4"],
-    ["abc.mp4", "xyz video of something long and unrelated.mp4"]
+    ["abc.mp4", "xyz video of something long and unrelated.mp4"],
+    ["Spider-Man 2.mp4", "Spiderman 3.mkv"]
   ],
   "rankings": [
     {
