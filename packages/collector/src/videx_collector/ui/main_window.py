@@ -64,6 +64,7 @@ from videx_collector.batch import (
     refresh,
     retry,
 )
+from videx_collector.cache import HashCache
 from videx_collector.client import VidexClient
 from videx_collector.collecting import VIDEO_EXTENSIONS, CollectedFile, CollectState
 from videx_collector.credentials import KeyStore
@@ -199,9 +200,11 @@ class MainWindow(QMainWindow):
         keys: KeyStore | None = None,
         settings: QSettings | None = None,
         trash: Trash = system_trash,
+        cache: HashCache | None = None,
     ) -> None:
         super().__init__()
         self.trash = trash
+        self.cache = cache
         self.setWindowTitle("Videx Collector")
         self.setAcceptDrops(True)
         self.settings = settings or QSettings("Videx", "Collector")
@@ -249,6 +252,12 @@ class MainWindow(QMainWindow):
             widget.setToolTip(origin_tip)
         self.collect_button = QPushButton("Collect")
         self.collect_button.clicked.connect(self.collect)
+        self.reread = QCheckBox("Re-read known files")
+        self.reread.setToolTip(
+            "Hash and inspect every file again, even those unchanged since they were last "
+            "collected on this computer. Use it to check files for silent changes."
+        )
+        self.reread.setVisible(cache is not None)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setToolTip("Stop after the current read; unsaved files stay queued.")
         self.cancel_button.clicked.connect(self.cancel)
@@ -315,6 +324,7 @@ class MainWindow(QMainWindow):
         ):
             selection.addWidget(widget)
         selection.addStretch(1)
+        selection.addWidget(self.reread)
         selection.addWidget(self.collect_button)
         selection.addWidget(self.cancel_button)
         origin = QHBoxLayout()
@@ -626,6 +636,7 @@ class MainWindow(QMainWindow):
             self.add_folder_button,
             self.clear_button,
             self.collect_button,
+            self.reread,
             self.retry_button,
             self.rename_button,
             self.restore_button,
@@ -675,7 +686,7 @@ class MainWindow(QMainWindow):
         ]
 
     def collect(self) -> None:
-        targets, job = self.batch.collect_job(self.ffprobe, [])
+        targets, job = self.batch.collect_job(self.ffprobe, [], self.cache, self.reread.isChecked())
         if not targets:
             self.status.setText("Nothing to collect.")
             return
