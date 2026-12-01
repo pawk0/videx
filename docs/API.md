@@ -143,7 +143,7 @@ Identification returns:
 
 `exact_match` is `FileSummary|null`, found only by the complete fingerprint. `identity_hint.status` is `absent | consistent | conflicting | ambiguous | malformed | unresolved`; the candidate IDs are hints parsed from the submitted basename. A well-formed tag pointing to no candidate is unresolved. Consistency requires the exact match and correct video assignment. Ambiguous/malformed tags do not prevent catalog collection but block normal renaming.
 
-Each suggestion is `{kind: "video"|"provisional_file", id, reasons: string[]}`; initially return at most 20, best ranked first with ID as tie-breaker. Reasons can include `filename_similarity`, `title_similarity`, `duration_similarity`, and `partial_hash_match`. Ranking is provisional and is never authoritative. Identification does not assign videos, complete records, change assessments, or create ancestry. The collector may use hints while hashing, but must finish hashing before identification or saving.
+Each suggestion is `{kind: "video"|"provisional_file", id, score, reasons: string[]}`; initially return at most 20, best ranked first with ID as tie-breaker. `score` is a number from 0 to 1 showing the strength of the hint; the server already orders by it (a provisional record matched by hash can outrank a 1.0 name match), and it is not comparable across catalogs or server versions. Reasons can include `filename_similarity`, `title_similarity`, `duration_similarity`, `duration_mismatch`, `technical_similarity` (same resolution and codec), `partial_hash_match`, `size_match`, and `fingerprint_conflict` (a provisional record whose known hash or size contradicts the submitted fingerprint; it is listed so a mistaken entry can be found, but it cannot be completed with this file). Ranking is provisional and is never authoritative. Identification does not assign videos, complete records, change assessments, or create ancestry. The collector may use hints while hashing, but must finish hashing before identification or saving.
 
 ## 5. Ordinary catalog commands
 
@@ -484,7 +484,7 @@ The following are deliberately left to specifications written alongside the rele
 
 - Collector metadata extraction: inspection-tool field mapping, duration precedence, and unusual rotation handling. Written in the `videx_collector.inspection` module docstring (ffprobe).
 - Filename parsing: recognizing existing identity, resolution, codec, `[vertical]`, and `[clip]` tags and isolating the original descriptive name. Implemented in `videx_contracts.tags` (identity tags) and `videx_server.naming.engine` (descriptive tags).
-- Suggestion ranking and thresholds, refined using real filenames and metadata. A first provisional ranking (name similarity and duration within 2% or 2 seconds) is in `videx_server.services.reads.suggest`.
+- Suggestion ranking and thresholds, refined using real filenames and metadata. The current ranking (normalized-name similarity weighted by word rarity, sequence-number conflicts, graded duration, resolution and codec, provisional hash and size) is described and implemented in `videx_server.services.matching`; labelled name cases are in `fixtures/filenames/matching.json`.
 - Browser screens and filters. First version: videos, clips without a source, all files, unidentified, needs upgrade, rejected, and provisional views.
 - Operational configuration: environment-variable names and defaults for the port, API key, database location, and naming configuration, plus service setup. Listed in [deployment notes](DEPLOYMENT.md#configuration).
 

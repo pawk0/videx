@@ -875,7 +875,11 @@ MATCH_REASONS = {
     "title_similarity": "similar to the video title",
     "filename_similarity": "similar to a known filename",
     "duration_similarity": "similar duration",
+    "duration_mismatch": "very different duration",
+    "technical_similarity": "same resolution and codec",
     "partial_hash_match": "same hash as the provisional record",
+    "size_match": "same size as the provisional record",
+    "fingerprint_conflict": "hash or size contradicts the provisional record",
 }
 
 
@@ -1028,6 +1032,8 @@ async def file_page(request: Request, file_id: int) -> Response:
                         "ref": ref,
                         "label": label,
                         "extra": extra,
+                        "score": round(suggestion.score * 100),
+                        "conflict": "fingerprint_conflict" in suggestion.reasons,
                         "reasons": [MATCH_REASONS.get(x, x) for x in suggestion.reasons],
                     }
                 )

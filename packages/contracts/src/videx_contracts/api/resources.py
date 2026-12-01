@@ -1,6 +1,8 @@
 """Read models: resources, pages, identification (docs/API.md sections 2 and 4)."""
 
-from typing import Literal
+from typing import Annotated, Literal
+
+from pydantic import Field
 
 from videx_contracts.common import (
     UNKNOWN_TECHNICAL,
@@ -101,13 +103,22 @@ class IdentityHint(Contract):
 
 
 type SuggestionReason = Literal[
-    "filename_similarity", "title_similarity", "duration_similarity", "partial_hash_match"
+    "filename_similarity",
+    "title_similarity",
+    "duration_similarity",
+    "duration_mismatch",
+    "technical_similarity",
+    "partial_hash_match",
+    "size_match",
+    "fingerprint_conflict",
 ]
 
 
 class Suggestion(Contract):
     kind: Literal["video", "provisional_file"]
     id: Id
+    score: Annotated[float, Field(ge=0, le=1)]
+    """Provisional ranking strength; results are already ordered, ties broken by ID."""
     reasons: list[SuggestionReason]
 
 

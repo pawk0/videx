@@ -2,7 +2,6 @@
 section 4)."""
 
 import base64
-import difflib
 import re
 from dataclasses import dataclass
 
@@ -11,7 +10,7 @@ from sqlalchemy import Select, exists, or_, select
 from sqlalchemy.orm import Session
 
 from videx_contracts.api import resources as r
-from videx_contracts.common import ApiWarning
+from videx_contracts.common import ApiWarning, Fingerprint, TechnicalMetadata
 from videx_contracts.tags import parse_identity_tag
 from videx_server.db.models import (
     File,
@@ -25,6 +24,7 @@ from videx_server.db.models import (
 from videx_server.errors import ApiError
 from videx_server.naming.engine import split_extension
 from videx_server.receipts.canonical import canonical_json, parse_strict_json, sha256_hex
+from videx_server.services import matching
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.services.renames import restorable_filenames
@@ -317,32 +317,15 @@ def identity_hints(session: Session, prefix: str) -> r.IdentityHintsResponse:
     )
 
 
-_WORD_RE = re.compile(r"[\w']+", re.UNICODE)
 _TAG_RE = re.compile(r"\[[^\[\]]*\]")
 
 
-def descriptive_name(filename: str) -> str:
-    stem, _ = split_extension(filename)
-    words: list[str] = _WORD_RE.findall(_TAG_RE.sub(" ", stem).replace("_", " ").replace(".", " "))
-    return " ".join(words).lower()
-
-
-def similarity(a: str, b: str) -> float:
-    if not a or not b:
-        return 0.0
-    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
-
-
-def _duration_close(a: int | None, b: int | None) -> bool:
-    if a is None or b is None:
-        return False
-    return abs(a - b) <= max(2_000_000, 0.02 * max(a, b))
-
-
 def identify(
-    session: Session, full_hash: str, byte_size: int, filename: str, duration_us: int | None
+    session: Session, fingerprint: Fingerprint, filename: str, technical: TechnicalMetadata
 ) -> r.IdentificationResult:
-    exact = q.file_by_fingerprint(session, "blake3", full_hash, byte_size)
+    exact = q.file_by_fingerprint(
+        session, fingerprint.hash_algorithm, fingerprint.full_hash, fingerprint.byte_size
+    )
     parsed = parse_identity_tag(filename)
     warnings: list[ApiWarning] = []
     candidate_ids: list[int] = []
@@ -375,7 +358,17 @@ def identify(
                 )
             )
 
-    suggestions = suggest(session, filename, duration_us, full_hash, byte_size, exact)
+    video = technical.primary_video
+    query = matching.Query(
+        filenames=[filename],
+        duration_us=technical.duration_us,
+        technical=matching.Technical(video.width, video.height, video.video_codec),
+        hash_algorithm=fingerprint.hash_algorithm,
+        full_hash=fingerprint.full_hash,
+        byte_size=fingerprint.byte_size,
+        exclude_video_id=None if exact is None else exact.video_id,
+    )
+    suggestions = matching.load_index(session).suggest(query)
     return r.IdentificationResult.model_construct(
         exact_match=None if exact is None else s.file_summary(exact),
         identity_hint=r.IdentityHint.model_construct(
@@ -386,117 +379,12 @@ def identify(
     )
 
 
-def suggest(
-    session: Session,
-    filename: str,
-    duration_us: int | None,
-    full_hash: str,
-    byte_size: int,
-    exact: File | None,
-    limit: int = 20,
-) -> list[r.Suggestion]:
-    """Provisional ranking: name similarity plus duration; never authoritative."""
-    del byte_size
-    scored = _score(session, filename, duration_us, full_hash, exact)
-    return _ranked(scored, limit)
-
-
-type _Scored = tuple[float, int, str, list[str]]
-
-
-def _ranked(scored: list[_Scored], limit: int) -> list[r.Suggestion]:
-    scored.sort(key=lambda item: (-item[0], item[1]))
-    return [
-        r.Suggestion.model_construct(kind=kind, id=item_id, reasons=reasons)  # pyrefly: ignore[bad-argument-type]
-        for _, item_id, kind, reasons in scored[:limit]
-    ]
-
-
 def suggest_for_file(session: Session, file: File, limit: int = 20) -> list[r.Suggestion]:
-    """Possible matches for an unassigned catalog file, from all its encountered names.
-
-    Each name is scored separately; a candidate keeps its best score and every reason any
-    name produced. The file itself is never suggested.
-    """
-    best: dict[tuple[str, int], _Scored] = {}
-    for name in q.filenames_of(session, file.id):
-        for score, item_id, kind, reasons in _score(
-            session, name, file.duration_us, file.full_hash, None
-        ):
-            if kind == "provisional_file" and item_id == file.id:
-                continue
-            key = (kind, item_id)
-            previous = best.get(key)
-            if previous is None:
-                best[key] = (score, item_id, kind, reasons)
-            else:
-                merged = previous[3] + [x for x in reasons if x not in previous[3]]
-                best[key] = (max(score, previous[0]), item_id, kind, merged)
-    return _ranked(list(best.values()), limit)
+    """Possible matches for a catalog file from all its encountered names; never itself."""
+    return matching.load_index(session).suggest(matching.query_for_file(session, file), limit)
 
 
 def suggested_title(filename: str) -> str:
     """A starting video name from a filename: extension and bracketed tags removed."""
     stem, _ = split_extension(filename)
     return " ".join(_TAG_RE.sub(" ", stem).split())
-
-
-def _score(
-    session: Session,
-    filename: str,
-    duration_us: int | None,
-    full_hash: str | None,
-    exact: File | None,
-) -> list[_Scored]:
-    wanted = descriptive_name(filename)
-    scored: list[_Scored] = []
-
-    names_by_video: dict[int, list[str]] = {}
-    durations_by_video: dict[int, list[int]] = {}
-    for video_id, name, duration in session.execute(
-        select(File.video_id, FileFilename.filename, File.duration_us)
-        .join(FileFilename, FileFilename.file_id == File.id)
-        .where(File.video_id.is_not(None))
-    ):
-        if video_id is None:
-            continue
-        names_by_video.setdefault(video_id, []).append(name)
-        if duration is not None:
-            durations_by_video.setdefault(video_id, []).append(duration)
-
-    for video in session.scalars(select(Video)):
-        if exact is not None and exact.video_id == video.id:
-            continue
-        reasons: list[str] = []
-        title = similarity(wanted, descriptive_name(video.name + ".x"))
-        name = max(
-            (similarity(wanted, descriptive_name(n)) for n in names_by_video.get(video.id, [])),
-            default=0.0,
-        )
-        close = any(_duration_close(duration_us, d) for d in durations_by_video.get(video.id, []))
-        if title >= 0.6:
-            reasons.append("title_similarity")
-        if name >= 0.6:
-            reasons.append("filename_similarity")
-        if close and (title >= 0.3 or name >= 0.3):
-            reasons.append("duration_similarity")
-        if reasons:
-            scored.append((max(title, name) + (0.2 if close else 0.0), video.id, "video", reasons))
-
-    provisional = select(File).where(or_(File.full_hash.is_(None), File.byte_size.is_(None)))
-    for file in session.scalars(provisional):
-        reasons = []
-        if full_hash is not None and file.full_hash == full_hash:
-            reasons.append("partial_hash_match")
-        best = max(
-            (similarity(wanted, descriptive_name(n)) for n in q.filenames_of(session, file.id)),
-            default=0.0,
-        )
-        if best >= 0.6:
-            reasons.append("filename_similarity")
-        if _duration_close(duration_us, file.duration_us) and best >= 0.3:
-            reasons.append("duration_similarity")
-        if reasons:
-            bonus = 1.0 if "partial_hash_match" in reasons else 0.0
-            scored.append((best + bonus, file.id, "provisional_file", reasons))
-    return scored

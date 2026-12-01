@@ -42,10 +42,10 @@
 {% if not video %}
 <section class="panel" id="identify">
   <h2>Identify this file</h2>
-  <p class="muted">Suggestions use name similarity and duration. They are hints, not proof; check before assigning.</p>
+  <p class="muted">Suggestions use name similarity, duration, and technical metadata, best first. They are hints, not proof; check before assigning.</p>
   {% if matches %}
   <table>
-    <thead><tr><th>Number</th><th>Possible match</th><th></th><th>Why</th><th></th></tr></thead>
+    <thead><tr><th>Number</th><th>Possible match</th><th></th><th>Score</th><th>Why</th><th></th></tr></thead>
     <tbody>
     {% for m in matches %}
     <tr>
@@ -53,6 +53,7 @@
       <td><a href="{{ href }}">{{ m.ref }}</a></td>
       <td class="wrap"><a href="{{ href }}">{{ m.label }}</a></td>
       <td class="muted">{{ m.extra }}</td>
+      <td>{{ m.score }}%</td>
       <td>{{ m.reasons | join(", ") }}</td>
       <td>
         {% if m.kind == "video" %}
@@ -61,7 +62,7 @@
           <input type="hidden" name="video_id" value="{{ m.id }}">
           <button type="submit">Assign</button>
         </form>
-        {% elif not file.is_provisional %}
+        {% elif not file.is_provisional and not m.conflict %}
         <form method="post" action="/actions/preview" class="inline">
           {{ hidden(user) }}
           <input type="hidden" name="action" value="merge_provisional"><input type="hidden" name="file_id" value="{{ m.id }}">

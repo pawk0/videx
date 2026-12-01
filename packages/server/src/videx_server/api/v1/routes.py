@@ -216,10 +216,9 @@ def identifications(body: RawBody, services: ServicesDep) -> JSONResponse:
     with services.database.read() as session:
         result = reads.identify(
             session,
-            request.fingerprint.full_hash,
-            request.fingerprint.byte_size,
+            request.fingerprint,
             request.filename,
-            request.technical.duration_us,
+            request.technical,
         )
         return json_response(result)
 
