@@ -124,8 +124,8 @@ def system_trash(path: Path) -> bool:
 
 def suggestions_tooltip(suggestions: list[Suggestion]) -> str:
     lines = [
-        f"{'Video v' if s.kind == 'video' else 'Provisional file #'}{s.id}: "
-        + ", ".join(r.replace("_", " ") for r in s.reasons)
+        f"{'Video v' if s.kind == 'video' else 'Provisional file #'}{s.id} "
+        f"({round(s.score * 100)}%): " + ", ".join(r.replace("_", " ") for r in s.reasons)
         for s in suggestions
     ]
     lines.append("Use Open in catalog to review and assign.")
