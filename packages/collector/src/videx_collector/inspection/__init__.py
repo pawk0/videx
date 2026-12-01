@@ -41,6 +41,9 @@ EXTENSION_CONTAINERS = {
     ".3gp": "3gp",
 }
 INT64_MAX = 2**63 - 1
+# Increase whenever a change here can give different results for the same file, so inspections
+# remembered in the local hash cache (videx_collector.cache) are made again.
+INSPECTION_VERSION = 1
 
 type JsonObject = dict[str, object]
 

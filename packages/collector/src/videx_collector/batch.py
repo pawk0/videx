@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from videx_collector.cache import HashCache
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.collecting import (
     CollectedFile,
@@ -67,15 +68,31 @@ class CollectJob:
     sizes: list[int]
     ffprobe: str | None
     origins: list[CollectionOrigin]
+    cache: HashCache | None = None
+    verify: bool = False  # Read every file, even those the cache knows.
 
     @property
     def total(self) -> int:
         return sum(self.sizes)
 
+    def bytes_to_read(self) -> list[int]:
+        """Each file's size, or 0 when the cache already knows it unchanged."""
+        if self.cache is None or self.verify:
+            return list(self.sizes)
+        cache = self.cache
+        return [
+            0 if cache.lookup(path) is not None else size
+            for path, size in zip(self.paths, self.sizes, strict=True)
+        ]
+
 
 def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: Cancelled) -> None:
-    """Collect each file in turn, emitting ``FileStarted``, ``BatchProgress``, ``Collected``."""
+    """Collect each file in turn, emitting ``FileStarted``, ``BatchProgress``, ``Collected``.
+
+    Progress counts only bytes actually read, so files known to the cache do not distort the
+    rate and time-left estimate."""
     started = time.monotonic()
+    total = sum(job.bytes_to_read())
     finished_bytes = 0
     for index, path in enumerate(job.paths):
         if cancelled():
@@ -83,13 +100,21 @@ def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: C
         emit(FileStarted(index, len(job.paths), path.name))
 
         def read(done: int, _total: int, base: int = finished_bytes) -> None:
-            emit(BatchProgress(base + done, job.total, time.monotonic() - started))
+            emit(BatchProgress(base + done, total, time.monotonic() - started))
 
         item = collect_one(
-            client, path, job.ffprobe, progress=read, cancelled=cancelled, origins=job.origins
+            client,
+            path,
+            job.ffprobe,
+            progress=read,
+            cancelled=cancelled,
+            origins=job.origins,
+            cache=job.cache,
+            verify=job.verify,
         )
         emit(Collected(index, item))
-        finished_bytes += job.sizes[index]
+        if not item.from_cache:
+            finished_bytes += job.sizes[index]
 
 
 def retry(
@@ -193,7 +218,11 @@ class Batch:
     # ------------------------------------------------------------ inputs for actions
 
     def collect_job(
-        self, ffprobe: str | None, origins: list[CollectionOrigin]
+        self,
+        ffprobe: str | None,
+        origins: list[CollectionOrigin],
+        cache: HashCache | None = None,
+        verify: bool = False,
     ) -> tuple[list[CollectedFile], CollectJob]:
         """The rows still to collect, and the job for them (``Collected.index`` is the row)."""
         targets = [i for i in self.items if i.collectable]
@@ -203,7 +232,9 @@ class Batch:
                 sizes.append(item.path.stat().st_size)
             except OSError:
                 sizes.append(0)
-        return targets, CollectJob([i.path for i in targets], sizes, ffprobe, origins)
+        return targets, CollectJob(
+            [i.path for i in targets], sizes, ffprobe, origins, cache, verify
+        )
 
     def refresh_targets(self) -> list[RefreshTarget]:
         return [

@@ -1,8 +1,13 @@
 """Per-file collection: hash, inspect, identify, save (docs/DESIGN.md "Identification
 workflow"). One failure never stops the rest of a batch; a lost response is retried with the
-same command and operation ID."""
+same command and operation ID.
+
+With a ``HashCache``, a file unchanged since it was last collected on this computer is not read
+again: its fingerprint and inspection come from the cache. ``verify`` reads every file anyway.
+"""
 
 import dataclasses
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,6 +15,7 @@ from typing import Literal
 
 from pydantic import TypeAdapter
 
+from videx_collector.cache import CachedFile, CacheError, HashCache
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient, new_operation_id
 from videx_collector.hashing import (
     FileChangedError,
@@ -75,6 +81,7 @@ class CollectedFile:
     command: CollectionSave | None = None
     result: CollectionResult | None = None
     conflicts: list[Conflict] = field(default_factory=list[Conflict])
+    from_cache: bool = False  # The fingerprint came from the local cache, not a fresh read.
 
     @property
     def collection(self) -> CollectionInput | None:
@@ -139,31 +146,62 @@ def collect_one(
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
     origins: list[CollectionOrigin] | None = None,
+    cache: HashCache | None = None,
+    verify: bool = False,
 ) -> CollectedFile:
-    """Collect one file; `origins` are user-confirmed origins sent with the save."""
+    """Collect one file; `origins` are user-confirmed origins sent with the save.
+
+    With `cache`, an unchanged file's fingerprint (and inspection) is reused unless `verify`."""
     item = CollectedFile(path)
-    try:
-        item.hashed = hash_file(path, progress, cancelled)
-    except HashCancelled:
-        item.message = "Cancelled before it was saved."  # Stays queued for the next Collect.
-        return item
-    except FileChangedError:
-        item.move_to("failed", "The file changed while it was read; try again.")
-        return item
-    except HashError as exc:
-        item.move_to("failed", f"Hashing failed: {exc}")
-        return item
-    try:
-        item.inspection = inspect(path, ffprobe)
-    except InspectionError as exc:
-        item.inspection = UNKNOWN
-        item.warnings.append(f"Inspection failed: {exc}. Saved without technical metadata.")
+    cached = None if cache is None else cache.lookup(path)
+    hashed_at_ns = 0
+    if cached is not None and not verify:
+        item.hashed = HashResult(cached.fingerprint, cached.snapshot)
+        item.from_cache = True
+        hashed_at_ns = cached.hashed_at_ns
+    else:
+        hashed_at_ns = time.time_ns()
+        try:
+            item.hashed = hash_file(path, progress, cancelled)
+        except HashCancelled:
+            item.message = "Cancelled before it was saved."  # Stays queued for the next Collect.
+            return item
+        except FileChangedError:
+            item.move_to("failed", "The file changed while it was read; try again.")
+            return item
+        except HashError as exc:
+            item.move_to("failed", f"Hashing failed: {exc}")
+            return item
+        if (
+            cached is not None
+            and cached.snapshot == item.hashed.snapshot
+            and cached.fingerprint != item.hashed.fingerprint
+        ):
+            item.warnings.append(
+                "The content differs from when this file was last collected, although its size "
+                "and modification time did not change. The new fingerprint is used."
+            )
+
+    inspected = None if (cached is None or verify) else cached.inspection
+    reused_inspection = inspected is not None
+    if inspected is None:
+        try:
+            inspected = inspect(path, ffprobe)
+        except InspectionError as exc:
+            item.warnings.append(f"Inspection failed: {exc}. Saved without technical metadata.")
+    item.inspection = UNKNOWN if inspected is None else inspected
     item.warnings.extend(item.inspection.warnings)
     if not item.hashed.snapshot.matches(path):
         # Never combine a hash and metadata from different versions of the file.
         item.move_to("failed", "The file changed during collection; try again.")
         item.hashed = None
         return item
+    if cache is not None and not (item.from_cache and (reused_inspection or inspected is None)):
+        entry = CachedFile(item.hashed.fingerprint, item.hashed.snapshot, hashed_at_ns, inspected)
+        try:
+            cache.store(path, entry)
+        except CacheError as exc:
+            item.warnings.append(f"The local hash cache could not be updated: {exc}")
 
     fingerprint = item.hashed.fingerprint
     technical = item.inspection.technical
@@ -179,6 +217,8 @@ def collect_one(
         origins=origins or [],
     )
     save(client, item)
+    if item.from_cache and item.state == "saved":
+        item.message += " (unchanged; not read again)"
     return item
 
 

@@ -1,5 +1,7 @@
 """Collector core against the real server application (in-process, no network)."""
 
+import os
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -10,6 +12,8 @@ from fastapi.testclient import TestClient
 
 from server_helpers import API_KEY, Clock, make_settings
 from videx_collector import collecting
+from videx_collector.batch import BatchProgress, Collected, CollectJob, collect_batch
+from videx_collector.cache import HashCache
 from videx_collector.client import UncertainOutcome, VidexClient
 from videx_collector.collecting import collect_one, resolve_review
 from videx_collector.inspection import Inspection
@@ -306,3 +310,95 @@ def test_trash_only_rejected_and_unchanged_files(
     assert trashed == [tmp_path / "Rejected.mkv"]
     # The catalog keeps the record.
     assert client.file(rejected.file_id).assessment == "rejected"
+
+
+def make_old(path: Path, content: bytes) -> int:
+    """Write ``content`` with a modification time an hour ago; returns that time."""
+    path.write_bytes(content)
+    past = time.time_ns() - 3600 * 1_000_000_000
+    os.utime(path, ns=(past, past))
+    return past
+
+
+def test_cached_file_is_not_read_again(
+    tmp_path: Path, client: VidexClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def fake_inspect(path: Path, ffprobe: str | None = None) -> Inspection:
+        del ffprobe
+        calls.append(path.name)
+        return fake_inspection()
+
+    monkeypatch.setattr(collecting, "inspect", fake_inspect)
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = tmp_path / "Movie.mkv"
+    _ = make_old(path, b"\x01" * 4096)
+
+    first = collect_one(client, path, cache=cache)
+    assert first.state == "saved" and not first.from_cache and calls == ["Movie.mkv"]
+    assert first.result is not None and first.hashed is not None
+
+    def no_hashing(*args: object, **kwargs: object) -> object:
+        raise AssertionError("an unchanged file was read again")
+
+    monkeypatch.setattr(collecting, "hash_file", no_hashing)
+    renamed = path.rename(tmp_path / "Movie (renamed).mkv")
+    second = collect_one(client, renamed, cache=cache)
+    assert second.state == "saved" and second.from_cache, second.message
+    assert second.result is not None and second.result.file_id == first.result.file_id
+    assert not second.result.created and "not read again" in second.message
+    assert second.hashed is not None
+    assert second.hashed.fingerprint == first.hashed.fingerprint
+    assert second.inspection == fake_inspection() and calls == ["Movie.mkv"]
+    # The encounter under the new name is still recorded in the catalog.
+    assert "Movie (renamed).mkv" in client.file(first.result.file_id).filenames
+
+
+def test_verify_rereads_and_reports_a_silent_change(
+    tmp_path: Path, client: VidexClient, inspected: list[str]
+) -> None:
+    del inspected
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = tmp_path / "Movie.mkv"
+    mtime = make_old(path, b"\x01" * 4096)
+    first = collect_one(client, path, cache=cache)
+    assert first.result is not None
+
+    # Same size and modification time, different bytes: only a full read can tell.
+    path.write_bytes(b"\x02" * 4096)
+    os.utime(path, ns=(mtime, mtime))
+    trusted = collect_one(client, path, cache=cache)
+    assert trusted.from_cache and trusted.result is not None
+    assert trusted.result.file_id == first.result.file_id
+
+    verified = collect_one(client, path, cache=cache, verify=True)
+    assert not verified.from_cache and verified.result is not None
+    assert verified.result.created and verified.result.file_id != first.result.file_id
+    assert any("content differs" in w for w in verified.warnings)
+    # The cache now holds the corrected fingerprint.
+    again = collect_one(client, path, cache=cache)
+    assert again.from_cache and again.result is not None
+    assert again.result.file_id == verified.result.file_id
+
+
+def test_batch_progress_counts_only_files_read(
+    tmp_path: Path, client: VidexClient, inspected: list[str]
+) -> None:
+    del inspected
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    known, new = tmp_path / "Known.mkv", tmp_path / "New.mkv"
+    _ = make_old(known, b"\x01" * 4096)
+    assert collect_one(client, known, cache=cache).state == "saved"
+    _ = make_old(new, b"\x02" * 8192)
+    job = CollectJob([known, new], [4096, 8192], None, [], cache)
+    assert job.bytes_to_read() == [0, 8192]
+    events: list[object] = []
+    collect_batch(client, job, events.append, lambda: False)
+    totals = {e.total for e in events if isinstance(e, BatchProgress)}
+    assert totals == {8192}
+    items = [e.item for e in events if isinstance(e, Collected)]
+    assert [i.from_cache for i in items] == [True, False]
+    assert job.bytes_to_read() == [0, 0]
+    verify = CollectJob([known, new], [4096, 8192], None, [], cache, verify=True)
+    assert verify.bytes_to_read() == [4096, 8192]

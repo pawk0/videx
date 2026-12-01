@@ -325,7 +325,9 @@ Preview the merged result before confirmation:
 
 This workflow initially supports only merging a provisional record into an identified exact-match record. General merging of identified files or video records is outside the initial scope.
 
-Each selected file is fully hashed. A tag lookup may display a candidate while hashing; verification then confirms exact identity or flags a conflict. There is no mode that trusts a filename tag to skip hashing in the initial version.
+Each selected file is fully hashed, unless the collector already hashed that same file on this computer. A tag lookup may display a candidate while hashing; verification then confirms exact identity or flags a conflict. There is no mode that trusts a filename tag to skip hashing in the initial version.
+
+The collector keeps a local hash cache so unchanged files are not read again on later runs. Each entry holds a file's filesystem identity (device and file ID; the full path only on filesystems without file IDs), byte size, modification time, complete fingerprint, and the result of a successful media inspection. It is reused only when identity, size, and modification time all still match, and only when the file was last modified at least three seconds before hashing began, so a write within the same timestamp tick cannot go unnoticed. A cached file is still identified and saved like any other, so its current filename is recorded. Changing the inspection rules invalidates cached inspections but not fingerprints. A "re-read known files" option hashes and inspects every file again and replaces the cached values; if the content changed while size and modification time did not, the collector warns. The cache stays on the collector's computer and is never sent to the server; if it cannot be read or written, collection continues without it.
 
 ### Identity tags
 

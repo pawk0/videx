@@ -222,3 +222,19 @@ def test_rename_dialog_applies_worker_results_to_its_own_rows(tmp_path: Path) ->
     assert shown is not original and original.state == "new"  # The worker had a copy.
     assert shown.state == "failed" and "down" in shown.message
     assert not dialog.busy
+
+
+def test_reread_option_reaches_the_collect_job(tmp_path: Path) -> None:
+    from videx_collector.cache import HashCache
+
+    assert make_window(tmp_path).reread.isHidden()  # No cache: nothing to re-read.
+    _ = QApplication.instance() or QApplication([])
+    settings = QSettings(str(tmp_path / "ui2.ini"), QSettings.Format.IniFormat)
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    window = MainWindow(KeyStore(backend=Keyring()), settings, cache=cache)
+    assert not window.reread.isHidden() and not window.reread.isChecked()
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window.add_paths([tmp_path / "a.mkv"])
+    window.reread.setChecked(True)
+    _, job = window.batch.collect_job(window.ffprobe, [], window.cache, window.reread.isChecked())
+    assert job.cache is cache and job.verify
