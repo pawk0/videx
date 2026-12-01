@@ -18,13 +18,16 @@ MINUTE = 60_000_000
 
 
 def similarity(a: str, b: str) -> float:
-    return m.name_similarity(m.normalize(a), m.normalize(b), NO_WEIGHTS)
+    return max(
+        m.name_similarity(x, y, NO_WEIGHTS) for x in m.name_forms(a) for y in m.name_forms(b)
+    )
 
 
 def video(video_id: int, title: str, **metadata: Any) -> m.Candidate:
-    candidate = m.Candidate("video", video_id, title=m.normalize(title, has_extension=False))
+    candidate = m.Candidate("video", video_id)
+    candidate.add_title(m.name_forms(title, has_extension=False))
     for name in metadata.pop("names", []):
-        candidate.add_name(m.normalize(name))
+        candidate.add_name(m.name_forms(name))
     candidate.add_file_metadata(
         metadata.pop("duration", None), m.Technical(*metadata.pop("technical", (None,) * 3))
     )
@@ -34,7 +37,7 @@ def video(video_id: int, title: str, **metadata: Any) -> m.Candidate:
 
 def provisional(file_id: int, name: str, **fields: Any) -> m.Candidate:
     candidate = m.Candidate("provisional_file", file_id, **fields)
-    candidate.add_name(m.normalize(name))
+    candidate.add_name(m.name_forms(name))
     return candidate
 
 
@@ -63,17 +66,81 @@ def test_best_title_ranks_first(case: dict[str, Any]) -> None:
     assert titles[suggestions[0].id - 1] == case["best"]
 
 
-def test_normalize_strips_release_labels_and_reads_sequence_markers() -> None:
-    name = m.normalize("Show.S02E05.1080p.WEB-DL.x264.DDP5.1 [vx-v1-abcd1234].mkv")
-    assert name.text == "show s2 e5"  # Same as "Show 2x05" or "Show S2 E5".
-    assert name.episode == (2, 5)
-    assert m.normalize("Talk Part IV.mp4").part == 4
-    assert m.normalize("Talk Pt.4.mp4").text == "talk part 4"
-    assert m.normalize("GardenTourPart2.mp4").text == "garden tour part 2"
-    assert m.normalize("Talk Ep 7.mp4").episode == (None, 7)
-    assert m.normalize("Talk 2021 3.mp4").year == 2021
-    assert m.normalize("Talk 2021 3.mp4").numbers == frozenset({3})
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        pytest.param(
+            "Show.S02E05.1080p.WEB-DL.x264.DDP5.1 [vx-v1-abcd1234].mkv",
+            {"text": "show s2 e5", "episode": (2, 5)},  # Same as "Show 2x05" or "Show S2 E5".
+            id="release labels and tags",
+        ),
+        pytest.param("Talk Part IV.mp4", {"part": 4}, id="roman part"),
+        pytest.param("Talk Pt.4.mp4", {"text": "talk part 4", "part": 4}, id="part abbreviation"),
+        pytest.param("GardenTourPart2.mp4", {"text": "garden tour part 2"}, id="camel case"),
+        pytest.param("Talk Ep 7.mp4", {"text": "talk e7", "episode": (None, 7)}, id="ep word"),
+        pytest.param("Talk 2021 3.mp4", {"year": 2021, "numbers": frozenset({3})}, id="year"),
+    ],
+)
+def test_normalize_reads_markers(name: str, expected: dict[str, object]) -> None:
+    normalized = m.normalize(name)
+    assert {key: getattr(normalized, key) for key in expected} == expected
+
+
+def test_normalize_without_extension() -> None:
     assert m.normalize("Some.Video.Name", has_extension=False).text == "some video name"
+
+
+APOSTROPHES = {
+    "straight": "'",
+    "backtick": "`",
+    "acute accent": "\u00b4",
+    "modifier letter": "\u02bc",
+    "left quote": "\u2018",
+    "right quote": "\u2019",
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "forms"),
+    [
+        pytest.param(
+            "Talk \u2014 Live: Q, A!.mp4", ["talk live q a"], id="em dash and punctuation"
+        ),
+        pytest.param("Talk\u2013Live.mp4", ["talk live"], id="en dash between letters"),
+        pytest.param("Spider-Man.mp4", ["spider man", "spiderman"], id="hyphen compound"),
+        pytest.param("Rock\u2019n\u2019Roll.mp4", ["rock n roll", "rocknroll"], id="apostrophes"),
+        *(
+            pytest.param(
+                f"Don{mark}t Stop.mp4", ["don t stop", "dont stop"], id=f"apostrophe: {label}"
+            )
+            for label, mark in APOSTROPHES.items()
+        ),
+        pytest.param("Directors' Cut.mp4", ["directors cut"], id="apostrophe after word"),
+        pytest.param("Show.S02E05.WEB-DL.mkv", ["show s2 e5"], id="identical forms merged"),
+        pytest.param("2019-2020 Season.mp4", ["2019 2020 season"], id="digits not joined"),
+    ],
+)
+def test_name_forms(name: str, forms: list[str]) -> None:
+    assert [form.text for form in m.name_forms(name)] == forms
+    assert m.normalize(name).text == forms[0]
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        pytest.param("Spider-Man 1080p.mkv", 1, id="joined title"),
+        pytest.param("Rock'n'Roll Night.mp4", 2, id="separate filename"),
+    ],
+)
+def test_compound_forms_match_through_the_index(filename: str, expected: int) -> None:
+    index = m.Index([video(1, "Spiderman"), video(2, "Garden", names=["Rock n Roll Night.mkv"])])
+    assert [s.id for s in index.suggest(m.Query([filename]))] == [expected]
+
+
+def test_each_distinct_name_counts_once_for_word_rarity() -> None:
+    assert m.Candidate("video", 1).documents == []
+    both = video(3, "Spider-Man", names=["Spider-Man.mkv", "spider man.mp4"])
+    assert len(both.documents) == 2  # The title and one distinct name, with all their forms.
 
 
 def test_rare_shared_words_count_more_than_common_ones() -> None:
