@@ -2,43 +2,91 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
+  lint:
+    name: Lint and type check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Tests (ubuntu-latest) installs the same dependencies and saves the cache.
+      - uses: ./.github/actions/setup
+        with:
+          save-cache: "false"
+      - name: Ruff
+        run: uv run --no-sync ruff check --output-format=github
+      - name: Format
+        run: uv run --no-sync ruff format --check
+      - name: Import boundaries
+        run: uv run --no-sync lint-imports
+      - name: Pyrefly
+        run: uv run --no-sync pyrefly check
+
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         # The collector targets Windows and Linux desktops; the server runs on Linux.
         os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v5
-
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          enable-cache: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          qt: "true"
+      # Pyrefly only checks the sys.platform branches of the OS it runs on, and the
+      # collector has Windows-only code; the lint job covers Linux.
+      - name: Pyrefly (Windows)
+        if: runner.os == 'Windows'
+        run: uv run --no-sync pyrefly check
+      - name: Pytest
+        run: uv run --no-sync pytest -ra
 
-      - name: Install Qt system libraries
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
-
-      - name: Install workspace
-        run: uv sync --locked
-
-      - name: Lint
-        run: uv run ruff check
-
-      - name: Format
-        run: uv run ruff format --check
-
-      - name: Type check
-        run: uv run pyrefly check
-
-      - name: Import boundaries
-        run: uv run lint-imports
-
-      - name: Tests
-        run: uv run pytest
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Same steps as docs/DEPLOYMENT.md "First install", with throwaway keys.
+      - name: Prepare data directory
+        run: |
+          data="$RUNNER_TEMP/videx-data"
+          mkdir "$data"
+          openssl rand -base64 36 | tr -d '\n' > "$data/api-key"
+          printf '{"k1": "%s"}\n' "$(openssl rand -base64 32)" > "$data/preview-keys.json"
+          sudo chown -R 10001:10001 "$data"
+          sudo chmod 700 "$data" && sudo chmod 600 "$data/api-key" "$data/preview-keys.json"
+          echo "VIDEX_DATA_DIR=$data" >> "$GITHUB_ENV"
+      # --wait returns once the image's HEALTHCHECK passes: the server started,
+      # migrated a fresh database and answered /healthz.
+      - name: Build and start (compose.yaml)
+        env:
+          VIDEX_PUBLISH: 127.0.0.1:8000
+        run: docker compose up --build --detach --wait --wait-timeout 120
+      - name: Check /healthz from the host
+        run: curl --fail --silent --show-error http://127.0.0.1:8000/healthz
+      - name: Server logs
+        if: always()
+        run: docker compose logs
