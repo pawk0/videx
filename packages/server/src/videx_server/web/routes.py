@@ -874,6 +874,7 @@ FILE_VIEWS: dict[str, dict[str, Any]] = {
 MATCH_REASONS = {
     "title_similarity": "similar to the video title",
     "filename_similarity": "similar to a known filename",
+    "duration_match": "same duration",
     "duration_similarity": "similar duration",
     "duration_mismatch": "very different duration",
     "technical_similarity": "same resolution and codec",

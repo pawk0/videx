@@ -164,18 +164,27 @@ def test_duration_is_graded_and_conflicts_are_penalized() -> None:
     assert m.duration_score(None, [hour]) == 0.0
 
 
+def test_same_duration_is_equal_to_the_millisecond() -> None:
+    hour = 60 * MINUTE
+    assert m.same_duration(hour + 123_400, [hour + 123_999])  # Both show 1:00:00.123.
+    assert not m.same_duration(hour + 123_999, [hour + 124_000])
+    assert m.same_duration(hour, [10 * MINUTE, hour])
+    assert not m.same_duration(None, [hour])
+    assert not m.same_duration(hour, [])
+
+
 def test_duration_and_technical_metadata_adjust_ranking() -> None:
     hd = (1920, 1080, "hevc")
     index = m.Index(
         [
             video(1, "Garden Tour", duration=40 * MINUTE),
             video(2, "Garden Tour", duration=3 * MINUTE, technical=hd),
-            video(3, "Garden Tour", duration=3 * MINUTE),
+            video(3, "Garden Tour", duration=3 * MINUTE + 1_500_000),
         ]
     )
     query = m.Query(["garden tour.mp4"], duration_us=3 * MINUTE, technical=m.Technical(*hd))
     assert ranked(index, query) == [
-        ("video", 2, ["title_similarity", "duration_similarity", "technical_similarity"]),
+        ("video", 2, ["title_similarity", "duration_match", "technical_similarity"]),
         ("video", 3, ["title_similarity", "duration_similarity"]),
         ("video", 1, ["title_similarity", "duration_mismatch"]),
     ]
@@ -257,7 +266,7 @@ def test_identification_returns_scores_best_first(api: Api) -> None:
     assert best["reasons"] == [
         "title_similarity",
         "filename_similarity",
-        "duration_similarity",
+        "duration_match",
         "technical_similarity",
     ]
 

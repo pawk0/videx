@@ -20,7 +20,10 @@ Scoring, one combined score compared with ``THRESHOLD``:
   years reduce it. Without fingerprint evidence a candidate needs ``NAME_FLOOR`` on names
   alone, so duration and technical metadata support a name match but never make one.
 - Duration, -0.2 to +0.2: full bonus within 2 seconds or 2 percent, fading to nothing at three
-  times that tolerance; a penalty when one duration is less than half the other.
+  times that tolerance; a penalty when one duration is less than half the other. Durations equal
+  to the millisecond (the precision the file page shows) are named a match rather than similar:
+  separate encodes rarely agree that closely, so it often means the same stream. It scores the
+  same as any other duration within tolerance.
 - Technical, +0.05 when resolution and codec both match. Differences never count against a
   candidate: another encode of the same video may differ.
 - Provisional records: +1.0 for the same full hash, +0.6 for the same byte size. A known hash or
@@ -347,6 +350,13 @@ def _duration_component(a: int, b: int) -> float:
     return 0.0
 
 
+def same_duration(duration_us: int | None, others: list[int]) -> bool:
+    """Whether any of the candidate's known durations equals this one to the millisecond."""
+    if duration_us is None:
+        return False
+    return any(duration_us // 1000 == d // 1000 for d in others)
+
+
 def duration_score(duration_us: int | None, others: list[int]) -> float:
     """The best duration evidence against any of the candidate's known durations."""
     if duration_us is None or not others:
@@ -495,7 +505,9 @@ class Index:
         rank = max(title, filename)
 
         duration = duration_score(query.duration_us, candidate.durations)
-        if duration >= DURATION_BONUS / 2:
+        if same_duration(query.duration_us, candidate.durations):
+            reasons.append("duration_match")
+        elif duration >= DURATION_BONUS / 2:
             reasons.append("duration_similarity")
         elif duration < 0:
             reasons.append("duration_mismatch")

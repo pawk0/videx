@@ -105,6 +105,7 @@ class IdentityHint(Contract):
 type SuggestionReason = Literal[
     "filename_similarity",
     "title_similarity",
+    "duration_match",
     "duration_similarity",
     "duration_mismatch",
     "technical_similarity",
