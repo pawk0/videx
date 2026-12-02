@@ -139,7 +139,7 @@ File information includes size, duration, container, video codec, width, height,
 
 Select one primary video stream automatically for video metadata and filename tags. Exclude cover-art and attached-picture streams. Among the remaining video streams, choose the stream marked as default; if several are marked default, choose the first in container stream order. If none is marked default, choose the first remaining video stream in that order. Codec, width, height, and scan type must all describe that same stream, rather than mixing properties from different streams. If no eligible stream is available, leave those fields empty and warn; fingerprint collection can still succeed. A stream-selection interface and a full track inventory are outside the initial scope.
 
-Store only width and height for dimensions, as positive whole-pixel integers; do not retain separate encoded dimensions, pixel aspect ratio, or rotation fields. Width and height describe the final displayed orientation and proportions. During inspection, apply pixel aspect ratio and rotation from the selected stream before producing width and height; those inputs remain temporary. Round final dimensions once to the nearest whole pixel, with exact halves rounded up, without rounding intermediate calculations. Manual dimension input must be positive integers. If the resulting dimensions cannot be determined reliably or round to a nonpositive value, leave both empty and use the existing uncertain-tag rules. Record scan type as progressive or interlaced when established; leave it empty when unknown or indeterminate. Unknown values must not be silently treated as progressive. Bitrate describes the overall file, including all streams and container overhead, rather than only the selected video stream.
+Store only width and height for dimensions, as positive whole-pixel integers; do not retain separate encoded dimensions, pixel aspect ratio, or rotation fields. Width and height describe the final displayed orientation and proportions. During inspection, apply pixel aspect ratio and rotation from the selected stream before producing width and height; those inputs remain temporary. Round final dimensions once to the nearest whole pixel, with exact halves rounded up, without rounding intermediate calculations. Manual dimension input must be positive integers. If the resulting dimensions cannot be determined reliably or round to a nonpositive value, leave both empty and use the existing uncertain-tag rules. Record scan type as progressive or interlaced when established; leave it empty when unknown or indeterminate. The collector takes it from the stream's declared field order and, when the stream declares none, from the interlaced flags of the first decoded frames, which must all agree. Unknown values must not be silently treated as progressive. Bitrate describes the overall file, including all streams and container overhead, rather than only the selected video stream.
 
 Duration is stored as nonnegative integer microseconds and displayed in a readable time format. Unknown duration remains empty; storage precision does not imply equivalent measurement accuracy.
 
@@ -385,22 +385,25 @@ original name [1080p][AV1][vertical][clip][vx-v42-3fa9c1d2].mkv
 
 Use a configurable resolution table with these initial values:
 
-| Tag       | Standard landscape dimensions |
-|-----------|-------------------------------|
-| `[360p]`  | 640×360                       |
-| `[480p]`  | 854×480 or 640×480            |
-| `[720p]`  | 1280×720 or 960×720           |
-| `[1080p]` | 1920×1080 or 1440×1080        |
-| `[1440p]` | 2560×1440                     |
-| `[2160p]` | 3840×2160                     |
+| Tag       | Interlaced tag | Standard landscape dimensions                |
+|-----------|----------------|----------------------------------------------|
+| `[360p]`  | `[360i]`       | 640×360                                      |
+| `[480p]`  | `[480i]`       | 854×480 or 640×480 (also 873×480, 655×480)   |
+| `[576p]`  | `[576i]`       | 1024×576 or 768×576 (also 1048×576, 786×576) |
+| `[720p]`  | `[720i]`       | 1280×720 or 960×720                          |
+| `[1080p]` | `[1080i]`      | 1920×1080 or 1440×1080                       |
+| `[1440p]` | `[1440i]`      | 2560×1440                                    |
+| `[2160p]` | `[2160i]`      | 3840×2160                                    |
 
 Resolution matching is orientation-independent and uses the recorded width and height, which already account for display proportions and orientation as described under File and fingerprint. Swapped dimensions match the same bucket. Add `[vertical]` when height exceeds width, independently of whether a resolution bucket matches; square footage is not vertical. A standard-size match allows 2% tolerance per dimension relative to the table entry.
 
-For cropped widescreen footage, also accept a long side matching a widescreen entry within the same tolerance when the remaining side is shorter than its standard short side. For example, 1920×800 receives `[1080p]`. Apply this shortcut only to the widescreen entries, not the 4:3 alternatives (640×480, 960×720, and 1440×1080).
+For cropped widescreen footage, also accept a long side matching a widescreen entry within the same tolerance when the remaining side is shorter than its standard short side. For example, 1920×800 receives `[1080p]`. Apply this shortcut only to the widescreen entries (the first size in each row), not the other alternatives.
+
+The 480 and 576 entries are NTSC and PAL standard definition after pixel aspect ratio is applied. The 704-pixel-wide picture, or 720-pixel-wide footage with the generic MPEG or NTSC DV ratios, displays as 854×480 or 1024×576 for 16:9 and 640×480 or 768×576 for 4:3. 720-pixel-wide footage with the broadcast (ITU) ratios, or PAL DV's, keeps the padding columns around that picture and displays about 873×480 or 655×480, and about 1048×576 or 786×576. Footage that carries no pixel aspect ratio and so displays at 720×480 or 720×576 matches no entry.
 
 Only generate a resolution tag when the matching rules identify one bucket. If no bucket fits or the result is ambiguous, do not generate one; never fall back to a raw-dimensions tag such as `[1080x1080]`. Existing tags follow the correction and uncertainty rules above. Exact dimensions remain in the catalog.
 
-Dedicated interlaced filename labels are out of scope for the initial version. Do not generate a resolution tag for interlaced footage or unknown scan type. Remove a recognized progressive resolution tag when footage is confirmed interlaced; preserve it with a warning when scan type is unknown. Retain other applicable tags.
+The resolution tag also states the scan type: progressive footage gets the bucket's tag, and interlaced footage gets its interlaced tag, for example `[1080i]` for interlaced 1920×1080. In a configured table, a bucket's interlaced tag defaults to its tag with a final `p` replaced by `i`; a bucket can name another one or none, and interlaced footage in a bucket without one gets no resolution tag. Both forms are recognized as existing resolution tags, so a `[1080p]` tag on confirmed interlaced footage is corrected to `[1080i]` and the reverse. Do not generate a resolution tag when scan type or dimensions are unknown; preserve an existing one with a warning. Retain other applicable tags.
 
 Use these labels when adding a new codec tag:
 

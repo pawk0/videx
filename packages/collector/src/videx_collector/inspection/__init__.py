@@ -15,7 +15,11 @@ Extraction specification (docs/API.md section 12, first item), using ``ffprobe``
   tag). Rotations that are not multiples of 90 leave dimensions unknown. The final values are
   rounded once, half up; nonpositive results are unknown.
 - Scan type: ``field_order`` ``progressive`` → progressive; ``tt``/``bb``/``tb``/``bt`` →
-  interlaced; anything else is unknown (never assumed progressive).
+  interlaced. Otherwise (for example an MP4 without a field-order atom), a second ``ffprobe``
+  run decodes the first ``FRAME_SAMPLE_PACKETS`` packets of that same stream and reads each
+  frame's ``interlaced_frame`` flag: all set → interlaced; all clear → progressive (coded as
+  whole frames, as the decoder reports); a mix, no decoded frames, or a failed run → unknown.
+  Unknown is never assumed progressive.
 """
 
 import json
@@ -43,7 +47,9 @@ EXTENSION_CONTAINERS = {
 INT64_MAX = 2**63 - 1
 # Increase whenever a change here can give different results for the same file, so inspections
 # remembered in the local hash cache (videx_collector.cache) are made again.
-INSPECTION_VERSION = 1
+INSPECTION_VERSION = 2
+# Packets of the primary stream decoded for the frame-flag scan-type fallback.
+FRAME_SAMPLE_PACKETS = 30
 
 type JsonObject = dict[str, object]
 
@@ -173,6 +179,25 @@ def scan_type(stream: JsonObject) -> str | None:
     return None
 
 
+def scan_type_from_frames(frames: list[object]) -> str | None:
+    """Scan type from decoded frames' ``interlaced_frame`` flags; None unless they agree."""
+    flags = {_int(_obj(frame).get("interlaced_frame")) for frame in frames}
+    if flags == {1}:
+        return "interlaced"
+    if flags == {0}:
+        return "progressive"
+    return None
+
+
+def frame_probe_stream(data: object) -> int | None:
+    """Index of the primary stream when its scan type must come from decoded frames."""
+    stream = select_primary_stream(_list(_obj(data).get("streams")))
+    if stream is None or scan_type(stream) is not None:
+        return None
+    index = _int(stream.get("index"))
+    return index if index is not None and index >= 0 else None
+
+
 def container_name(format_name: object, path: Path) -> str | None:
     if not isinstance(format_name, str) or not format_name.strip():
         return None
@@ -186,7 +211,9 @@ def container_name(format_name: object, path: Path) -> str | None:
     return names[0] if names else None
 
 
-def from_ffprobe(data: object, path: Path) -> Inspection:
+def from_ffprobe(data: object, path: Path, frames: list[object] | None = None) -> Inspection:
+    """Map ``-show_format -show_streams`` JSON; ``frames`` are the primary stream's sampled
+    frames, used only when its ``field_order`` gives no scan type."""
     root = _obj(data)
     fmt = _obj(root.get("format"))
     warnings: list[str] = []
@@ -200,7 +227,13 @@ def from_ffprobe(data: object, path: Path) -> Inspection:
         if dims is None:
             warnings.append("Display dimensions could not be determined reliably.")
         scan = scan_type(stream)
-        if scan is None:
+        if scan is None and frames:
+            scan = scan_type_from_frames(frames)
+            if scan is None:
+                warnings.append(
+                    "Scan type is unknown: sampled frames are a mix of interlaced and progressive."
+                )
+        elif scan is None:
             warnings.append("Scan type is unknown.")
         primary = PrimaryVideo.model_validate(
             {
@@ -233,24 +266,10 @@ def find_ffprobe(configured: str | None = None) -> str | None:
     return shutil.which("ffprobe")
 
 
-def inspect(path: Path, ffprobe: str | None = None, timeout: float = 120.0) -> Inspection:
-    """Run ffprobe on one file. Raw output is parsed in memory and never stored."""
-    executable = find_ffprobe(ffprobe)
-    if executable is None:
-        raise InspectionError("ffprobe was not found; install FFmpeg or set its path")
+def _run_ffprobe(executable: str, args: list[str], timeout: float) -> object:
     try:
         completed = subprocess.run(
-            [
-                executable,
-                "-v",
-                "error",
-                "-print_format",
-                "json",
-                "-show_format",
-                "-show_streams",
-                "-i",
-                str(path),
-            ],
+            [executable, "-v", "error", "-print_format", "json", *args],
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -262,10 +281,42 @@ def inspect(path: Path, ffprobe: str | None = None, timeout: float = 120.0) -> I
     if completed.returncode != 0:
         raise InspectionError("ffprobe could not read this file")
     try:
-        data: object = json.loads(completed.stdout.decode("utf-8", "replace"))
+        return json.loads(completed.stdout.decode("utf-8", "replace"))
     except ValueError as exc:
         raise InspectionError("ffprobe returned unreadable output") from exc
-    return from_ffprobe(data, path)
+
+
+def _sample_frames(executable: str, path: Path, index: int, timeout: float) -> list[object]:
+    """Flags of the first decoded frames of one stream; empty when they cannot be read."""
+    try:
+        data = _run_ffprobe(
+            executable,
+            [
+                "-select_streams",
+                str(index),
+                "-read_intervals",
+                f"%+#{FRAME_SAMPLE_PACKETS}",
+                "-show_entries",
+                "frame=interlaced_frame",
+                "-i",
+                str(path),
+            ],
+            timeout,
+        )
+    except InspectionError:
+        return []
+    return _list(_obj(data).get("frames"))
+
+
+def inspect(path: Path, ffprobe: str | None = None, timeout: float = 120.0) -> Inspection:
+    """Run ffprobe on one file. Raw output is parsed in memory and never stored."""
+    executable = find_ffprobe(ffprobe)
+    if executable is None:
+        raise InspectionError("ffprobe was not found; install FFmpeg or set its path")
+    data = _run_ffprobe(executable, ["-show_format", "-show_streams", "-i", str(path)], timeout)
+    index = frame_probe_stream(data)
+    frames = None if index is None else _sample_frames(executable, path, index, timeout)
+    return from_ffprobe(data, path, frames)
 
 
 UNKNOWN = Inspection(UNKNOWN_TECHNICAL)

@@ -112,15 +112,19 @@ def resolution_bucket(config: NamingConfig, width: int, height: int) -> set[str]
 def expectations(config: NamingConfig, data: NamingInput) -> dict[Category, Expectation]:
     out: dict[Category, Expectation] = {}
     dims = data.width is not None and data.height is not None
-    if data.scan_type == "interlaced":
-        out["resolution"] = Expectation(True, None, "interlaced footage gets no resolution tag")
-    elif not dims or data.scan_type is None:
+    if not dims or data.scan_type is None:
         out["resolution"] = Expectation(False, None, "dimensions or scan type unknown")
     else:
         assert data.width is not None and data.height is not None
         buckets = resolution_bucket(config, data.width, data.height)
         if len(buckets) == 1:
-            out["resolution"] = Expectation(True, next(iter(buckets)))
+            bucket = next(b for b in config.resolutions if b.tag in buckets)
+            if data.scan_type == "interlaced":
+                out["resolution"] = Expectation(
+                    True, bucket.interlaced_tag, "no interlaced tag for this resolution"
+                )
+            else:
+                out["resolution"] = Expectation(True, bucket.tag)
         elif buckets:
             out["resolution"] = Expectation(False, None, "dimensions match several buckets")
         else:
@@ -148,7 +152,7 @@ def expectations(config: NamingConfig, data: NamingInput) -> dict[Category, Expe
 
 def _categorize(content: str, config: NamingConfig) -> Category | None:
     lower = content.lower()
-    if any(lower == b.tag.lower() for b in config.resolutions):
+    if any(lower == tag.lower() for b in config.resolutions for tag in b.tags):
         return "resolution"
     if lower in CODEC_EQUIVALENTS:
         return "codec"
