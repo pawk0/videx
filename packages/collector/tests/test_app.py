@@ -243,7 +243,6 @@ class ClosingClient:
 def test_background_work_frees_the_window_and_closes_its_client(
     tmp_path: Path, fails: bool
 ) -> None:
-    qt = QApplication.instance() or QApplication([])
     window = make_window(tmp_path)
     client = ClosingClient()
     results: list[int] = []
@@ -256,11 +255,8 @@ def test_background_work_frees_the_window_and_closes_its_client(
 
     window._run(cast(VidexClient, client), work, results.append, "Work stopped")  # pyrefly: ignore[protected-access]
     assert window.running and not window.collect_button.isEnabled()
-    deadline = time.monotonic() + 5
-    while window.running and time.monotonic() < deadline:
-        qt.processEvents()
-        time.sleep(0.01)
-    assert not window.running and window.collect_button.isEnabled()
+    wait_until(lambda: not window.running)
+    assert window.collect_button.isEnabled()
     assert client.closed
     if fails:
         assert results == [] and window.status.text() == "Work stopped: RuntimeError: boom"
