@@ -232,16 +232,50 @@ def test_origin_forms_edit_correct_and_link_names(client: TestClient, api: Api) 
     assert corrected["filenames"] == ["b.mkv"]
 
 
+def test_unidentified_file_is_watched_beside_accepted_files_of_a_match(
+    client: TestClient, api: Api
+) -> None:
+    def add(video: int, n: int, assessment: str) -> int:
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            filenames=[f"Harbor Lights {n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    video = api.mutate("POST", "/videos", name="Harbor Lights")["video_id"]
+    kept, rejected = add(video, 1, "kept"), add(video, 2, "rejected")
+    loose = api.mutate("POST", "/files", filenames=["harbor lights.mp4"])["file_id"]
+    sign_in(client)
+
+    page = client.get(f"/files/{loose}").text
+    assert f"videx-collector://compare?left={kept}&amp;right={loose}" in page
+    assert f"?left={rejected}&amp;" not in page
+
+    # With nothing accepted any more, every file of the video is offered.
+    api.mutate(
+        "POST",
+        f"/files/{kept}/assessment",
+        expected_revision=api.file(kept)["revision"],
+        assessment="rejected",
+    )
+    page = client.get(f"/files/{loose}").text
+    for other in (kept, rejected):
+        assert f"videx-collector://compare?left={other}&amp;right={loose}" in page
+
+
 def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="Sunset Over Lake")["video_id"]
-    api.mutate(
+    existing = api.mutate(
         "POST",
         "/files",
         fingerprint=fingerprint(),
         technical=technical(),
         filenames=["Sunset Over Lake [1080p].mkv"],
         video_id=video,
-    )
+    )["file_id"]
     loose = api.mutate("POST", "/files", filenames=["sunset over lake [720p].mp4"])["file_id"]
     csrf = sign_in(client)
 
@@ -249,6 +283,10 @@ def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Ap
     assert "Identify this file" in page
     assert f'<a href="/videos/{video}">v{video}</a>' in page  # Number in its own column.
     assert 'value="sunset over lake"' in page  # Suggested new-video name, tags removed.
+    # Links to the collector carry only catalog file numbers: play this file, or watch it
+    # (right) beside the suggested video's file (left).
+    assert f'href="videx-collector://play?file={loose}"' in page
+    assert f'href="videx-collector://compare?left={existing}&amp;right={loose}"' in page
 
     def post(path: str, **data: str) -> None:
         body = {

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from keyring.backends.fail import Keyring
+from PySide6.QtWidgets import QMessageBox
 
 from qt_helpers import make_window, wait_until
 from videx_collector.cache import CachedFile, HashCache
@@ -13,8 +14,18 @@ from videx_collector.client import ApiError
 from videx_collector.comparing import CompareSettings, compare_argv, launch
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import LocalSnapshot
-from videx_collector.links import compare_link, is_link, parse_compare_link
+from videx_collector.links import (
+    CompareRequest,
+    PlayRequest,
+    compare_link,
+    is_link,
+    parse_compare_link,
+    parse_link,
+    parse_play_link,
+    play_link,
+)
 from videx_collector.locating import Candidate, Located, Target, best, locate, search
+from videx_collector.ui import main_window
 from videx_collector.ui.dialogs import SettingsDialog
 from videx_collector.ui.instance import LinkServer, forward
 from videx_collector.ui.main_window import MainWindow
@@ -140,6 +151,32 @@ def test_compare_links_carry_two_file_numbers_only() -> None:
 )
 def test_anything_else_in_a_link_is_refused(link: str) -> None:
     assert parse_compare_link(link) is None
+
+
+def test_play_links_carry_one_file_number_only() -> None:
+    assert parse_play_link(play_link(12)) == 12
+    assert parse_play_link("VIDEX-COLLECTOR://Play/?file=7") == 7
+    assert parse_link(play_link(12)) == PlayRequest(12)
+    assert parse_link(compare_link(1, 2)) == CompareRequest(1, 2)
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "videx-collector://play?file=0",
+        "videx-collector://play?file=1&file=2",
+        "videx-collector://play?file=1&program=calc",
+        "videx-collector://play?file=C:/Windows/notepad.exe",
+        "videx-collector://play?left=1",
+        "videx-collector://play/C:/Windows?file=1",
+        "videx-collector://play?file=1#x",
+        "videx-collector://open?file=1",
+        "videx-collector://compare?file=1",
+    ],
+)
+def test_anything_else_in_a_play_link_is_refused(link: str) -> None:
+    assert parse_play_link(link) is None
+    assert parse_link(link) is None
 
 
 def in_another_collector(code: str, name: str) -> subprocess.Popen[bytes]:
@@ -328,4 +365,85 @@ def test_located_files_are_compared_with_a_note_when_unconfirmed(
 def test_links_other_than_comparisons_are_ignored(tmp_path: Path) -> None:
     window = make_window(tmp_path)
     window.open_link("videx-collector://compare?left=1&right=2&program=calc")
-    assert window.status.text() == "Ignored a link that is not a comparison request."
+    assert window.status.text() == "Ignored a link that is not a comparison or play request."
+
+
+# ------------------------------------------------------------ playing
+
+
+@pytest.fixture
+def played(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Paths handed to the default player, which is never really started."""
+    opened: list[Path] = []
+
+    def fake(path: Path) -> bool:
+        opened.append(path)
+        return True
+
+    monkeypatch.setattr(main_window, "open_with_default_app", fake)
+    return opened
+
+
+@pytest.fixture
+def warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    shown: list[str] = []
+
+    def warn(_parent: object, _title: str, text: str) -> QMessageBox.StandardButton:
+        shown.append(text)
+        return QMessageBox.StandardButton.Ok
+
+    monkeypatch.setattr(QMessageBox, "warning", warn)
+    return shown
+
+
+def test_a_located_file_is_played_with_a_note_when_unconfirmed(
+    tmp_path: Path, window: MainWindow, played: list[Path]
+) -> None:
+    video = write(tmp_path / "a.mkv", 1)
+    window.use_located(
+        "play",
+        [Located(3, record(3, 1, ["a.mkv"]), [Candidate(video, "filename", False)])],
+        [],
+        True,
+    )
+    assert played == [video]
+    assert window.status.text() == (
+        "Playing a.mkv in the default player. "
+        "#3 was matched by a filename the catalog knows and its size, not by hash."
+    )
+
+
+def test_only_video_files_are_played(
+    tmp_path: Path, window: MainWindow, played: list[Path], warnings: list[str]
+) -> None:
+    script = write(tmp_path / "setup.exe", 1)
+    assert not window.play_path(script)
+    assert played == []
+    assert warnings == ["Not played: setup.exe does not have a video file extension."]
+    assert not window.play_path(tmp_path / "gone.mkv")
+    assert window.status.text().startswith("Not played: ")
+
+
+def test_a_player_that_cannot_open_the_file_is_reported(
+    tmp_path: Path, window: MainWindow, monkeypatch: pytest.MonkeyPatch, warnings: list[str]
+) -> None:
+    def refuse(_path: Path) -> bool:
+        return False
+
+    monkeypatch.setattr(main_window, "open_with_default_app", refuse)
+    assert not window.play_path(write(tmp_path / "a.mkv", 1))
+    assert warnings == ["Could not open a.mkv: no program is set to play it."]
+    assert window.status.text() == "Not played."
+
+
+def test_a_play_link_for_a_listed_file_plays_it(
+    tmp_path: Path, window: MainWindow, played: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = write(tmp_path / "a.mkv", 1)
+
+    def listed(_self: MainWindow) -> dict[int, Path]:
+        return {5: video}
+
+    monkeypatch.setattr(MainWindow, "listed_copies", listed)
+    window.open_link(play_link(5))
+    assert played == [video]
