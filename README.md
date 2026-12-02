@@ -33,6 +33,7 @@ uv run ruff format --check
 uv run pyrefly check
 uv run lint-imports
 uv run pytest
+uv run pytest --cov    # with a branch coverage report
 ```
 
 Run the applications with `uv run videx-server` and `uv run videx-collector`.

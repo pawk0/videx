@@ -1,14 +1,13 @@
 import os
 import subprocess
 import sys
-import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from keyring.backends.fail import Keyring
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication
 
+from qt_helpers import make_window, wait_until
 from videx_collector.cache import CachedFile, HashCache
 from videx_collector.client import ApiError
 from videx_collector.comparing import CompareSettings, compare_argv, launch
@@ -24,6 +23,8 @@ from videx_contracts.common import UNKNOWN_TECHNICAL, Fingerprint
 
 HASH = "3fa9c1d2" + "ab" * 28
 OTHER_HASH = "3fa9c1d2" + "cd" * 28
+
+pytestmark = pytest.mark.usefixtures("qapp")
 
 
 def record(file_id: int, size: int | None, filenames: list[str], full_hash: str = HASH) -> File:
@@ -50,14 +51,6 @@ def write(path: Path, size: int) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"x" * size)
     return path
-
-
-def wait_until(condition: object, seconds: float = 5) -> None:
-    qt = QApplication.instance() or QApplication([])
-    deadline = time.monotonic() + seconds
-    while not (callable(condition) and condition()) and time.monotonic() < deadline:
-        qt.processEvents()
-        time.sleep(0.01)
 
 
 # ------------------------------------------------------------ command line
@@ -171,7 +164,6 @@ def finish(process: subprocess.Popen[bytes]) -> int:
 
 
 def test_a_link_reaches_the_running_collector() -> None:
-    _ = QApplication.instance() or QApplication([])
     received: list[str] = []
     name = f"videx-collector-test-{os.getpid()}"
     server = LinkServer(received.append, name=name)
@@ -275,12 +267,6 @@ def test_locate_uses_the_list_first_and_reads_records_for_the_rest(tmp_path: Pat
 # ------------------------------------------------------------ the collector window
 
 
-def make_window(tmp_path: Path) -> MainWindow:
-    _ = QApplication.instance() or QApplication([])
-    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
-    return MainWindow(KeyStore(backend=Keyring()), settings)
-
-
 def recording_viewer(window: MainWindow, out: Path) -> None:
     """Configure a 'viewer' that writes the paths it was given to ``out``."""
     script = "import sys; open(sys.argv[1], 'w').write('\\n'.join(sys.argv[2:]))"
@@ -299,8 +285,16 @@ def test_compare_settings_survive_a_restart(tmp_path: Path) -> None:
     assert dialog.compare_settings() == saved
 
 
-def test_two_listed_files_open_in_the_viewer(tmp_path: Path) -> None:
+@pytest.fixture
+def window(tmp_path: Path) -> Iterator[MainWindow]:
+    """A window for tests that start viewers: closing it releases their captured output,
+    which would otherwise be freed (and warned about) during some later test."""
     window = make_window(tmp_path)
+    yield window
+    _ = window.close()
+
+
+def test_two_listed_files_open_in_the_viewer(tmp_path: Path, window: MainWindow) -> None:
     out = tmp_path / "args.txt"
     recording_viewer(window, out)
     a, b = write(tmp_path / "a.mkv", 1), write(tmp_path / "b b.mkv", 1)
@@ -312,8 +306,9 @@ def test_two_listed_files_open_in_the_viewer(tmp_path: Path) -> None:
     assert "Comparing a.mkv (left) with b b.mkv (right)" in window.status.text()
 
 
-def test_located_files_are_compared_with_a_note_when_unconfirmed(tmp_path: Path) -> None:
-    window = make_window(tmp_path)
+def test_located_files_are_compared_with_a_note_when_unconfirmed(
+    tmp_path: Path, window: MainWindow
+) -> None:
     out = tmp_path / "args.txt"
     recording_viewer(window, out)
     a, b = write(tmp_path / "a.mkv", 1), write(tmp_path / "b.mkv", 1)
