@@ -447,7 +447,7 @@ Choosing between versions of a video often means watching them side by side. Vid
 
 - **Compare command.** Collector settings hold the viewer program and its arguments. The program defaults to `video-compare` found on the system path, and the arguments to `{left} {right}`. Arguments are split like a command line, with double quotes keeping spaces together; every `{left}` and `{right}` is replaced by one local path, and both must appear. The program is started directly, never through a shell, so any viewer taking two paths on its command line works.
 - **From the collector list.** Select exactly two files and choose Compare. The first in list order is shown on the left. The files need not have been collected.
-- **From the catalog.** The Compare panel on a video page offers, for each unreviewed file, a link to watch it beside each accepted file, or beside the other unreviewed files when none is accepted. The link has the form `videx-collector://compare?left=12&right=34`: it carries only catalog file numbers, never paths. On Windows, the collector registers itself as the handler for these links from its settings, for the current user only and without administrator rights. A click reaches the running collector, or starts one.
+- **From the catalog.** The Compare panel on a video page offers, for each unreviewed file, a link to watch it beside each accepted file, or beside the other unreviewed files when none is accepted. On an unidentified file's page, each suggested video offers a link to watch the file beside each of that video's accepted files, or beside its unreviewed files when none is accepted, with the video's file on the left. Rejected and superseded files are never offered, since their copies are often deleted; suggested provisional records offer none, since they rarely have a local copy. The link has the form `videx-collector://compare?left=12&right=34`: it carries only catalog file numbers, never paths. On Windows, the collector registers itself as the handler for these links from its settings, for the current user only and without administrator rights. A click reaches the running collector, or starts one.
 
 Paths are not stored, so each request from the catalog looks for the two local copies again:
 
@@ -459,6 +459,16 @@ Paths are not stored, so each request from the catalog looks for the two local c
 The collector says when it uses an unconfirmed match, so a decision is not mistaken for one made on verified bytes.
 
 Any web page can open such a link. The collector accepts only two different positive file numbers from it, never a program, argument, or path, and the only thing it starts is the configured viewer. A lookup reads two file records and lists folders; it saves, renames, moves, and reports nothing. The folder list and every lookup stay on the collector's computer. Found paths are not remembered between requests, and folders are not watched or indexed.
+
+## Playing a local copy
+
+Recognizing a file often means watching some of it, with seeking, sound, and full screen, rather than comparing frames. The collector does not play video itself either: it opens one local copy in the system's default program for the file's type, such as VLC or MPC-HC, so nothing needs to be configured. The comparison viewer is not used, since it needs two files.
+
+- **From the collector list.** Select one file and choose Play.
+- **From the catalog.** Every file page has a Play link of the form `videx-collector://play?file=12`, handled like a compare link: the collector accepts only one positive file number from it, then finds the local copy the same way, in its list, then in the library folders, then by asking, with the same note when the copy is not confirmed by hash.
+- **Only video files.** Whatever the system opens other file types with may run them, so the collector plays only a file whose name has one of the video extensions it collects, whether it was found or selected; anything else is refused with a message.
+
+Playing changes nothing in the catalog or on disk.
 
 ## Catalog views
 

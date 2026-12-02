@@ -74,4 +74,8 @@ Workflow: add files or folders (drag and drop works), **Collect** to hash, inspe
 The collector opens two files in an external viewer, [video-compare](https://github.com/pixop/video-compare) by default (download its Windows zip and set **Viewer program** under **Settings → Comparing**; any viewer that takes two paths works, with **Arguments** such as `-m hstack {left} {right}`).
 
 - In the collector, select two files, right-click, and choose **Compare side by side**.
-- In the browser catalog, the **Compare** panel of a video has **▶ beside #N** links. On Windows, click **Open links here** under **Settings → Comparing** once so these links open in the collector. It finds the files among those already in its list, otherwise in the **Library folders** set there (by identity tag or a known filename, and exact size), and asks when it cannot. Nothing about where files are is saved.
+- In the browser catalog, the **Compare** panel of a video has **▶ beside #N** links, and so does each suggested video under **Identify this file** on an unidentified file's page. On Windows, click **Open links here** under **Settings → Comparing** once so these links open in the collector. It finds the files among those already in its list, otherwise in the **Library folders** set there (by identity tag or a known filename, and exact size), and asks when it cannot. Nothing about where files are is saved.
+
+### Playing a file
+
+Select one file in the collector, right-click, and choose **Play**, or click **▶ Play** on a file's page in the browser catalog: the collector finds the file the same way as for comparing and opens it in the system's default video player (VLC, MPC-HC, or whatever plays that file type). Only files with a video extension are opened.

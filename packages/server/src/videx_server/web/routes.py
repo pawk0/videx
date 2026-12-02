@@ -1013,6 +1013,10 @@ async def file_page(request: Request, file_id: int) -> Response:
             suggested_files = [x.id for x in suggestions if x.kind != "video"]
             video_names = q.video_names(session, suggested_videos)
             counts = q.file_counts(session, suggested_videos)
+            # Files of each suggested video to watch this one beside in the collector
+            # (docs/DESIGN.md "Comparing local copies"): its accepted ones, or its unreviewed
+            # ones. Rejected and superseded files are often deleted, so they are never offered.
+            watch = q.files_to_watch(session, suggested_videos, actions.ACCEPTED, ["unreviewed"])
             file_names = q.first_filenames(session, suggested_files)
             for suggestion in suggestions:
                 if suggestion.kind == "video":
@@ -1030,6 +1034,7 @@ async def file_page(request: Request, file_id: int) -> Response:
                         "label": label,
                         "extra": extra,
                         "score": round(suggestion.score * 100),
+                        "watch": watch.get(suggestion.id, []) if suggestion.kind == "video" else [],
                         "conflict": "fingerprint_conflict" in suggestion.reasons,
                         "reasons": [MATCH_REASONS.get(x, x) for x in suggestion.reasons],
                     }

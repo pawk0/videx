@@ -7,9 +7,9 @@ import sys
 import threading
 import webbrowser
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import cast, override
+from typing import Literal, cast, override
 
 from pydantic import ValidationError
 from PySide6.QtCore import (
@@ -76,7 +76,7 @@ from videx_collector.comparing import (
     launch,
 )
 from videx_collector.credentials import KeyStore
-from videx_collector.links import parse_compare_link
+from videx_collector.links import CompareRequest, PlayRequest, parse_link
 from videx_collector.locating import Candidate, Located, locate
 from videx_collector.renaming import RenameItem
 from videx_collector.trashing import RejectedCheck, Trash, find_rejected, move_to_trash
@@ -123,6 +123,25 @@ STOP_WAIT_MS = 35_000  # Longer than the HTTP timeout, so an in-flight save can 
 TRASH_NAME = "Recycle Bin" if sys.platform == "win32" else "Trash"
 CONFIRM_LIST_LIMIT = 15
 VIEWER_CHECK_MS = 3000  # A viewer that fails to open a file usually exits within this time.
+
+
+@dataclass(frozen=True, slots=True)
+class Wording:
+    """How dialogs and messages put what a catalog lookup is for."""
+
+    verb: str
+    past: str
+    noun: str
+    roles: tuple[str, ...]  # Follows each file's label in questions, one per file.
+
+
+type Purpose = Literal["compare", "play"]
+WORDING: dict[Purpose, Wording] = {
+    "compare": Wording(
+        "Compare", "compared", "Comparison", (", shown on the left", ", shown on the right")
+    ),
+    "play": Wording("Play", "played", "Playing", ("",)),
+}
 MATCH_NOTES = {
     "tag": "its identity tag and size",
     "filename": "a filename the catalog knows and its size",
@@ -198,6 +217,11 @@ def reveal_in_file_manager(path: Path) -> None:
         subprocess.Popen(["open", "-R", str(path)])  # noqa: S607 — macOS system tool on PATH
     else:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+
+
+def open_with_default_app(path: Path) -> bool:
+    """Open ``path`` in the program the system uses for its file type; False when it cannot."""
+    return QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.absolute())))
 
 
 class SortItem(QTableWidgetItem):
@@ -647,6 +671,10 @@ class MainWindow(QMainWindow):
         compare.setEnabled(len(selected) == 2)
         compare.setToolTip("Open the two selected files in the comparison viewer.")
         compare.triggered.connect(self.compare_selected)
+        play = menu.addAction("Play")
+        play.setEnabled(len(selected) == 1)
+        play.setToolTip("Open the selected file in the default video player.")
+        play.triggered.connect(lambda: self.play_path(first.path))
         menu.addSeparator()
         copy_path = menu.addAction("Copy path")
         copy_path.triggered.connect(lambda: self._copy([str(i.path) for i in selected]))
@@ -1061,17 +1089,47 @@ class MainWindow(QMainWindow):
         if (failure := viewer.failure()) is not None:
             self.status.setText(f"{name} stopped: {failure}")
 
+    # ------------------------------------------------------------ playing
+
+    def play_path(self, path: Path, notes: list[str] | None = None) -> bool:
+        """Open ``path`` in the default video player (docs/DESIGN.md "Playing a local copy");
+        False when it was not opened."""
+        if not path.is_file():
+            self.status.setText(f"Not played: {path} is no longer there.")
+            return False
+        # A link from any web page can lead here, so only video files are handed to the
+        # system: whatever opens other file types could run them.
+        if path.suffix.lower() not in VIDEO_EXTENSIONS:
+            QMessageBox.warning(
+                self, "Videx", f"Not played: {path.name} does not have a video file extension."
+            )
+            self.status.setText("Not played.")
+            return False
+        if not open_with_default_app(path):
+            QMessageBox.warning(
+                self, "Videx", f"Could not open {path.name}: no program is set to play it."
+            )
+            self.status.setText("Not played.")
+            return False
+        message = f"Playing {path.name} in the default player."
+        self.status.setText(" ".join([message, *(notes or [])]))
+        return True
+
+    # ------------------------------------------------------------ links from the catalog
+
     def open_link(self, text: str) -> None:
         """Handle a catalog link (docs/DESIGN.md "Comparing local copies")."""
         if self.isMinimized():
             self.showNormal()
         self.raise_()
         self.activateWindow()
-        ids = parse_compare_link(text)
-        if ids is None:
-            self.status.setText("Ignored a link that is not a comparison request.")
-            return
-        self.compare_catalog_files(*ids)
+        match parse_link(text):
+            case CompareRequest(left, right):
+                self.compare_catalog_files(left, right)
+            case PlayRequest(file_id):
+                self.play_catalog_file(file_id)
+            case None:
+                self.status.setText("Ignored a link that is not a comparison or play request.")
 
     def listed_copies(self) -> dict[int, Path]:
         """Catalog files in the current list whose local copy is unchanged since hashing."""
@@ -1086,48 +1144,62 @@ class MainWindow(QMainWindow):
 
     def compare_catalog_files(self, left: int, right: int) -> None:
         """Find local copies of two catalog files, then compare them."""
+        self._find_catalog_files("compare", [left, right])
+
+    def play_catalog_file(self, file_id: int) -> None:
+        """Find a local copy of a catalog file, then play it."""
+        self._find_catalog_files("play", [file_id])
+
+    def _find_catalog_files(self, purpose: Purpose, file_ids: list[int]) -> None:
         if self.running:
             QMessageBox.information(
                 self, "Videx", "The collector is busy. Open the link again when it finishes."
             )
             return
         listed = self.listed_copies()
-        if left in listed and right in listed:
-            self.compare_paths(listed[left], listed[right])
+        if all(file_id in listed for file_id in file_ids):
+            self._use_paths(purpose, [listed[file_id] for file_id in file_ids], [])
             return
         client = self.client()
         if client is None:
             return
         folders = [Path(f) for f in self.compare_settings.folders]
-        self.status.setText(f"Looking for #{left} and #{right}…")
+        self.status.setText(f"Looking for {' and '.join(f'#{i}' for i in file_ids)}…")
         cancelled = self.cancel_event.is_set
         cache = self.cache
 
         def work(client: VidexClient, _: tasks.Report) -> tuple[list[Located], list[str]]:
-            return locate(client, [left, right], listed, folders, cache, cancelled)
+            return locate(client, file_ids, listed, folders, cache, cancelled)
 
         def done(value: tuple[list[Located], list[str]]) -> None:
             if self.cancel_event.is_set():
-                self.status.setText("Comparison cancelled.")
+                self.status.setText(f"{WORDING[purpose].noun} cancelled.")
                 return
             results, problems = value
-            self.compare_located(results, problems, bool(folders))
+            self.use_located(purpose, results, problems, bool(folders))
 
         self._run(client, work, done, "Could not look for the files", cancellable=True)
 
     def compare_located(self, results: list[Located], problems: list[str], searched: bool) -> None:
+        self.use_located("compare", results, problems, searched)
+
+    def use_located(
+        self, purpose: Purpose, results: list[Located], problems: list[str], searched: bool
+    ) -> None:
+        """Compare or play the local copies found, asking where a choice is needed."""
+        wording = WORDING[purpose]
         notes: list[str] = []
         paths: list[Path] = []
-        for result, side in zip(results, ("left", "right"), strict=True):
+        for result, role in zip(results, wording.roles, strict=True):
             if result.error is not None:
                 QMessageBox.warning(
                     self, "Videx", f"Could not read the catalog file {result.error}"
                 )
-                self.status.setText("Not compared.")
+                self.status.setText(f"Not {wording.past}.")
                 return
-            chosen = self._choose_copy(result, side, searched)
+            chosen = self._choose_copy(result, role, searched, wording.verb)
             if chosen is None:
-                self.status.setText("Not compared.")
+                self.status.setText(f"Not {wording.past}.")
                 return
             path, note = chosen
             paths.append(path)
@@ -1135,10 +1207,19 @@ class MainWindow(QMainWindow):
                 notes.append(note)
         if problems:
             notes.append(f"Some folders could not be read: {'; '.join(problems[:2])}")
-        self.compare_paths(paths[0], paths[1], notes)
+        self._use_paths(purpose, paths, notes)
 
-    def _choose_copy(self, result: Located, side: str, searched: bool) -> tuple[Path, str] | None:
-        """The local copy to use for one file, and a note when it was not confirmed by hash."""
+    def _use_paths(self, purpose: Purpose, paths: list[Path], notes: list[str]) -> None:
+        if purpose == "compare":
+            self.compare_paths(paths[0], paths[1], notes)
+        else:
+            self.play_path(paths[0], notes)
+
+    def _choose_copy(
+        self, result: Located, role: str, searched: bool, verb: str
+    ) -> tuple[Path, str] | None:
+        """The local copy to use for one file, and a note when it was not confirmed by hash.
+        ``role`` follows the file's label in questions, such as ", shown on the left"."""
         label = f"#{result.file_id}"
         if result.record is not None and result.record.filenames:
             label += f" ({result.record.filenames[0]})"
@@ -1148,8 +1229,7 @@ class MainWindow(QMainWindow):
             name, ok = QInputDialog.getItem(
                 self,
                 "Choose a file",
-                f"Several files match {label}, shown on the {side}. "
-                "None is confirmed by hash; choose one:",
+                f"Several files match {label}{role}. None is confirmed by hash; choose one:",
                 names,
                 0,
                 False,
@@ -1159,10 +1239,10 @@ class MainWindow(QMainWindow):
             candidates = [candidates[names.index(name)]]
         if candidates:
             return candidates[0].path, _match_note(result.file_id, candidates[0])
-        return self._pick_copy(result, label, side, searched)
+        return self._pick_copy(result, label, role, searched, verb)
 
     def _pick_copy(
-        self, result: Located, label: str, side: str, searched: bool
+        self, result: Located, label: str, role: str, searched: bool, verb: str
     ) -> tuple[Path, str] | None:
         where = (
             "in the library folders"
@@ -1172,7 +1252,7 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             "Videx",
-            f"{label}, shown on the {side}, was not found {where}. Select the file yourself?",
+            f"{label}{role} was not found {where}. Select the file yourself?",
         )
         if answer != QMessageBox.StandardButton.Yes:
             return None
@@ -1194,7 +1274,7 @@ class MainWindow(QMainWindow):
                 "Videx",
                 f"{path.name} is {format_bytes(size)} ({size} bytes), but the catalog file "
                 f"{label} is {format_bytes(expected)} ({expected} bytes), so it is a different "
-                "file. Compare it anyway?",
+                f"file. {verb} it anyway?",
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return None

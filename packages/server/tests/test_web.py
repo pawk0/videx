@@ -232,16 +232,60 @@ def test_origin_forms_edit_correct_and_link_names(client: TestClient, api: Api) 
     assert corrected["filenames"] == ["b.mkv"]
 
 
+def test_unidentified_file_is_watched_beside_files_a_match_keeps(
+    client: TestClient, api: Api
+) -> None:
+    def add(video: int, n: int, assessment: str) -> int:
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            filenames=[f"Harbor Lights {n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    video = api.mutate("POST", "/videos", name="Harbor Lights")["video_id"]
+    kept, fresh = add(video, 1, "kept"), add(video, 2, "unreviewed")
+    add(video, 3, "rejected")
+    add(video, 4, "superseded")
+    loose = api.mutate("POST", "/files", filenames=["harbor lights.mp4"])["file_id"]
+    sign_in(client)
+
+    def watched() -> list[int]:
+        page = client.get(f"/files/{loose}").text
+        return [int(n) for n in re.findall(rf"compare\?left=(\d+)&amp;right={loose}\"", page)]
+
+    # Accepted files only, while the video has any.
+    assert watched() == [kept]
+
+    # Then its unreviewed files; rejected and superseded ones are often deleted, so never.
+    api.mutate(
+        "POST",
+        f"/files/{kept}/assessment",
+        expected_revision=api.file(kept)["revision"],
+        assessment="rejected",
+    )
+    assert watched() == [fresh]
+    api.mutate(
+        "POST",
+        f"/files/{fresh}/assessment",
+        expected_revision=api.file(fresh)["revision"],
+        assessment="superseded",
+    )
+    assert watched() == []
+
+
 def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="Sunset Over Lake")["video_id"]
-    api.mutate(
+    existing = api.mutate(
         "POST",
         "/files",
         fingerprint=fingerprint(),
         technical=technical(),
         filenames=["Sunset Over Lake [1080p].mkv"],
         video_id=video,
-    )
+    )["file_id"]
     loose = api.mutate("POST", "/files", filenames=["sunset over lake [720p].mp4"])["file_id"]
     csrf = sign_in(client)
 
@@ -249,6 +293,10 @@ def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Ap
     assert "Identify this file" in page
     assert f'<a href="/videos/{video}">v{video}</a>' in page  # Number in its own column.
     assert 'value="sunset over lake"' in page  # Suggested new-video name, tags removed.
+    # Links to the collector carry only catalog file numbers: play this file, or watch it
+    # (right) beside the suggested video's file (left).
+    assert f'href="videx-collector://play?file={loose}"' in page
+    assert f'href="videx-collector://compare?left={existing}&amp;right={loose}"' in page
 
     def post(path: str, **data: str) -> None:
         body = {

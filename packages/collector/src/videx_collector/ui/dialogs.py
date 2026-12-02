@@ -180,11 +180,14 @@ class SettingsDialog(QDialog):
     def _show_links(self) -> None:
         registered = links.registered_command()
         if registered == links.handler_command():
-            self.links_status.setText("“Watch” links in the catalog open in this collector.")
+            self.links_status.setText(
+                "“Watch” and “Play” links in the catalog open in this collector."
+            )
             self.links_button.setText("Stop opening links")
         else:
             self.links_status.setText(
-                "Not set up. “Watch” links in the catalog need this collector to open them."
+                "Not set up. “Watch” and “Play” links in the catalog need this collector "
+                "to open them."
                 if registered is None
                 else "Set up for another copy of the collector."
             )

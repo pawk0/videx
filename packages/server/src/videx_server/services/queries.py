@@ -98,6 +98,28 @@ def file_counts(session: Session, video_ids: Iterable[int]) -> dict[int, int]:
     return out
 
 
+def files_to_watch(
+    session: Session, video_ids: Iterable[int], preferred: Iterable[str], fallback: Iterable[str]
+) -> dict[int, list[int]]:
+    """Each video's files with a ``preferred`` assessment, or with a ``fallback`` one when it
+    has none of those; files with any other assessment never. In ID order and in one query;
+    every requested ID is a key."""
+    ids = sorted(set(video_ids))
+    first, second = set(preferred), set(fallback)
+    chosen: dict[int, list[int]] = {v: [] for v in ids}
+    spare: dict[int, list[int]] = {v: [] for v in ids}
+    if ids:
+        for video_id, file_id, assessment in session.execute(
+            select(File.video_id, File.id, File.assessment)
+            .where(File.video_id.in_(ids), File.assessment.in_(sorted(first | second)))
+            .order_by(File.id)
+        ):
+            if video_id is None:
+                continue
+            (chosen if assessment in first else spare)[video_id].append(file_id)
+    return {v: chosen[v] or spare[v] for v in ids}
+
+
 def parent_ids_of(session: Session, file_id: int) -> list[int]:
     return list(
         session.scalars(

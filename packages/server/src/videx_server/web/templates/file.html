@@ -7,6 +7,7 @@
 <p>
   {% if video %}Video: <a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% else %}<span class="muted">Unidentified (no video assigned)</span>{% endif %}
   · Revision {{ file.revision }}
+  · <a href="videx-collector://play?file={{ file.id }}" title="Opens this file in the default video player on this computer, through the Videx Collector">▶ Play</a>
 </p>
 {% if not video %}
 <div class="current-name">
@@ -45,7 +46,7 @@
   <p class="muted">Suggestions use name similarity, duration, and technical metadata, best first. They are hints, not proof; check before assigning.</p>
   {% if matches %}
   <table>
-    <thead><tr><th>Number</th><th>Possible match</th><th></th><th>Score</th><th>Why</th><th></th></tr></thead>
+    <thead><tr><th>Number</th><th>Possible match</th><th></th><th>Score</th><th>Why</th><th>Watch</th><th></th></tr></thead>
     <tbody>
     {% for m in matches %}
     <tr>
@@ -55,6 +56,7 @@
       <td class="muted">{{ m.extra }}</td>
       <td>{{ m.score }}%</td>
       <td>{{ m.reasons | join(", ") }}</td>
+      <td class="nowrap">{% for other in m.watch %}<a class="small" href="videx-collector://compare?left={{ other }}&amp;right={{ file.id }}" title="Opens #{{ other }} (left) and this file, #{{ file.id }} (right), side by side in the Videx Collector on this computer">▶ beside #{{ other }}</a>{% if not loop.last %}<br>{% endif %}{% else %}<span class="muted">—</span>{% endfor %}</td>
       <td>
         {% if m.kind == "video" %}
         <form method="post" action="/files/{{ file.id }}/assign" class="inline">
