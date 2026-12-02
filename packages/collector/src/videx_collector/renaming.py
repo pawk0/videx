@@ -18,9 +18,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from pydantic import TypeAdapter, ValidationError
+
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.hashing import HashResult
-from videx_contracts.api.previews import PreviewEnvelope, RenamePreviewRequest, RenameReport
+from videx_collector.lifecycle import Lifecycle, SavedFile
+from videx_contracts.api.previews import (
+    Blocker,
+    PreviewEnvelope,
+    RenamePreviewRequest,
+    RenameReport,
+)
 from videx_contracts.common import validate_basename
 
 WINDOWS_RESERVED = frozenset(
@@ -63,8 +71,16 @@ TRANSITIONS: dict[RenameState, frozenset[RenameState]] = {
 }
 
 
-class InvalidTransition(ValueError):
-    """A state change the rename lifecycle does not allow: a programming error."""
+_BLOCKERS: TypeAdapter[list[Blocker]] = TypeAdapter(list[Blocker])
+
+
+def blocker_messages(preview: PreviewEnvelope) -> list[str]:
+    """The messages of a preview's blockers; an unreadable list gives none."""
+    try:
+        blockers = _BLOCKERS.validate_python(preview.proposal.get("blockers", []), strict=False)
+    except ValidationError:
+        return []
+    return [b.message or b.code for b in blockers]
 
 
 def destination_problem(name: str, platform: str = sys.platform) -> str | None:
@@ -116,7 +132,10 @@ def rename_no_replace(source: Path, destination: Path) -> None:
 
 
 @dataclass
-class RenameItem:
+class RenameItem(Lifecycle[RenameState]):
+    TRANSITIONS = TRANSITIONS
+    NOUN = "rename"
+
     path: Path
     file_id: int
     hashed: HashResult
@@ -129,14 +148,17 @@ class RenameItem:
     pending: RenameReport | None = None
     renamed_to: Path | None = None
 
+    @classmethod
+    def of(cls, saved: SavedFile, mode: Literal["normal", "restore"] = "normal") -> RenameItem:
+        return cls(saved.path, saved.file_id, saved.hashed, mode)
+
     @property
     def previewable(self) -> bool:
         return self.state in _PREVIEWABLE
 
-    def move_to(self, state: RenameState, message: str) -> None:
-        if state not in TRANSITIONS[self.state]:
-            raise InvalidTransition(f"a {self.state} rename cannot become {state}")
-        self.state, self.message = state, message
+    def renames(self, saved: SavedFile) -> bool:
+        """Whether this rename is of ``saved``: the same record and the same local snapshot."""
+        return (self.file_id, self.hashed) == (saved.file_id, saved.hashed)
 
     def reset(self) -> None:
         """Back to "new" before fetching a fresh preview."""
@@ -173,13 +195,7 @@ def preview_item(client: VidexClient, item: RenameItem) -> None:
         item.move_to("unchanged", "Already correct; nothing to do.")
         return
     if status != "ready":
-        blockers = item.preview.proposal.get("blockers")
-        texts: list[str] = []
-        if isinstance(blockers, list):
-            for blocker in blockers:
-                if isinstance(blocker, dict):
-                    texts.append(str(blocker.get("message", blocker.get("code", ""))))
-        item.move_to("blocked", "; ".join(texts) or status)
+        item.move_to("blocked", "; ".join(blocker_messages(item.preview)) or status)
         return
     new = item.new_filename
     assert new is not None

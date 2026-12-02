@@ -4,7 +4,14 @@ from pydantic import JsonValue
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from videx_contracts.api.commands import ComponentInput, DeleteCommand, VideoCreate, VideoEdit
+from videx_contracts.api.commands import (
+    ComponentInput,
+    DeleteCommand,
+    DeletedVideoResult,
+    VideoCreate,
+    VideoEdit,
+    VideoResult,
+)
 from videx_server.db.models import File, Video, VideoComponent
 from videx_server.errors import ApiError, invalid_state, not_found
 from videx_server.services import graph
@@ -27,7 +34,7 @@ def _check_source(classification: str, source_video_id: int | None, video_id: in
         raise ApiError(409, "cycle_detected", "A video cannot be its own source.", {})
 
 
-def create_video(session: Session, command: VideoCreate) -> JsonValue:
+def create_video(session: Session, command: VideoCreate) -> VideoResult:
     _check_source(command.clip_classification, command.source_video_id, None)
     if command.source_video_id is not None:
         _require_video(session, command.source_video_id, "source_video_id")
@@ -54,7 +61,7 @@ def create_video(session: Session, command: VideoCreate) -> JsonValue:
     session.flush()
     # A new video has no incoming edges, so no cycle is possible; check anyway for safety.
     graph.ensure_acyclic(graph.video_edges(session), "video")
-    return {"video_id": video.id, "revision": video.revision}
+    return VideoResult(video_id=video.id, revision=video.revision)
 
 
 def _replace_components(session: Session, video: Video, entries: list[ComponentInput]) -> bool:
@@ -116,7 +123,7 @@ def _replace_components(session: Session, video: Video, entries: list[ComponentI
     return changed
 
 
-def edit_video(session: Session, video_id: int, command: VideoEdit) -> JsonValue:
+def edit_video(session: Session, video_id: int, command: VideoEdit) -> VideoResult:
     video = q.get_video(session, video_id)
     q.check_revision(video, command.expected_revision)
     fields = command.model_fields_set
@@ -149,7 +156,7 @@ def edit_video(session: Session, video_id: int, command: VideoEdit) -> JsonValue
     if changed:
         bump(session, video)
     session.flush()
-    return {"video_id": video.id, "revision": video.revision}
+    return VideoResult(video_id=video.id, revision=video.revision)
 
 
 def video_dependencies(session: Session, video_id: int) -> list[dict[str, JsonValue]]:
@@ -184,7 +191,7 @@ def delete_blocked(dependencies: list[dict[str, JsonValue]]) -> ApiError:
     )
 
 
-def delete_video(session: Session, video_id: int, command: DeleteCommand) -> JsonValue:
+def delete_video(session: Session, video_id: int, command: DeleteCommand) -> DeletedVideoResult:
     video = session.get(Video, video_id)
     if video is None:
         raise not_found("video", video_id)
@@ -197,4 +204,4 @@ def delete_video(session: Session, video_id: int, command: DeleteCommand) -> Jso
     session.flush()
     session.delete(video)
     session.flush()
-    return {"video_id": video_id, "deleted": True}
+    return DeletedVideoResult(video_id=video_id, deleted=True)

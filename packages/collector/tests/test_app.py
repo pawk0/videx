@@ -13,13 +13,15 @@ from videx_collector import app
 from videx_collector.client import UncertainOutcome, VidexClient
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import HashResult, LocalSnapshot
+from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import RenameItem
-from videx_collector.trashing import RejectedCheck, TrashItem
+from videx_collector.trashing import RejectedCheck
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, SettingsDialog
 from videx_collector.ui.main_window import (
     VIDEO_FILE_FILTER,
     MainWindow,
+    first_few,
     format_bytes,
     format_duration,
 )
@@ -140,6 +142,8 @@ def test_formatting_helpers() -> None:
     assert format_duration(125) == "2 min 05 s"
     assert format_duration(3 * 3600 + 60) == "3 h 01 min"
     assert "*.mkv" in VIDEO_FILE_FILTER and "All files (*)" in VIDEO_FILE_FILTER
+    assert first_few(["a", "b"]) == "a; b"
+    assert first_few(["a", "b", "c", "d", "e"]) == "a; b; c (and 2 more)"
 
 
 def test_fit_columns_resizes_to_contents(tmp_path: Path) -> None:
@@ -172,7 +176,7 @@ def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
     fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
     check = RejectedCheck(
         rejected=[
-            TrashItem(p, n, HashResult(fingerprint, snapshots[p]))
+            SavedFile(p, n, HashResult(fingerprint, snapshots[p]))
             for n, p in enumerate((gone, changed), 1)
         ],
         not_rejected=2,
@@ -219,3 +223,42 @@ def test_reread_option_reaches_the_collect_job(tmp_path: Path) -> None:
     window.reread.setChecked(True)
     _, job = window.batch.collect_job(window.ffprobe, [], window.cache, window.reread.isChecked())
     assert job.cache is cache and job.verify
+
+
+class ClosingClient:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+    def __enter__(self) -> ClosingClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_background_work_frees_the_window_and_closes_its_client(
+    tmp_path: Path, fails: bool
+) -> None:
+    window = make_window(tmp_path)
+    client = ClosingClient()
+    results: list[int] = []
+
+    def work(given: VidexClient, _report: tasks.Report) -> int:
+        assert given is client
+        if fails:
+            raise RuntimeError("boom")
+        return 42
+
+    window._run(cast(VidexClient, client), work, results.append, "Work stopped")  # pyrefly: ignore[protected-access]
+    assert window.running and not window.collect_button.isEnabled()
+    wait_until(lambda: not window.running)
+    assert window.collect_button.isEnabled()
+    assert client.closed
+    if fails:
+        assert results == [] and window.status.text() == "Work stopped: RuntimeError: boom"
+    else:
+        assert results == [42]

@@ -1,6 +1,8 @@
 """Small query helpers shared by services."""
 
-from sqlalchemy import select
+from collections.abc import Iterable
+
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from videx_server.db.models import (
@@ -55,6 +57,47 @@ def filenames_of(session: Session, file_id: int) -> list[str]:
     )
 
 
+def first_filenames(session: Session, file_ids: Iterable[int]) -> dict[int, str]:
+    """Each file's first encountered name in ``filenames_of`` order, in one query.
+
+    Every requested ID is a key; a file without names maps to ``""``.
+    """
+    ids = sorted(set(file_ids))
+    out = dict.fromkeys(ids, "")
+    if ids:
+        for file_id, name in session.execute(
+            select(FileFilename.file_id, func.min(FileFilename.filename))
+            .where(FileFilename.file_id.in_(ids))
+            .group_by(FileFilename.file_id)
+        ):
+            out[file_id] = name
+    return out
+
+
+def video_names(session: Session, video_ids: Iterable[int | None]) -> dict[int, str]:
+    """Names of the given videos, in one query; ``None`` entries are skipped."""
+    ids = sorted({v for v in video_ids if v is not None})
+    if not ids:
+        return {}
+    rows = session.execute(select(Video.id, Video.name).where(Video.id.in_(ids)))
+    return {row.id: row.name for row in rows}
+
+
+def file_counts(session: Session, video_ids: Iterable[int]) -> dict[int, int]:
+    """How many files each video has, in one query; every requested ID is a key."""
+    ids = sorted(set(video_ids))
+    out = dict.fromkeys(ids, 0)
+    if ids:
+        for video_id, count in session.execute(
+            select(File.video_id, func.count(File.id))
+            .where(File.video_id.in_(ids))
+            .group_by(File.video_id)
+        ):
+            if video_id is not None:
+                out[video_id] = count
+    return out
+
+
 def parent_ids_of(session: Session, file_id: int) -> list[int]:
     return list(
         session.scalars(
@@ -63,6 +106,20 @@ def parent_ids_of(session: Session, file_id: int) -> list[int]:
             .order_by(FileParent.parent_file_id)
         )
     )
+
+
+def parent_ids_by_file(session: Session, file_ids: Iterable[int]) -> dict[int, list[int]]:
+    """``parent_ids_of`` for several files in one query; every requested ID is a key."""
+    ids = sorted(set(file_ids))
+    out: dict[int, list[int]] = {i: [] for i in ids}
+    if ids:
+        for child, parent in session.execute(
+            select(FileParent.child_file_id, FileParent.parent_file_id)
+            .where(FileParent.child_file_id.in_(ids))
+            .order_by(FileParent.child_file_id, FileParent.parent_file_id)
+        ):
+            out[child].append(parent)
+    return out
 
 
 def child_ids_of(session: Session, file_id: int) -> list[int]:

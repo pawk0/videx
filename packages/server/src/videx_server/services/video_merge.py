@@ -9,7 +9,13 @@ from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from videx_contracts.api.previews import MergeVideoParams
+from videx_contracts.api.previews import (
+    Blocker,
+    MergeVideoParams,
+    RelatedFileRevision,
+    RelatedVideoRevision,
+    VideoMergeResult,
+)
 from videx_contracts.common import ApiWarning
 from videx_server.db.models import File, Video, VideoComponent
 from videx_server.errors import invalid_state
@@ -17,7 +23,7 @@ from videx_server.services import graph
 from videx_server.services import queries as q
 from videx_server.services.context import bump
 from videx_server.services.plans import Plan
-from videx_server.services.review import blocked
+from videx_server.services.review import blocked, blockers_json
 
 
 def _components(rows: list[VideoComponent]) -> list[JsonValue]:
@@ -76,7 +82,7 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:
     d_components = q.components_of(session, did)
     s_components = q.components_of(session, sid)
 
-    blockers: list[JsonValue] = []
+    blockers: list[Blocker] = []
 
     # Links between the two videos would become self-links.
     if survivor.source_video_id == did:
@@ -217,7 +223,7 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:
             {"video_id": o.video_id, "occurrence_id": o.id, "position": o.position}
             for o in incoming
         ],
-        "blockers": blockers,
+        "blockers": blockers_json(blockers),
     }
     warnings: list[ApiWarning] = []
     if files:
@@ -230,7 +236,7 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:
         )
     status = "blocked" if blockers else "ready"
 
-    def apply() -> JsonValue:
+    def apply() -> VideoMergeResult:
         for file in files:
             file.video_id = sid
             bump(session, file)
@@ -256,15 +262,16 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:
         session.flush()
         graph.ensure_acyclic(graph.video_edges(session), "video")
         related = sorted({*(c.id for c in clips), *owners}, key=int)
-        return {
-            "removed_video_id": did,
-            "survivor_video_id": sid,
-            "revision": survivor.revision,
-            "changed_files": [{"file_id": f.id, "revision": f.revision} for f in files],
-            "changed_related_videos": [
-                {"video_id": v, "revision": q.get_video(session, v).revision} for v in related
+        return VideoMergeResult(
+            removed_video_id=did,
+            survivor_video_id=sid,
+            revision=survivor.revision,
+            changed_files=[RelatedFileRevision(file_id=f.id, revision=f.revision) for f in files],
+            changed_related_videos=[
+                RelatedVideoRevision(video_id=v, revision=q.get_video(session, v).revision)
+                for v in related
             ],
-        }
+        )
 
     return Plan(
         action="merge_video",

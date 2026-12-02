@@ -9,7 +9,13 @@ from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from videx_contracts.api.previews import RenamePreviewRequest, RenameReport, TagChange
+from videx_contracts.api.previews import (
+    Blocker,
+    RenamePreviewRequest,
+    RenameReport,
+    RenameReportResult,
+    TagChange,
+)
 from videx_contracts.common import ApiWarning, format_timestamp
 from videx_contracts.wire import canonical_value
 from videx_server.db.models import File, RenameEvent, Video
@@ -21,7 +27,7 @@ from videx_server.services import queries as q
 from videx_server.services.context import bump
 from videx_server.services.origins import add_filename
 from videx_server.services.plans import Plan, parse_timestamp, stale, verify_preview
-from videx_server.services.review import blocked
+from videx_server.services.review import blocked, blockers_json
 
 MIN_PREFIX = 8
 
@@ -55,7 +61,7 @@ def restorable_filenames(session: Session, file_id: int) -> list[str]:
 
 
 def _blocked_plan(
-    file_id: int, request: RenamePreviewRequest, blockers: list[JsonValue], state: JsonValue
+    file_id: int, request: RenamePreviewRequest, blockers: list[Blocker], state: JsonValue
 ) -> Plan:
     return Plan(
         action="rename",
@@ -66,7 +72,7 @@ def _blocked_plan(
             "previous_filename": request.current_filename,
             "new_filename": None,
             "tag_changes": [],
-            "blockers": blockers,
+            "blockers": blockers_json(blockers),
         },
         state=state,
     )
@@ -128,7 +134,7 @@ def plan_rename(session: Session, request: RenamePreviewRequest, naming: NamingC
     }
     # Any assessment is eligible: tagging unreviewed and rejected files too makes them easy to
     # find again, to move or delete after review.
-    blockers: list[JsonValue] = []
+    blockers: list[Blocker] = []
     if video is None:
         blockers.append(blocked("video_unassigned", "Assign the file to a video first."))
     if blockers or video is None:
@@ -227,7 +233,9 @@ def check_rename(
     }
 
 
-def record_report(session: Session, signer: TokenSigner, report: RenameReport) -> JsonValue:
+def record_report(
+    session: Session, signer: TokenSigner, report: RenameReport
+) -> RenameReportResult:
     """Record completed local work. Preview expiry and current eligibility are NOT checked."""
     claims = signer.verify(report.execution_permit, "rename_report")
     file_id = claims.get("file_id")
@@ -263,4 +271,4 @@ def record_report(session: Session, signer: TokenSigner, report: RenameReport) -
     )
     bump(session, file)
     session.flush()
-    return {"event_id": report.event_id, "file_id": file.id, "revision": file.revision}
+    return RenameReportResult(event_id=report.event_id, file_id=file.id, revision=file.revision)

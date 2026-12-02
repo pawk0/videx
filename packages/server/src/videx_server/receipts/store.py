@@ -21,6 +21,10 @@ class MutationOutcome:
     acknowledgment: dict[str, JsonValue]
     replayed: bool
 
+    def result[M: BaseModel](self, model: type[M]) -> M:
+        """The acknowledged result as ``model``; a replay carries the stored JSON, not a model."""
+        return model.model_validate(self.acknowledgment["result"])
+
 
 def command_digest(kind: str, target: dict[str, int], command: BaseModel) -> str:
     body = canonical_value(command)
@@ -62,7 +66,7 @@ def run_mutation(
     operation_id: str,
     kind: str,
     digest: str,
-    apply: Callable[[Session], JsonValue],
+    apply: Callable[[Session], BaseModel],
     before_write: Callable[[], None] | None = None,
 ) -> MutationOutcome:
     """Receipt lookup, then one ``BEGIN IMMEDIATE`` transaction applying the command and
@@ -77,7 +81,7 @@ def run_mutation(
         replay = find_replay(session, operation_id, kind, digest)
         if replay is not None:
             return replay
-        result = apply(session)
+        result: JsonValue = apply(session).model_dump(mode="json")
         session.add(
             OperationReceipt(
                 operation_id=operation_id,

@@ -22,8 +22,8 @@ from videx_collector.collecting import (
     resolve_review,
     save,
 )
+from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import RenameItem
-from videx_collector.trashing import TrashItem
 from videx_contracts.api.previews import CollectionOrigin, Resolution
 from videx_contracts.api.resources import IdentificationResult
 from videx_contracts.common import Fingerprint, TechnicalMetadata
@@ -211,7 +211,7 @@ class Batch:
                 continue
             for item in self.items:
                 record = item.saved_record
-                if record is not None and record == (rename.file_id, rename.hashed):
+                if record is not None and rename.renames(record):
                     item.path = rename.renamed_to
                     item.message = f"Renamed to {rename.renamed_to.name}"
 
@@ -247,18 +247,12 @@ class Batch:
         self, selection: list[CollectedFile], mode: Literal["normal", "restore"] = "normal"
     ) -> list[RenameItem]:
         """Saved files among the selection (all files when nothing is selected)."""
-        out: list[RenameItem] = []
-        for item in selection or self.items:
-            if (record := item.saved_record) is not None:
-                out.append(RenameItem(item.path, record[0], record[1], mode))
-        return out
+        return [RenameItem.of(saved, mode) for saved in self.saved_files(selection)]
 
-    def trash_candidates(self, selection: list[CollectedFile]) -> list[TrashItem]:
+    def saved_files(self, selection: list[CollectedFile]) -> list[SavedFile]:
         """Saved files among the selection (all files when nothing is selected)."""
         return [
-            TrashItem(item.path, record[0], record[1])
-            for item in selection or self.items
-            if (record := item.saved_record) is not None
+            record for item in selection or self.items if (record := item.saved_record) is not None
         ]
 
     # ------------------------------------------------------------ summaries
