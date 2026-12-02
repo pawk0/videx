@@ -388,7 +388,7 @@ async def home(request: Request) -> Response:
         return {
             "counts": browse.attention_counts(session),
             "recent": recent,
-            "names": {f.id: (q.filenames_of(session, f.id) or [""])[0] for f in recent},
+            "names": q.first_filenames(session, (f.id for f in recent)),
         }
 
     return render(request, "home.html", user, await read(request, load))
@@ -583,7 +583,7 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
         "files": shown,
         "best": best,
         "watch": watch,
-        "names": {f.id: (q.filenames_of(session, f.id) or [""])[0] for f in shown},
+        "names": q.first_filenames(session, (f.id for f in shown)),
     }
 
 
@@ -611,11 +611,8 @@ async def video_page(request: Request, video_id: int) -> Response:
         video = q.get_video(session, video_id)
         detail = s.video_detail(session, video)
         names = {
-            v.id: v.name
-            for v in [
-                video,
-                *(q.get_video(session, comp.component_video_id) for comp in detail.components),
-            ]
+            video.id: video.name,
+            **q.video_names(session, (comp.component_video_id for comp in detail.components)),
         }
         source = (
             None if video.source_video_id is None else q.get_video(session, video.source_video_id)
@@ -623,10 +620,9 @@ async def video_page(request: Request, video_id: int) -> Response:
         refs = reads.list_references(
             session, video_id, reads.PageRequest("references", {"video_id": video_id}, 200)
         )
-        ref_names = {}
-        for ref in refs.items:
-            if ref.kind != "assigned_file":
-                ref_names[ref.owner_id] = q.get_video(session, ref.owner_id).name
+        ref_names = q.video_names(
+            session, (ref.owner_id for ref in refs.items if ref.kind != "assigned_file")
+        )
         video_files = [s.file_summary(f) for f in files.files_of_video(session, video_id)]
         return {
             "video": detail,
@@ -911,19 +907,13 @@ async def files_page(request: Request) -> Response:
             assessment=cast(str | None, assessment),
             provisional=view.get("provisional"),
         )
-        names = {f.id: (q.filenames_of(session, f.id) or [""])[0] for f in result.items}
-        parents = {f.id: q.parent_ids_of(session, f.id) for f in result.items}
-        video_names = {
-            f.video_id: q.get_video(session, f.video_id).name
-            for f in result.items
-            if f.video_id is not None
-        }
+        ids = [f.id for f in result.items]
         video = None if video_id is None else session.get(Video, video_id)
         return {
             "page": result,
-            "names": names,
-            "parents": parents,
-            "video_names": video_names,
+            "names": q.first_filenames(session, ids),
+            "parents": q.parent_ids_by_file(session, ids),
+            "video_names": q.video_names(session, (f.video_id for f in result.items)),
             "video": video,
         }
 
@@ -1008,15 +998,19 @@ async def file_page(request: Request, file_id: int) -> Response:
         matches: list[dict[str, object]] = []
         new_video_name = ""
         if file.video_id is None:
-            for suggestion in reads.suggest_for_file(session, file):
+            suggestions = reads.suggest_for_file(session, file)
+            suggested_videos = [x.id for x in suggestions if x.kind == "video"]
+            suggested_files = [x.id for x in suggestions if x.kind != "video"]
+            video_names = q.video_names(session, suggested_videos)
+            counts = q.file_counts(session, suggested_videos)
+            file_names = q.first_filenames(session, suggested_files)
+            for suggestion in suggestions:
                 if suggestion.kind == "video":
-                    video = q.get_video(session, suggestion.id)
-                    ref, label = f"v{video.id}", video.name
-                    count = len(files.files_of_video(session, video.id))
+                    ref, label = f"v{suggestion.id}", video_names[suggestion.id]
+                    count = counts[suggestion.id]
                     extra = f"{count} file{'s' if count != 1 else ''}"
                 else:
-                    other = q.get_file(session, suggestion.id)
-                    ref, label = f"#{other.id}", (q.filenames_of(session, other.id) or [""])[0]
+                    ref, label = f"#{suggestion.id}", file_names[suggestion.id]
                     extra = "provisional record"
                 matches.append(
                     {
@@ -1046,7 +1040,7 @@ async def file_page(request: Request, file_id: int) -> Response:
             "parents": parents,
             "children": children,
             "siblings": [s.file_summary(f) for f in siblings],
-            "sibling_names": {f.id: (q.filenames_of(session, f.id) or [""])[0] for f in siblings},
+            "sibling_names": q.first_filenames(session, (f.id for f in siblings)),
             "events": [s.rename_event(e) for e in q.rename_events_of(session, file_id)],
         }
 
