@@ -22,6 +22,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.hashing import HashResult
+from videx_collector.lifecycle import Lifecycle, SavedFile
 from videx_contracts.api.previews import (
     Blocker,
     PreviewEnvelope,
@@ -68,10 +69,6 @@ TRANSITIONS: dict[RenameState, frozenset[RenameState]] = {
     "reported": frozenset(),
     "report_rejected": frozenset(),
 }
-
-
-class InvalidTransition(ValueError):
-    """A state change the rename lifecycle does not allow: a programming error."""
 
 
 _BLOCKERS: TypeAdapter[list[Blocker]] = TypeAdapter(list[Blocker])
@@ -135,7 +132,10 @@ def rename_no_replace(source: Path, destination: Path) -> None:
 
 
 @dataclass
-class RenameItem:
+class RenameItem(Lifecycle[RenameState]):
+    TRANSITIONS = TRANSITIONS
+    NOUN = "rename"
+
     path: Path
     file_id: int
     hashed: HashResult
@@ -148,14 +148,17 @@ class RenameItem:
     pending: RenameReport | None = None
     renamed_to: Path | None = None
 
+    @classmethod
+    def of(cls, saved: SavedFile, mode: Literal["normal", "restore"] = "normal") -> RenameItem:
+        return cls(saved.path, saved.file_id, saved.hashed, mode)
+
     @property
     def previewable(self) -> bool:
         return self.state in _PREVIEWABLE
 
-    def move_to(self, state: RenameState, message: str) -> None:
-        if state not in TRANSITIONS[self.state]:
-            raise InvalidTransition(f"a {self.state} rename cannot become {state}")
-        self.state, self.message = state, message
+    def renames(self, saved: SavedFile) -> bool:
+        """Whether this rename is of ``saved``: the same record and the same local snapshot."""
+        return (self.file_id, self.hashed) == (saved.file_id, saved.hashed)
 
     def reset(self) -> None:
         """Back to "new" before fetching a fresh preview."""

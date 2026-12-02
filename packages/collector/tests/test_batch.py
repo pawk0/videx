@@ -3,11 +3,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-from videx_collector import collecting, renaming
+from videx_collector import collecting
 from videx_collector.batch import Batch, Refreshed, retry
 from videx_collector.client import VidexClient
-from videx_collector.collecting import CollectedFile, InvalidTransition
+from videx_collector.collecting import CollectedFile
 from videx_collector.hashing import HashResult, LocalSnapshot
+from videx_collector.lifecycle import InvalidTransition
 from videx_collector.renaming import RenameItem
 from videx_contracts.api.previews import CollectionResult, CollectionSave
 from videx_contracts.api.resources import IdentificationResult
@@ -48,10 +49,10 @@ def test_rename_transitions(tmp_path: Path) -> None:
     item.move_to("ready", "")
     item.move_to("pending_report", "")
     assert not item.previewable
-    with pytest.raises(renaming.InvalidTransition):
+    with pytest.raises(InvalidTransition):
         item.reset()
     item.move_to("reported", "")
-    with pytest.raises(renaming.InvalidTransition):
+    with pytest.raises(InvalidTransition):
         item.move_to("pending_report", "")
     blocked = RenameItem(tmp_path / "b.mkv", 2, item.hashed)
     blocked.move_to("blocked", "no video")
@@ -131,7 +132,7 @@ def test_batch_rename_and_trash_inputs_use_saved_files_only(tmp_path: Path) -> N
     [rename] = batch.rename_items([])  # Nothing selected: every saved file.
     assert (rename.file_id, rename.mode) == (7, "normal")
     assert batch.rename_items([batch.items[1]]) == []
-    [trash] = batch.trash_candidates([saved])
+    [trash] = batch.saved_files([saved])
     assert trash.file_id == 7
 
     rename.renamed_to = tmp_path / "a [vx-v1-aaaaaaaa].mkv"

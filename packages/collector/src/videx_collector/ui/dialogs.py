@@ -2,8 +2,9 @@
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import cast, override
+from typing import override
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -30,9 +31,16 @@ from videx_collector import links
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient, normalize_base_url
 from videx_collector.comparing import DEFAULT_ARGUMENTS, CompareSettings, compare_argv
 from videx_collector.credentials import KeyStore
-from videx_collector.renaming import RenameItem, preview_item, report_pending, run_batch
+from videx_collector.renaming import (
+    RenameItem,
+    RenameState,
+    preview_item,
+    report_pending,
+    run_batch,
+)
 from videx_collector.ui import tasks
 from videx_contracts.api.previews import Conflict, Resolution
+from videx_contracts.api.resources import ServerInfo
 
 
 class SettingsDialog(QDialog):
@@ -207,15 +215,13 @@ class SettingsDialog(QDialog):
             return
         self.test_result.setText("Connecting…")
 
-        def work(_: Callable[[object], None]) -> object:
+        def work(_: tasks.Report) -> ServerInfo:
             with VidexClient(url, key) as client:
                 return client.server_info()
 
         tasks.start(
-            lambda report: work(report),
-            lambda info: self.test_result.setText(
-                f"Connected. Server time {getattr(info, 'server_time', '')}."
-            ),
+            work,
+            lambda info: self.test_result.setText(f"Connected. Server time {info.server_time}."),
             lambda error: self.test_result.setText(f"Failed: {error}"),
         )
 
@@ -285,7 +291,7 @@ class ReviewDialog(QDialog):
         return out
 
 
-STATE_LABELS = {
+STATE_LABELS: dict[RenameState, str] = {
     "new": "Waiting",
     "ready": "Ready",
     "unchanged": "Already correct",
@@ -297,6 +303,14 @@ STATE_LABELS = {
     "reported": "Done",
     "report_rejected": "Renamed; report refused",
 }
+
+
+@dataclass(frozen=True, slots=True)
+class RowUpdate:
+    """A rename row changed by background work: ``item`` replaces row ``row``."""
+
+    row: int
+    item: RenameItem
 
 
 class RenameDialog(QDialog):
@@ -376,9 +390,9 @@ class RenameDialog(QDialog):
         rows = {id(c): i for c, i in zip(copies, indexes, strict=True)}
         self._set_busy(True, message)
 
-        def work(report: Callable[[object], None]) -> object:
+        def work(report: tasks.Report) -> list[RowUpdate]:
             def update(item: RenameItem) -> None:
-                report((rows[id(item)], item.copy()))
+                report(RowUpdate(rows[id(item)], item.copy()))
 
             try:
                 step(copies, update)
@@ -387,23 +401,22 @@ class RenameDialog(QDialog):
                 for copy in copies:
                     update(copy)
                 raise
-            return [(rows[id(c)], c) for c in copies]
+            return [RowUpdate(rows[id(c)], c) for c in copies]
 
         def progress(value: object) -> None:
-            self._put(value)
-            self._render()
+            if isinstance(value, RowUpdate):
+                self._put(value)
+                self._render()
 
-        def finished(value: object) -> None:
-            assert isinstance(value, list)
-            for entry in cast(list[object], value):
-                self._put(entry)
+        def finished(updates: list[RowUpdate]) -> None:
+            for update in updates:
+                self._put(update)
             then()
 
         tasks.start(work, finished, self._failed, progress)
 
-    def _put(self, entry: object) -> None:
-        row, item = cast(tuple[int, RenameItem], entry)
-        self.items[row] = item
+    def _put(self, update: RowUpdate) -> None:
+        self.items[update.row] = update.item
 
     def _preview(self) -> None:
         def step(items: list[RenameItem], update: Callable[[RenameItem], None]) -> None:

@@ -25,6 +25,7 @@ from videx_collector.hashing import (
     hash_file,
 )
 from videx_collector.inspection import UNKNOWN, Inspection, InspectionError, inspect
+from videx_collector.lifecycle import Lifecycle, SavedFile
 from videx_contracts.api.previews import (
     CollectionInput,
     CollectionOrigin,
@@ -62,15 +63,14 @@ COLLECTABLE: frozenset[CollectState] = frozenset({"queued", "failed"})
 RETRYABLE: frozenset[CollectState] = frozenset({"review", "uncertain"})
 
 
-class InvalidTransition(ValueError):
-    """A state change the item's lifecycle does not allow: a programming error."""
-
-
 _CONFLICTS: TypeAdapter[list[Conflict]] = TypeAdapter(list[Conflict])
 
 
 @dataclass
-class CollectedFile:
+class CollectedFile(Lifecycle[CollectState]):
+    TRANSITIONS = TRANSITIONS
+    NOUN = "item"
+
     path: Path
     state: CollectState = "queued"
     message: str = ""
@@ -98,16 +98,11 @@ class CollectedFile:
         return self.state in RETRYABLE
 
     @property
-    def saved_record(self) -> tuple[int, HashResult] | None:
-        """The catalog file ID and local snapshot, once the server confirmed the save."""
+    def saved_record(self) -> SavedFile | None:
+        """The catalog record and local snapshot, once the server confirmed the save."""
         if self.state != "saved" or self.result is None or self.hashed is None:
             return None
-        return self.result.file_id, self.hashed
-
-    def move_to(self, state: CollectState, message: str) -> None:
-        if state not in TRANSITIONS[self.state]:
-            raise InvalidTransition(f"a {self.state} item cannot become {state}")
-        self.state, self.message = state, message
+        return SavedFile(self.path, self.result.file_id, self.hashed)
 
     def copy(self) -> CollectedFile:
         """An independent copy for background work; the lists it changes are not shared."""

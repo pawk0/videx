@@ -17,8 +17,9 @@ from videx_collector.cache import HashCache
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.collecting import collect_one, resolve_review
 from videx_collector.inspection import Inspection
+from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import RenameItem, preview_item, report_pending, run_batch
-from videx_collector.trashing import TrashItem, find_rejected, move_to_trash
+from videx_collector.trashing import find_rejected, move_to_trash
 from videx_contracts.api.commands import AssessmentSet, VideoCreate
 from videx_contracts.api.previews import CollectionOrigin, Resolution
 from videx_contracts.common import OriginInput, PrimaryVideo, TechnicalMetadata
@@ -306,13 +307,13 @@ def test_trash_only_rejected_and_unchanged_files(
     tmp_path: Path, server: TestClient, client: VidexClient, inspected: list[str]
 ) -> None:
     del inspected
-    items: list[TrashItem] = []
+    items: list[SavedFile] = []
     for n, name in enumerate(["Rejected.mkv", "Kept.mkv", "Changed.mkv"]):
         path = tmp_path / name
         path.write_bytes(bytes([n]) * 4096)
         collected = collect_one(client, path)
         assert collected.result is not None and collected.hashed is not None
-        items.append(TrashItem(path, collected.result.file_id, collected.hashed))
+        items.append(SavedFile(path, collected.result.file_id, collected.hashed))
         assessment = "kept" if name == "Kept.mkv" else "rejected"
         post(
             server,
