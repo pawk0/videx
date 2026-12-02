@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -148,18 +149,42 @@ def test_anything_else_in_a_link_is_refused(link: str) -> None:
     assert parse_compare_link(link) is None
 
 
+def in_another_collector(code: str, name: str) -> subprocess.Popen[bytes]:
+    """Run ``code`` in a separate process, as a second collector would; ``name`` is the
+    socket name. It exits with 0 when ``result`` ends up true."""
+    script = (
+        "import sys\n"
+        "from PySide6.QtCore import QCoreApplication\n"
+        "from videx_collector.ui.instance import LinkServer, forward\n"
+        "app = QCoreApplication([])\n"
+        "name = sys.argv[1]\n"
+        f"{code}\n"
+        "sys.exit(0 if result else 1)\n"
+    )
+    return subprocess.Popen([sys.executable, "-c", script, name])
+
+
+def finish(process: subprocess.Popen[bytes]) -> int:
+    """Wait for ``process`` while this process keeps answering on its socket."""
+    wait_until(lambda: process.poll() is not None, seconds=20)
+    return process.wait(timeout=5)
+
+
 def test_a_link_reaches_the_running_collector() -> None:
     _ = QApplication.instance() or QApplication([])
     received: list[str] = []
     name = f"videx-collector-test-{os.getpid()}"
     server = LinkServer(received.append, name=name)
     assert server.listen()
-    assert forward(compare_link(5, 6), name)
+    link = compare_link(5, 6)
+    assert finish(in_another_collector(f"result = forward({link!r}, name)", name)) == 0
     wait_until(lambda: received)
-    assert received == [compare_link(5, 6)]
-    assert not LinkServer(received.append, name=name).listen()  # The first one keeps the name.
+    assert received == [link]
+    # A second collector finds the first one answering and leaves the name to it.
+    second = "result = not LinkServer(print, name=name).listen()"
+    assert finish(in_another_collector(second, name)) == 0
     server.server.close()
-    assert not forward(compare_link(5, 6), name)
+    assert not forward(link, name)
 
 
 # ------------------------------------------------------------ finding local copies
