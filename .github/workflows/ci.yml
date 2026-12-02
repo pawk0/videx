@@ -94,7 +94,7 @@ jobs:
         run: uv run --no-sync coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
       # A floor, not a target: raise it as coverage grows so it cannot quietly drop.
       - name: Check minimum
-        run: uv run --no-sync coverage report --fail-under=79
+        run: uv run --no-sync coverage report --fail-under=80
 
   docker:
     name: Docker image

@@ -34,6 +34,18 @@ def make_settings(path: Path, api_key: str = API_KEY) -> Settings:
     )
 
 
+def env(tmp_path: Path, **extra: str) -> dict[str, str]:
+    """The smallest environment ``Settings.from_env`` accepts, plus ``extra``."""
+    keys = tmp_path / "keys.json"
+    keys.write_text('{"k1": "' + "c" * 44 + '"}', encoding="utf-8")
+    return {
+        "VIDEX_API_KEY": API_KEY,
+        "VIDEX_PREVIEW_ACTIVE_KID": "k1",
+        "VIDEX_PREVIEW_KEYS_FILE": str(keys),
+        **extra,
+    }
+
+
 class Api:
     """Small helper around TestClient for JSON API calls."""
 

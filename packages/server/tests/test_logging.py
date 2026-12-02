@@ -5,20 +5,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from server_helpers import API_KEY
+from server_helpers import API_KEY, env
 from videx_server.config import ConfigError, Settings
 from videx_server.logs import logging_config
-
-
-def env(tmp_path: Path, **extra: str) -> dict[str, str]:
-    keys = tmp_path / "keys.json"
-    keys.write_text('{"k1": "' + "c" * 44 + '"}', encoding="utf-8")
-    return {
-        "VIDEX_API_KEY": API_KEY,
-        "VIDEX_PREVIEW_ACTIVE_KID": "k1",
-        "VIDEX_PREVIEW_KEYS_FILE": str(keys),
-        **extra,
-    }
 
 
 def test_log_settings_default_and_parse(tmp_path: Path) -> None:
