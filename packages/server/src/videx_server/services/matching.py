@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from rapidfuzz import fuzz
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from videx_contracts.api import resources as r
@@ -553,9 +553,8 @@ def load_index(session: Session) -> Index:
         if video_id in videos:
             videos[video_id].add_file_metadata(duration, Technical(width, height, codec))
 
-    is_provisional = or_(File.full_hash.is_(None), File.byte_size.is_(None))
     provisional: dict[int, Candidate] = {}
-    for file in session.scalars(select(File).where(is_provisional).order_by(File.id)):
+    for file in session.scalars(select(File).where(File.is_provisional).order_by(File.id)):
         candidate = Candidate(
             "provisional_file",
             file.id,
@@ -570,7 +569,7 @@ def load_index(session: Session) -> Index:
     for file_id, filename in session.execute(
         select(FileFilename.file_id, FileFilename.filename)
         .join(File, File.id == FileFilename.file_id)
-        .where(is_provisional)
+        .where(File.is_provisional)
     ):
         provisional[file_id].add_name(name_forms(filename))
     return Index([*videos.values(), *provisional.values()])
