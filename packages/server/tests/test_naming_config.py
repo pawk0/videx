@@ -21,6 +21,7 @@ def default_as_json() -> dict[str, Any]:
                 "tag": bucket.tag,
                 "sizes": [list(size) for size in bucket.sizes],
                 "widescreen": list(bucket.widescreen) if bucket.widescreen else None,
+                "interlaced_tag": bucket.interlaced_tag,
             }
             for bucket in DEFAULT_NAMING.resolutions
         ],
@@ -47,7 +48,30 @@ def test_optional_fields_take_their_defaults(tmp_path: Path) -> None:
     loaded = load_naming_config(write(tmp_path, minimal()))
     assert loaded.version == 2
     assert loaded.tolerance == 0.02
-    assert loaded.resolutions == (ResolutionBucket("1080p", ((1920, 1080),), None),)
+    assert loaded.resolutions == (ResolutionBucket("1080p", ((1920, 1080),), None, "1080i"),)
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"tag": "1080P"}, "1080I"),
+        ({"tag": "FHD"}, None),
+        ({"interlaced_tag": None}, None),
+        ({"interlaced_tag": "1080 interlaced"}, "1080 interlaced"),
+    ],
+)
+def test_interlaced_tag_default_and_override(
+    tmp_path: Path, fields: dict[str, object], expected: str | None
+) -> None:
+    entry = {"tag": "1080p", "sizes": [[1920, 1080]], **fields}
+    loaded = load_naming_config(write(tmp_path, minimal(resolutions=[entry])))
+    assert loaded.resolutions[0].interlaced_tag == expected
+
+
+def test_the_digest_covers_interlaced_tags(tmp_path: Path) -> None:
+    base = load_naming_config(write(tmp_path, minimal()))
+    other = load_naming_config(write(tmp_path, bucket(interlaced_tag="1080x")))
+    assert base.digest != other.digest
 
 
 def test_an_integer_tolerance_is_accepted_as_a_number(tmp_path: Path) -> None:
@@ -96,6 +120,12 @@ def bucket(**fields: object) -> dict[str, object]:
         pytest.param(bucket(sizes=[[True, 1080]]), r"resolutions\[0\]\.sizes", id="size-bool"),
         pytest.param(bucket(widescreen=[1920]), r"resolutions\[0\]\.widescreen", id="wide-short"),
         pytest.param(bucket(widescreen="16:9"), r"resolutions\[0\]\.widescreen", id="wide-text"),
+        pytest.param(
+            bucket(interlaced_tag=""), r"resolutions\[0\]\.interlaced_tag", id="interlaced-empty"
+        ),
+        pytest.param(
+            bucket(interlaced_tag="1080p"), "also a resolution tag", id="interlaced-collides"
+        ),
     ],
 )
 def test_invalid_tables_are_rejected_with_where_and_why(

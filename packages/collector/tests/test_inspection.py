@@ -1,14 +1,21 @@
+import json
+import subprocess
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from videx_collector import inspection
 from videx_collector.inspection import (
+    FRAME_SAMPLE_PACKETS,
     container_name,
     display_dimensions,
+    frame_probe_stream,
     from_ffprobe,
+    inspect,
     round_half_up,
+    scan_type_from_frames,
     seconds_to_us,
     select_primary_stream,
 )
@@ -102,3 +109,102 @@ def test_unknown_values_stay_unknown() -> None:
     nothing = from_ffprobe({"streams": [], "format": {}}, Path("x"))
     assert nothing.technical.primary_video.video_codec is None
     assert any("No eligible video stream" in w for w in nothing.warnings)
+
+
+def frames(*flags: object) -> list[object]:
+    return [{"interlaced_frame": flag} for flag in flags]
+
+
+@pytest.mark.parametrize(
+    ("sampled", "expected"),
+    [
+        (frames(1, 1, 1), "interlaced"),
+        (frames(0, 0), "progressive"),
+        (frames(1, 0, 1), None),
+        (frames(1, None), None),
+        ([{}, {}], None),
+        ([], None),
+    ],
+)
+def test_scan_type_from_frames(sampled: list[object], expected: str | None) -> None:
+    assert scan_type_from_frames(sampled) == expected
+
+
+def test_frames_decide_only_when_field_order_is_unknown() -> None:
+    def scan(field_order: str | None, sampled: list[object] | None) -> str | None:
+        fields = {} if field_order is None else {"field_order": field_order}
+        data: dict[str, Any] = {
+            "streams": [{**stream(), "field_order": None, **fields}],
+            "format": {},
+        }
+        return from_ffprobe(data, Path("x"), sampled).technical.primary_video.scan_type
+
+    assert scan(None, frames(1, 1)) == "interlaced"
+    assert scan("unknown", frames(0, 0)) == "progressive"
+    assert scan("progressive", frames(1, 1)) == "progressive"
+    assert scan("tt", frames(0, 0)) == "interlaced"
+    mixed = from_ffprobe(
+        {"streams": [stream(field_order="unknown")], "format": {}}, Path("x"), frames(1, 0)
+    )
+    assert any("mix of interlaced and progressive" in w for w in mixed.warnings)
+
+
+def test_frame_probe_targets_the_primary_stream_only_when_needed() -> None:
+    cover = stream(index=0, disposition={"default": 0, "attached_pic": 1})
+    assert frame_probe_stream({"streams": [cover, stream(index=1, field_order="unknown")]}) == 1
+    assert frame_probe_stream({"streams": [stream(index=0)]}) is None
+    assert frame_probe_stream({"streams": [stream(field_order="unknown")]}) is None
+    assert frame_probe_stream({"streams": []}) is None
+
+
+class FakeFfprobe:
+    def __init__(self, streams: list[dict[str, Any]], frames_output: object) -> None:
+        self.streams = streams
+        self.frames_output = frames_output
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str], **_: object) -> subprocess.CompletedProcess[bytes]:
+        self.calls.append(args)
+        out: object
+        if "-show_streams" in args:
+            out = {"streams": self.streams, "format": dict[str, Any]()}
+        elif isinstance(self.frames_output, int):
+            return subprocess.CompletedProcess(args, self.frames_output, b"", b"")
+        else:
+            out = self.frames_output
+        return subprocess.CompletedProcess(args, 0, json.dumps(out).encode(), b"")
+
+
+def test_inspect_samples_frames_when_field_order_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe = FakeFfprobe(
+        [{"codec_type": "audio", "index": 0}, {**stream(index=1), "field_order": None}],
+        {"frames": frames(1, 1, 1)},
+    )
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    result = inspect(Path("a.mp4"), ffprobe="ffprobe")
+    assert result.technical.primary_video.scan_type == "interlaced"
+    assert len(probe.calls) == 2
+    sample = probe.calls[1]
+    assert sample[sample.index("-select_streams") + 1] == "1"
+    assert sample[sample.index("-read_intervals") + 1] == f"%+#{FRAME_SAMPLE_PACKETS}"
+
+
+def test_inspect_skips_sampling_when_field_order_is_known(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe = FakeFfprobe([stream(index=0)], {"frames": frames(1)})
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    assert inspect(Path("a.mp4"), ffprobe="ffprobe").technical.primary_video.scan_type == (
+        "progressive"
+    )
+    assert len(probe.calls) == 1
+
+
+def test_a_failed_frame_sample_leaves_scan_type_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    probe = FakeFfprobe([stream(index=0, field_order="unknown")], 1)
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    result = inspect(Path("a.mp4"), ffprobe="ffprobe")
+    assert result.technical.primary_video.scan_type is None
+    assert "Scan type is unknown." in result.warnings

@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from videx_server.naming.config import DEFAULT_NAMING
@@ -76,9 +78,38 @@ def test_uncertain_tags_preserved_with_warning() -> None:
     assert "uncertain_tag_preserved" in warnings
 
 
-def test_interlaced_removes_resolution_tag() -> None:
+def test_interlaced_footage_gets_an_interlaced_tag() -> None:
+    new, _, _ = name("show.mkv", scan="interlaced", codec="h264")
+    assert new == "show [1080i][x264][vx-v42-3fa9c1d2].mkv"
+    hdv, _, _ = name("show.mkv", width=1440, scan="interlaced")
+    assert hdv == "show [1080i][AV1][vx-v42-3fa9c1d2].mkv"
+
+
+def test_scan_type_corrects_resolution_tags_both_ways() -> None:
     new, _, _ = name("show [1080p].mkv", scan="interlaced")
-    assert new == "show [AV1][vx-v42-3fa9c1d2].mkv"
+    assert new == "show [1080i][AV1][vx-v42-3fa9c1d2].mkv"
+    new, _, _ = name("show [1080I].mkv", scan="progressive")
+    assert new == "show [1080p][AV1][vx-v42-3fa9c1d2].mkv"
+    kept, _, _ = name("show [1080I].mkv", scan="interlaced")
+    assert kept == "show [1080I][AV1][vx-v42-3fa9c1d2].mkv"
+
+
+def test_interlaced_tag_uncertain_without_dimensions() -> None:
+    new, _, warnings = name("show [1080p].mkv", width=None, height=None, scan="interlaced")
+    assert new == "show [1080p][AV1][vx-v42-3fa9c1d2].mkv"
+    assert "uncertain_tag_preserved" in warnings
+
+
+def test_bucket_without_interlaced_tag_removes_the_tag() -> None:
+    config = replace(
+        DEFAULT_NAMING,
+        resolutions=tuple(replace(b, interlaced_tag=None) for b in DEFAULT_NAMING.resolutions),
+    )
+    result = propose(
+        config,
+        NamingInput("show [1080p].mkv", 42, HASH, 8, 1920, 1080, "interlaced", "av1", "not_clip"),
+    )
+    assert result.new_filename == "show [AV1][vx-v42-3fa9c1d2].mkv"
 
 
 def test_conflicting_uncertain_tags_block() -> None:
