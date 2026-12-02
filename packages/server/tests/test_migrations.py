@@ -1,5 +1,6 @@
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from alembic.autogenerate import compare_metadata
@@ -33,7 +34,8 @@ def test_foreign_keys_are_enforced(tmp_path: Path) -> None:
 
 
 def _schema(path: Path) -> dict[tuple[str, str], str]:
-    with sqlite3.connect(path) as connection:
+    # sqlite3's own context manager commits but does not close the connection.
+    with closing(sqlite3.connect(path)) as connection:
         rows = connection.execute(
             "SELECT type, name, sql FROM sqlite_master"
             " WHERE name NOT LIKE 'sqlite_%' AND name != 'alembic_version'"

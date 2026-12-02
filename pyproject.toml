@@ -17,6 +17,7 @@ dev = [
     "pyrefly>=1.5",
     "import-linter>=2.3",
     "httpx2",
+    "pytest-cov>=7",
 ]
 
 [tool.uv]
@@ -100,7 +101,25 @@ partially-unknown-type = false
 [tool.pytest.ini_options]
 testpaths = ["packages/contracts/tests", "packages/server/tests", "packages/collector/tests"]
 addopts = ["--import-mode=importlib", "--strict-markers"]
+# A warning fails the test that raised it, so leaks (ResourceWarning) and deprecations
+# surface where they happen instead of in whichever test the garbage collector runs during.
+filterwarnings = ["error"]
 pythonpath = ["packages/server/tests"]
+
+[tool.coverage.run]
+branch = true
+# Directories, not package names: Alembic imports migration scripts under module names of
+# its own, which ``source_pkgs`` would leave out.
+source = ["packages/contracts/src", "packages/server/src", "packages/collector/src"]
+# Paths stay relative so CI can combine the Linux and Windows runs.
+relative_files = true
+
+[tool.coverage.paths]
+source = ["packages/", "packages\\", "*/packages/", "*\\packages\\"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
 
 [tool.importlinter]
 root_packages = ["videx_contracts", "videx_server", "videx_collector"]
