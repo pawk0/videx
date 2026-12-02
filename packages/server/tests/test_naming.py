@@ -41,6 +41,12 @@ def name(
         (1080, 1080, set()),
         (1440, 1000, set()),  # 4:3 entries get no cropped shortcut
         (640, 300, {"360p"}),
+        (1024, 576, {"576p"}),
+        (768, 576, {"576p"}),
+        (1024, 430, {"576p"}),
+        (1047, 576, {"576p"}),  # 720x576 at the ITU 16:11 ratio
+        (787, 576, {"576p"}),  # 720x576 at DV's 59:54 ratio
+        (720, 576, set()),  # PAL without its pixel aspect ratio applied
     ],
 )
 def test_resolution_buckets(width: int, height: int, expected: set[str]) -> None:
@@ -83,6 +89,8 @@ def test_interlaced_footage_gets_an_interlaced_tag() -> None:
     assert new == "show [1080i][x264][vx-v42-3fa9c1d2].mkv"
     hdv, _, _ = name("show.mkv", width=1440, scan="interlaced")
     assert hdv == "show [1080i][AV1][vx-v42-3fa9c1d2].mkv"
+    pal, _, _ = name("show.mkv", width=1024, height=576, scan="interlaced")
+    assert pal == "show [576i][AV1][vx-v42-3fa9c1d2].mkv"
 
 
 def test_scan_type_corrects_resolution_tags_both_ways() -> None:

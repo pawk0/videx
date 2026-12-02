@@ -385,18 +385,21 @@ original name [1080p][AV1][vertical][clip][vx-v42-3fa9c1d2].mkv
 
 Use a configurable resolution table with these initial values:
 
-| Tag       | Interlaced tag | Standard landscape dimensions |
-|-----------|----------------|-------------------------------|
-| `[360p]`  | `[360i]`       | 640×360                       |
-| `[480p]`  | `[480i]`       | 854×480 or 640×480            |
-| `[720p]`  | `[720i]`       | 1280×720 or 960×720           |
-| `[1080p]` | `[1080i]`      | 1920×1080 or 1440×1080        |
-| `[1440p]` | `[1440i]`      | 2560×1440                     |
-| `[2160p]` | `[2160i]`      | 3840×2160                     |
+| Tag       | Interlaced tag | Standard landscape dimensions                |
+|-----------|----------------|----------------------------------------------|
+| `[360p]`  | `[360i]`       | 640×360                                      |
+| `[480p]`  | `[480i]`       | 854×480 or 640×480                           |
+| `[576p]`  | `[576i]`       | 1024×576 or 768×576 (also 1048×576, 786×576) |
+| `[720p]`  | `[720i]`       | 1280×720 or 960×720                          |
+| `[1080p]` | `[1080i]`      | 1920×1080 or 1440×1080                       |
+| `[1440p]` | `[1440i]`      | 2560×1440                                    |
+| `[2160p]` | `[2160i]`      | 3840×2160                                    |
 
 Resolution matching is orientation-independent and uses the recorded width and height, which already account for display proportions and orientation as described under File and fingerprint. Swapped dimensions match the same bucket. Add `[vertical]` when height exceeds width, independently of whether a resolution bucket matches; square footage is not vertical. A standard-size match allows 2% tolerance per dimension relative to the table entry.
 
-For cropped widescreen footage, also accept a long side matching a widescreen entry within the same tolerance when the remaining side is shorter than its standard short side. For example, 1920×800 receives `[1080p]`. Apply this shortcut only to the widescreen entries, not the 4:3 alternatives (640×480, 960×720, and 1440×1080).
+For cropped widescreen footage, also accept a long side matching a widescreen entry within the same tolerance when the remaining side is shorter than its standard short side. For example, 1920×800 receives `[1080p]`. Apply this shortcut only to the widescreen entries (the first size in each row), not the other alternatives.
+
+The 576 entries are PAL standard definition after pixel aspect ratio is applied. 704×576, or 720×576 with the generic MPEG ratios (64:45, 16:15), displays as 1024×576 for 16:9 and 768×576 for 4:3. 720×576 with the broadcast ratios (16:11, 12:11) or DV's (118:81, 59:54) keeps the padding columns around the 704-pixel picture and displays about 1048×576 or 786×576. Footage that carries no pixel aspect ratio and so displays at 720×576 matches no entry, as 720×480 does not.
 
 Only generate a resolution tag when the matching rules identify one bucket. If no bucket fits or the result is ambiguous, do not generate one; never fall back to a raw-dimensions tag such as `[1080x1080]`. Existing tags follow the correction and uncertainty rules above. Exact dimensions remain in the catalog.
 
