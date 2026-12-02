@@ -166,6 +166,14 @@ def format_duration(seconds: float) -> str:
     return f"{hours} h {minutes:02d} min"
 
 
+def first_few(messages: list[str], limit: int = 3) -> str:
+    """The first ``limit`` messages, and how many more there are."""
+    text = "; ".join(messages[:limit])
+    if len(messages) > limit:
+        text += f" (and {len(messages) - limit} more)"
+    return text
+
+
 def catalog_file_id(item: CollectedFile) -> int | None:
     """The catalog file this row refers to: the saved record, or an exact match found earlier."""
     if item.result is not None:
@@ -711,6 +719,37 @@ class MainWindow(QMainWindow):
     def _summary(self) -> str:
         return ", ".join(f"{STATE_LABELS[k]}: {v}" for k, v in self.batch.counts().items())
 
+    def _run[T](
+        self,
+        client: VidexClient,
+        work: Callable[[VidexClient, tasks.Report], T],
+        done: Callable[[T], None],
+        stopped: str,
+        *,
+        progress: Callable[[object], None] | None = None,
+        cancellable: bool = False,
+    ) -> None:
+        """Run ``work`` off the UI thread with ``client``, closing the client afterwards.
+
+        The window is busy until it ends: then ``done`` gets the result, or the status line
+        reads ``"{stopped}: {error}"``. Check ``self.cancel_event`` in ``done`` if cancellable.
+        """
+        self._busy(True, cancellable=cancellable)
+
+        def run(report: tasks.Report) -> T:
+            with client:
+                return work(client, report)
+
+        def finished(value: T) -> None:
+            self._busy(False)
+            done(value)
+
+        def failed(error: str) -> None:
+            self._busy(False)
+            self.status.setText(f"{stopped}: {error}")
+
+        tasks.start(run, finished, failed, progress)
+
     # ------------------------------------------------------------ collection
 
     def batch_origins(self) -> list[CollectionOrigin]:
@@ -747,13 +786,10 @@ class MainWindow(QMainWindow):
         if origins:
             self.remember_origin(origins[0].origin.value)
         job = replace(job, origins=origins)
-        self._busy(True, cancellable=True)
         cancelled = self.cancel_event.is_set
 
-        def work(emit: Callable[[object], None]) -> object:
-            with client:
-                collect_batch(client, job, emit, cancelled)
-            return None
+        def work(client: VidexClient, emit: tasks.Report) -> None:
+            collect_batch(client, job, emit, cancelled)
 
         def progress(value: object) -> None:
             if isinstance(value, FileStarted):
@@ -765,17 +801,11 @@ class MainWindow(QMainWindow):
                 self.batch.replace(targets[value.index], value.item)
                 self.refresh_table()
 
-        def done(_: object) -> None:
-            was_cancelled = self.cancel_event.is_set()
-            self._busy(False)
-            prefix = "Cancelled. " if was_cancelled else ""
+        def done(_: None) -> None:
+            prefix = "Cancelled. " if self.cancel_event.is_set() else ""
             self.status.setText(prefix + self._summary())
 
-        def failed(error: str) -> None:
-            self._busy(False)
-            self.status.setText(f"Collection stopped: {error}")
-
-        tasks.start(work, done, failed, progress)
+        self._run(client, work, done, "Collection stopped", progress=progress, cancellable=True)
 
     def _show_progress(self, value: BatchProgress) -> None:
         if value.total <= 0:
@@ -813,23 +843,12 @@ class MainWindow(QMainWindow):
         if client is None:
             return
         working = item.copy()  # The worker changes only its own copy.
-        self._busy(True)
 
-        def work(_: Callable[[object], None]) -> object:
-            with client:
-                return retry(client, working, resolutions)
-
-        def finished(result: object) -> None:
-            self._busy(False)
-            assert isinstance(result, CollectedFile)
+        def finished(result: CollectedFile) -> None:
             self.batch.replace(item, result)
             self.refresh_table()
 
-        def failed(error: str) -> None:
-            self._busy(False)
-            self.status.setText(error)
-
-        tasks.start(work, finished, failed)
+        self._run(client, lambda c, _: retry(c, working, resolutions), finished, "Retry stopped")
 
     # ------------------------------------------------------------ catalog status
 
@@ -842,35 +861,25 @@ class MainWindow(QMainWindow):
         client = self.client()
         if client is None:
             return
-        self._busy(True, cancellable=True)
         cancelled = self.cancel_event.is_set
 
-        def work(emit: Callable[[object], None]) -> object:
-            with client:
-                return refresh(client, targets, emit, cancelled)
+        def work(client: VidexClient, emit: tasks.Report) -> Refreshed:
+            return refresh(client, targets, emit, cancelled)
 
         def progress(value: object) -> None:
             if isinstance(value, int):
                 self.progress.setValue((value + 1) * 1000 // len(targets))
                 self.status.setText(f"Refreshing {value + 1} of {len(targets)}…")
 
-        def done(value: object) -> None:
-            self._busy(False)
-            assert isinstance(value, Refreshed)
+        def done(value: Refreshed) -> None:
             self.batch.apply_refresh(value)
             self.refresh_table()
             message = f"Refreshed {len(value.results)} of {len(targets)} file(s)."
             if value.errors:
-                message += f" Failed: {'; '.join(value.errors[:3])}"
-                if len(value.errors) > 3:
-                    message += f" (and {len(value.errors) - 3} more)"
+                message += f" Failed: {first_few(value.errors)}"
             self.status.setText(message)
 
-        def failed(error: str) -> None:
-            self._busy(False)
-            self.status.setText(f"Refresh stopped: {error}")
-
-        tasks.start(work, done, failed, progress)
+        self._run(client, work, done, "Refresh stopped", progress=progress, cancellable=True)
 
     # ------------------------------------------------------------ renaming
 
@@ -930,7 +939,7 @@ class MainWindow(QMainWindow):
 
     def trash_rejected(self) -> None:
         """Move files the catalog marks as rejected to the system trash, after confirmation."""
-        candidates = self.batch.trash_candidates(self.selected_items())
+        candidates = self.batch.saved_files(self.selected_items())
         if not candidates:
             QMessageBox.information(
                 self, "Videx", "Collect files first; only saved files can be checked."
@@ -939,24 +948,15 @@ class MainWindow(QMainWindow):
         client = self.client()
         if client is None:
             return
-        self._busy(True, cancellable=True)
         cancelled = self.cancel_event.is_set
         self.status.setText(f"Checking {len(candidates)} file(s) in the catalog…")
-
-        def work(_: Callable[[object], None]) -> object:
-            with client:
-                return find_rejected(client, candidates, cancelled)
-
-        def done(value: object) -> None:
-            self._busy(False)
-            assert isinstance(value, RejectedCheck)
-            self.confirm_trash(value)
-
-        def failed(error: str) -> None:
-            self._busy(False)
-            self.status.setText(f"Check stopped: {error}")
-
-        tasks.start(work, done, failed)
+        self._run(
+            client,
+            lambda c, _: find_rejected(c, candidates, cancelled),
+            self.confirm_trash,
+            "Check stopped",
+            cancellable=True,
+        )
 
     def confirm_trash(self, check: RejectedCheck) -> None:
         notes: list[str] = []
@@ -993,9 +993,7 @@ class MainWindow(QMainWindow):
         self.refresh_table()
         message = f"Moved {len(moved)} rejected file(s) to the {TRASH_NAME}."
         if problems:
-            message += f" Not moved: {'; '.join(problems[:3])}"
-            if len(problems) > 3:
-                message += f" (and {len(problems) - 3} more)"
+            message += f" Not moved: {first_few(problems)}"
         self.status.setText(message)
 
     # ------------------------------------------------------------ catalog links
@@ -1101,29 +1099,21 @@ class MainWindow(QMainWindow):
         if client is None:
             return
         folders = [Path(f) for f in self.compare_settings.folders]
-        self._busy(True, cancellable=True)
         self.status.setText(f"Looking for #{left} and #{right}…")
         cancelled = self.cancel_event.is_set
         cache = self.cache
 
-        def work(_: Callable[[object], None]) -> object:
-            with client:
-                return locate(client, [left, right], listed, folders, cache, cancelled)
+        def work(client: VidexClient, _: tasks.Report) -> tuple[list[Located], list[str]]:
+            return locate(client, [left, right], listed, folders, cache, cancelled)
 
-        def done(value: object) -> None:
-            was_cancelled = self.cancel_event.is_set()
-            self._busy(False)
-            if was_cancelled:
+        def done(value: tuple[list[Located], list[str]]) -> None:
+            if self.cancel_event.is_set():
                 self.status.setText("Comparison cancelled.")
                 return
-            results, problems = cast(tuple[list[Located], list[str]], value)
+            results, problems = value
             self.compare_located(results, problems, bool(folders))
 
-        def failed(error: str) -> None:
-            self._busy(False)
-            self.status.setText(f"Could not look for the files: {error}")
-
-        tasks.start(work, done, failed)
+        self._run(client, work, done, "Could not look for the files", cancellable=True)
 
     def compare_located(self, results: list[Located], problems: list[str], searched: bool) -> None:
         notes: list[str] = []

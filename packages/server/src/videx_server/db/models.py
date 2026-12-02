@@ -10,6 +10,7 @@ from typing import override
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    ColumnElement,
     Dialect,
     ForeignKey,
     ForeignKeyConstraint,
@@ -19,7 +20,9 @@ from sqlalchemy import (
     Text,
     TypeDecorator,
     UniqueConstraint,
+    or_,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 NAMING_CONVENTION = {
@@ -159,9 +162,15 @@ class File(Base):
     bitrate_bps: Mapped[int | None] = mapped_column(BigInteger)
     revision: Mapped[int] = mapped_column(Integer, default=1)
 
-    @property
+    @hybrid_property
     def is_provisional(self) -> bool:
+        """Without a complete fingerprint; also usable in queries (``File.is_provisional``)."""
         return self.full_hash is None or self.byte_size is None
+
+    @is_provisional.inplace.expression
+    @classmethod
+    def _is_provisional_expression(cls) -> ColumnElement[bool]:
+        return or_(cls.full_hash.is_(None), cls.byte_size.is_(None))
 
 
 class FileParent(Base):

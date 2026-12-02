@@ -415,31 +415,29 @@ def origin_detail(session: Session, origin_id: int) -> tuple[Origin, list[Origin
         .where(FileOrigin.origin_id == origin_id)
         .order_by(FileOrigin.added_at.desc(), File.id.desc())
     )
-    uses: list[OriginUse] = []
-    for association, file in session.execute(stmt):
-        names_here = list(
-            session.scalars(
-                select(FileOriginFilename.filename)
-                .where(
-                    FileOriginFilename.file_id == file.id,
-                    FileOriginFilename.origin_id == origin_id,
-                )
-                .order_by(FileOriginFilename.filename)
-            )
+    rows = [(association, file) for association, file in session.execute(stmt)]
+    files = [file for _, file in rows]
+    first_names = q.first_filenames(session, (f.id for f in files))
+    video_names = q.video_names(session, (f.video_id for f in files))
+    names_here: dict[int, list[str]] = {f.id: [] for f in files}
+    for file_id, filename in session.execute(
+        select(FileOriginFilename.file_id, FileOriginFilename.filename)
+        .where(FileOriginFilename.origin_id == origin_id)
+        .order_by(FileOriginFilename.filename)
+    ):
+        names_here[file_id].append(filename)
+    uses = [
+        OriginUse(
+            file=s.file_summary(file),
+            filename=first_names[file.id],
+            video_name=None if file.video_id is None else video_names[file.video_id],
+            label=association.label,
+            notes=association.notes,
+            added_at=association.added_at,
+            names_here=names_here[file.id],
         )
-        uses.append(
-            OriginUse(
-                file=s.file_summary(file),
-                filename=(q.filenames_of(session, file.id) or [""])[0],
-                video_name=None
-                if file.video_id is None
-                else q.get_video(session, file.video_id).name,
-                label=association.label,
-                notes=association.notes,
-                added_at=association.added_at,
-                names_here=names_here,
-            )
-        )
+        for association, file in rows
+    ]
     return origin, uses
 
 

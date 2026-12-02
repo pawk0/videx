@@ -9,22 +9,31 @@ implementation, and lets a commit recompute exactly what was reviewed.
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import cast
+from typing import Any, cast
 
 from pydantic import JsonValue
 from sqlalchemy.orm import Session
 
-from videx_contracts.api.previews import CollectionInput, Conflict, Resolution, ResolutionChoice
+from videx_contracts.api.previews import (
+    Blocker,
+    CollectionInput,
+    Conflict,
+    Resolution,
+    ResolutionChoice,
+)
 from videx_contracts.common import (
     ASSESSMENTS,
     DERIVATION_TYPES,
+    UNKNOWN_TECHNICAL,
     PrimaryVideo,
+    TechnicalMetadata,
     format_timestamp,
 )
 from videx_server.db.models import File, FileOrigin, FileOriginFilename
 from videx_server.errors import ApiError, validation_error
 from videx_server.services import queries as q
 from videx_server.services.origins import add_filename
+from videx_server.services.serialize import technical_of
 
 
 def json_list(values: list[str] | list[int]) -> list[JsonValue]:
@@ -60,23 +69,16 @@ class FileState:
     derivation_type: str | None
     notes: str | None
     flaws: str | None
-    technical: dict[str, JsonValue]
+    technical: TechnicalMetadata  # Frozen: merging replaces it, so copies may share it.
     filenames: set[str]
     origins: dict[tuple[str, str], OriginDetail]
 
     def copy(self) -> FileState:
         return replace(
             self,
-            technical={**self.technical, "primary_video": dict(self.primary_video)},
             filenames=set(self.filenames),
             origins={k: replace(v, names=set(v.names)) for k, v in self.origins.items()},
         )
-
-    @property
-    def primary_video(self) -> dict[str, JsonValue]:
-        value = self.technical["primary_video"]
-        assert isinstance(value, dict)
-        return value
 
     def sorted_locators(self) -> list[tuple[str, str]]:
         return sorted(self.origins)
@@ -106,17 +108,7 @@ def load_state(session: Session, file: File) -> FileState:
         derivation_type=file.derivation_type,
         notes=file.notes,
         flaws=file.flaws,
-        technical={
-            "duration_us": file.duration_us,
-            "container": file.container,
-            "bitrate_bps": file.bitrate_bps,
-            "primary_video": {
-                "video_codec": file.video_codec,
-                "width": file.width,
-                "height": file.height,
-                "scan_type": file.scan_type,
-            },
-        },
+        technical=technical_of(file),
         filenames=set(q.filenames_of(session, file.id)),
         origins=origins,
     )
@@ -135,12 +127,7 @@ def new_state(collection: CollectionInput) -> FileState:
         derivation_type=None,
         notes=None,
         flaws=None,
-        technical={
-            "duration_us": None,
-            "container": None,
-            "bitrate_bps": None,
-            "primary_video": dict.fromkeys(PRIMARY_FIELDS),
-        },
+        technical=UNKNOWN_TECHNICAL,
         filenames=set(),
         origins={},
     )
@@ -174,7 +161,7 @@ def state_json(state: FileState) -> dict[str, JsonValue]:
         "derivation_type": state.derivation_type,
         "notes": state.notes,
         "flaws": state.flaws,
-        "technical": {**state.technical, "primary_video": dict(state.primary_video)},
+        "technical": state.technical.model_dump(mode="json"),
         "filenames": json_list(sorted(state.filenames)),
         "origin_details": details,
     }
@@ -282,42 +269,48 @@ def primary_video_value(value: JsonValue) -> JsonValue:
 
 
 def merge_technical(
-    state: FileState, incoming: dict[str, JsonValue], resolver: Resolver, prefix: str
+    state: FileState, incoming: TechnicalMetadata, resolver: Resolver, prefix: str
 ) -> None:
     """Fill unknown values; conflicting known values need review. ``primary_video`` is one
     unit: no field is filled from it when any of its known values conflicts."""
+    updates: dict[str, Any] = {}
     for name in TECHNICAL_SCALARS:
-        new = incoming[name]
-        old = state.technical[name]
+        new = getattr(incoming, name)
+        old = getattr(state.technical, name)
         if new is None or new == old:
             continue
-        if old is None:
-            state.technical[name] = new
-        else:
-            state.technical[name] = resolver.decide(
-                f"{prefix}/technical/{name}", old, new, technical_scalar(name)
-            )
-    old_pv = state.primary_video
-    new_pv = incoming["primary_video"]
-    assert isinstance(new_pv, dict)
+        updates[name] = (
+            new
+            if old is None
+            else resolver.decide(f"{prefix}/technical/{name}", old, new, technical_scalar(name))
+        )
+    old_pv = state.technical.primary_video
+    new_pv = incoming.primary_video
     conflicting = any(
-        old_pv[f] is not None and new_pv[f] is not None and old_pv[f] != new_pv[f]
+        getattr(old_pv, f) is not None
+        and getattr(new_pv, f) is not None
+        and getattr(old_pv, f) != getattr(new_pv, f)
         for f in PRIMARY_FIELDS
     )
     if conflicting:
         chosen = resolver.decide(
-            f"{prefix}/technical/primary_video", dict(old_pv), dict(new_pv), primary_video_value
+            f"{prefix}/technical/primary_video",
+            old_pv.model_dump(mode="json"),
+            new_pv.model_dump(mode="json"),
+            primary_video_value,
         )
-        assert isinstance(chosen, dict)
-        state.technical["primary_video"] = dict(chosen)
-        return
-    merged = dict(old_pv)
-    for f in ("video_codec", "scan_type"):
-        if merged[f] is None:
-            merged[f] = new_pv[f]
-    if merged["width"] is None and new_pv["width"] is not None:
-        merged["width"], merged["height"] = new_pv["width"], new_pv["height"]
-    state.technical["primary_video"] = merged
+        # One of the two sides, or a value primary_video_value validated.
+        updates["primary_video"] = PrimaryVideo.model_construct(**cast(dict[str, Any], chosen))
+    else:
+        filled: dict[str, Any] = {
+            f: getattr(new_pv, f)
+            for f in ("video_codec", "scan_type")
+            if getattr(old_pv, f) is None
+        }
+        if old_pv.width is None and new_pv.width is not None:
+            filled["width"], filled["height"] = new_pv.width, new_pv.height
+        updates["primary_video"] = old_pv.model_copy(update=filled)
+    state.technical = state.technical.model_copy(update=updates)
 
 
 def _detail_index(state: FileState, locator: tuple[str, str]) -> int:
@@ -329,12 +322,7 @@ def apply_collection(
 ) -> None:
     """Apply one collected encounter: filename, confirmed origins, compatible metadata."""
     state.filenames.add(collection.filename)
-    merge_technical(
-        state,
-        cast(dict[str, JsonValue], collection.technical.model_dump(mode="json")),
-        resolver,
-        prefix,
-    )
+    merge_technical(state, collection.technical, resolver, prefix)
     # Register new locators first so conflict keys use final sorted indices.
     for entry in collection.origins:
         origin = entry.origin
@@ -446,7 +434,8 @@ def persist(session: Session, file: File, state: FileState, now: datetime) -> bo
     removed here.
     """
     changed = False
-    scalars: dict[str, JsonValue] = {
+    primary = state.technical.primary_video
+    scalars: dict[str, object] = {
         "video_id": state.video_id,
         "hash_algorithm": state.hash_algorithm,
         "full_hash": state.full_hash,
@@ -455,8 +444,8 @@ def persist(session: Session, file: File, state: FileState, now: datetime) -> bo
         "derivation_type": state.derivation_type,
         "notes": state.notes,
         "flaws": state.flaws,
-        **{n: state.technical[n] for n in TECHNICAL_SCALARS},
-        **{n: state.primary_video[n] for n in PRIMARY_FIELDS},
+        **{n: getattr(state.technical, n) for n in TECHNICAL_SCALARS},
+        **{n: getattr(primary, n) for n in PRIMARY_FIELDS},
     }
     for name, value in scalars.items():
         if getattr(file, name) != value:
@@ -494,8 +483,13 @@ def persist(session: Session, file: File, state: FileState, now: datetime) -> bo
     return changed
 
 
-def blocked(code: str, message: str, details: dict[str, JsonValue] | None = None) -> JsonValue:
-    return {"code": code, "message": message, "details": details or {}}
+def blocked(code: str, message: str, details: dict[str, JsonValue] | None = None) -> Blocker:
+    return Blocker(code=code, message=message, details=details or {})
+
+
+def blockers_json(blockers: list[Blocker]) -> list[JsonValue]:
+    """Blockers as they appear in a preview proposal (and its signed digest)."""
+    return [b.model_dump(mode="json") for b in blockers]
 
 
 def fingerprint_mismatch(state: FileState, full_hash: str, byte_size: int) -> bool:

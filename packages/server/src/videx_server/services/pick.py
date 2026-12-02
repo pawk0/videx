@@ -38,13 +38,9 @@ def video_label(video: Video) -> str:
     return f"v{video.id} {video.name}"
 
 
-def file_label(session: Session, file: File) -> str:
-    name = (q.filenames_of(session, file.id) or [""])[0]
-    return f"#{file.id} {name}".rstrip()
-
-
-def _file_count(session: Session, video_id: int) -> int:
-    return session.scalar(select(func.count(File.id)).where(File.video_id == video_id)) or 0
+def file_label(file_id: int, name: str) -> str:
+    """``#12 name.mkv``, or ``#12`` for a file without a recorded name."""
+    return f"#{file_id} {name}".rstrip()
 
 
 def videos(session: Session, text: str) -> list[Choice]:
@@ -63,9 +59,11 @@ def videos(session: Session, text: str) -> list[Choice]:
     )
     for video in session.scalars(stmt):
         found.setdefault(video.id, video)
+    shown = list(found.values())[:LIMIT]
+    counts = q.file_counts(session, (v.id for v in shown))
     out: list[Choice] = []
-    for video in list(found.values())[:LIMIT]:
-        count = _file_count(session, video.id)
+    for video in shown:
+        count = counts[video.id]
         detail = f"{count} file{'' if count == 1 else 's'}"
         if video.clip_classification == "clip":
             detail += " · clip"
@@ -109,12 +107,14 @@ def files(session: Session, text: str) -> list[Choice]:
         .limit(LIMIT)
     )
     add(list(session.scalars(named)))
+    shown = list(found.values())[:LIMIT]
+    names = q.first_filenames(session, (f.id for f in shown))
     out: list[Choice] = []
-    for file in list(found.values())[:LIMIT]:
+    for file in shown:
         parts = [file.assessment]
         if file.video_id is not None:
             parts.append(f"v{file.video_id}")
         if file.is_provisional:
             parts.append("provisional")
-        out.append(Choice(file_label(session, file), " · ".join(parts)))
+        out.append(Choice(file_label(file.id, names[file.id]), " · ".join(parts)))
     return out

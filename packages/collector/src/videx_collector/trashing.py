@@ -10,29 +10,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient
-from videx_collector.hashing import HashResult
+from videx_collector.lifecycle import SavedFile
 
 # Moves one file to the system trash; False when the platform refused.
 type Trash = Callable[[Path], bool]
 
 
 @dataclass(slots=True)
-class TrashItem:
-    path: Path
-    file_id: int
-    hashed: HashResult
-
-
-@dataclass(slots=True)
 class RejectedCheck:
-    rejected: list[TrashItem] = field(default_factory=list[TrashItem])
+    rejected: list[SavedFile] = field(default_factory=list[SavedFile])
     not_rejected: int = 0
     errors: list[str] = field(default_factory=list[str])
 
 
 def find_rejected(
     client: VidexClient,
-    items: Iterable[TrashItem],
+    items: Iterable[SavedFile],
     cancelled: Callable[[], bool] | None = None,
 ) -> RejectedCheck:
     """Ask the catalog for each file's current assessment and keep the rejected ones."""
@@ -52,7 +45,7 @@ def find_rejected(
     return check
 
 
-def move_to_trash(item: TrashItem, trash: Trash) -> str | None:
+def move_to_trash(item: SavedFile, trash: Trash) -> str | None:
     """Trash one file the user confirmed; returns why it was not moved, or None."""
     if not item.hashed.snapshot.matches(item.path):
         return "the local file changed or disappeared since it was collected"

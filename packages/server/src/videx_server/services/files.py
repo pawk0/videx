@@ -1,18 +1,22 @@
 """File commands: manual create, metadata edit, filenames, assessment, delete."""
 
 from datetime import datetime
+from typing import cast
 
-from pydantic import JsonValue
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from videx_contracts.api.commands import (
+    AssessmentResult,
     AssessmentSet,
     DeleteCommand,
+    DeletedFileResult,
     FileCreate,
     FileEdit,
     FilenamesAdd,
+    FileResult,
 )
+from videx_contracts.common import Assessment
 from videx_server.db.models import File, FileParent, RenameEvent, Video
 from videx_server.errors import ApiError, conflict, invalid_state, not_found
 from videx_server.services import graph
@@ -67,7 +71,7 @@ def set_parents(session: Session, file: File, parent_ids: list[int]) -> bool:
     return True
 
 
-def create_file(session: Session, command: FileCreate, now: datetime) -> JsonValue:
+def create_file(session: Session, command: FileCreate, now: datetime) -> FileResult:
     fp = command.fingerprint
     complete = fp.complete()
     if complete is not None:
@@ -110,10 +114,10 @@ def create_file(session: Session, command: FileCreate, now: datetime) -> JsonVal
     set_parents(session, file, command.parent_file_ids)
     if not has_manual_identity(session, file):
         raise insufficient_identity(file.id)
-    return {"file_id": file.id, "revision": file.revision}
+    return FileResult(file_id=file.id, revision=file.revision)
 
 
-def edit_file(session: Session, file_id: int, command: FileEdit) -> JsonValue:
+def edit_file(session: Session, file_id: int, command: FileEdit) -> FileResult:
     file = q.get_file(session, file_id)
     q.check_revision(file, command.expected_revision)
     fields = command.model_fields_set
@@ -171,10 +175,10 @@ def edit_file(session: Session, file_id: int, command: FileEdit) -> JsonValue:
     if changed:
         bump(session, file)
     session.flush()
-    return {"file_id": file.id, "revision": file.revision}
+    return FileResult(file_id=file.id, revision=file.revision)
 
 
-def add_filenames(session: Session, file_id: int, command: FilenamesAdd) -> JsonValue:
+def add_filenames(session: Session, file_id: int, command: FilenamesAdd) -> FileResult:
     file = q.get_file(session, file_id)
     q.check_revision(file, command.expected_revision)
     changed = False
@@ -182,20 +186,22 @@ def add_filenames(session: Session, file_id: int, command: FilenamesAdd) -> Json
         changed = add_filename(session, file.id, name) or changed
     if changed:
         bump(session, file)
-    return {"file_id": file.id, "revision": file.revision}
+    return FileResult(file_id=file.id, revision=file.revision)
 
 
-def set_assessment(session: Session, file_id: int, command: AssessmentSet) -> JsonValue:
+def set_assessment(session: Session, file_id: int, command: AssessmentSet) -> AssessmentResult:
     file = q.get_file(session, file_id)
     q.check_revision(file, command.expected_revision)
     if file.assessment != command.assessment:
         file.assessment = command.assessment
         bump(session, file)
     session.flush()
-    return {"file_id": file.id, "revision": file.revision, "assessment": file.assessment}
+    return AssessmentResult(
+        file_id=file.id, revision=file.revision, assessment=cast(Assessment, file.assessment)
+    )
 
 
-def delete_file(session: Session, file_id: int, command: DeleteCommand) -> JsonValue:
+def delete_file(session: Session, file_id: int, command: DeleteCommand) -> DeletedFileResult:
     file = session.get(File, file_id)
     if file is None:
         raise not_found("file", file_id)
@@ -210,7 +216,7 @@ def delete_file(session: Session, file_id: int, command: DeleteCommand) -> JsonV
     session.flush()
     session.delete(file)
     session.flush()
-    return {"file_id": file_id, "deleted": True}
+    return DeletedFileResult(file_id=file_id, deleted=True)
 
 
 def files_of_video(session: Session, video_id: int) -> list[File]:

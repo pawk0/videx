@@ -6,7 +6,7 @@ so every rule (revisions, video existence, relationship safeguards) applies to e
 
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 from videx_contracts.api import commands as c
@@ -14,10 +14,6 @@ from videx_contracts.common import Assessment, Contract, Id, NonBlank, Revision
 from videx_server.errors import invalid_state
 from videx_server.services import files, videos
 from videx_server.services import queries as q
-
-ASSIGN_NEW_VIDEO_KIND = "web.file.assign_new_video.v1"
-FILES_BULK_KIND = "web.files.bulk.v1"
-KEEP_ONE_KIND = "web.video.keep_one.v1"
 
 MAX_BULK_FILES = 500
 
@@ -50,12 +46,24 @@ class KeepOne(c.Mutation):
     reject: Annotated[list[BulkFile], Field(min_length=1, max_length=MAX_BULK_FILES)]
 
 
+class AssignNewVideoResult(Contract):
+    video_id: Id
+    file_id: Id
+
+
+class BulkFilesResult(Contract):
+    file_ids: list[Id]
+    video_id: Id | None  # The video assigned or created; None when assessing.
+
+
+class KeepOneResult(Contract):
+    kept_file_id: Id
+    rejected_file_ids: list[Id]
+
+
 def _create_video(session: Session, operation_id: str, name: str) -> int:
-    created = videos.create_video(session, c.VideoCreate(operation_id=operation_id, name=name))
-    assert isinstance(created, dict)
-    video_id = created["video_id"]
-    assert isinstance(video_id, int)
-    return video_id
+    command = c.VideoCreate(operation_id=operation_id, name=name)
+    return videos.create_video(session, command).video_id
 
 
 def _assign(
@@ -80,13 +88,15 @@ def _assess(
     )
 
 
-def assign_new_video(session: Session, file_id: int, command: AssignNewVideo) -> JsonValue:
+def assign_new_video(
+    session: Session, file_id: int, command: AssignNewVideo
+) -> AssignNewVideoResult:
     video_id = _create_video(session, command.operation_id, command.name)
     _assign(session, command.operation_id, file_id, command.expected_revision, video_id)
-    return {"video_id": video_id, "file_id": file_id}
+    return AssignNewVideoResult(video_id=video_id, file_id=file_id)
 
 
-def change_files(session: Session, command: BulkFiles) -> JsonValue:
+def change_files(session: Session, command: BulkFiles) -> BulkFilesResult:
     video_id = command.video_id
     match command.action:
         case "assign":
@@ -111,10 +121,10 @@ def change_files(session: Session, command: BulkFiles) -> JsonValue:
             )
         else:
             _assign(session, command.operation_id, item.file_id, item.expected_revision, video_id)
-    return {"file_ids": [item.file_id for item in command.files], "video_id": video_id}
+    return BulkFilesResult(file_ids=[item.file_id for item in command.files], video_id=video_id)
 
 
-def keep_one(session: Session, video_id: int, command: KeepOne) -> JsonValue:
+def keep_one(session: Session, video_id: int, command: KeepOne) -> KeepOneResult:
     """Every listed file must still be an unreviewed file of the video, or nothing changes."""
     decisions: list[tuple[BulkFile, Assessment]] = [
         (command.keep, "kept"),
@@ -128,7 +138,7 @@ def keep_one(session: Session, video_id: int, command: KeepOne) -> JsonValue:
                 {"file_id": file.id},
             )
         _assess(session, command.operation_id, item.file_id, item.expected_revision, assessment)
-    return {
-        "kept_file_id": command.keep.file_id,
-        "rejected_file_ids": [item.file_id for item, _ in decisions[1:]],
-    }
+    return KeepOneResult(
+        kept_file_id=command.keep.file_id,
+        rejected_file_ids=[item.file_id for item, _ in decisions[1:]],
+    )

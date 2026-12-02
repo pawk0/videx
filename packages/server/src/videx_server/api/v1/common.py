@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from videx_contracts import API_PREFIX
+from videx_contracts.errors import ErrorBody, ErrorEnvelope
 from videx_server.auth.credentials import keys_match
 from videx_server.errors import ApiError
 from videx_server.logs import auth_log, client_address
@@ -113,18 +114,18 @@ def error_response(request: Request, error: ApiError) -> Response:
     )
     if renderer is not None and not request.url.path.startswith(API_PREFIX):
         return renderer(request, error)
+    # Built without validation: this runs inside the error handlers, which must not fail.
+    envelope = ErrorEnvelope.model_construct(
+        error=ErrorBody.model_construct(
+            code=error.code,
+            message=error.message,
+            details=error.details,
+            retryable=error.retryable,
+        ),
+        request_id=request_id(request),
+    )
     return JSONResponse(
-        {
-            "error": {
-                "code": error.code,
-                "message": error.message,
-                "details": error.details,
-                "retryable": error.retryable,
-            },
-            "request_id": request_id(request),
-        },
-        status_code=error.status,
-        headers=error.headers,
+        envelope.model_dump(mode="json"), status_code=error.status, headers=error.headers
     )
 
 

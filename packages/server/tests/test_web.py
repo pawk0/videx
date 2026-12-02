@@ -628,3 +628,21 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     last = client.get(back, follow_redirects=False)
     assert last.status_code == 200
     assert "No more videos to compare" in last.text
+
+
+def test_a_browser_form_and_the_api_share_one_receipt(client: TestClient, api: Api) -> None:
+    """The same command keeps one operation kind, so a retry through either one replays."""
+    csrf = sign_in(client)
+    operation_id = str(uuid.uuid4())
+    created = client.post(
+        "/videos",
+        data={"name": "Shared", "operation_id": operation_id, "csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    replay = api.send("POST", "/videos", {"operation_id": operation_id, "name": "Shared"})
+    assert replay.status_code == 200, replay.text
+    assert replay.headers["Idempotency-Replayed"] == "true"
+    ack = replay.json()
+    assert ack["operation_kind"] == "video.create.v1"
+    assert created.headers["location"] == f"/videos/{ack['result']['video_id']}"

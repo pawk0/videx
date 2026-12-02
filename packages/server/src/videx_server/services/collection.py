@@ -5,19 +5,21 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import cast
 
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue
 from sqlalchemy.orm import Session
 
 from videx_contracts.api.previews import (
     CollectionInput,
     CollectionPreviewRequest,
+    CollectionResult,
     CollectionSave,
     Resolution,
 )
 from videx_contracts.wire import canonical_value
 from videx_server.db.models import File
 from videx_server.errors import ApiError, invalid_state
-from videx_server.receipts.store import MutationOutcome, command_digest, run_mutation
+from videx_server.receipts import kinds
+from videx_server.receipts.store import MutationOutcome
 from videx_server.services import queries as q
 from videx_server.services.context import Services, bump
 from videx_server.services.plans import Plan, commit
@@ -26,6 +28,7 @@ from videx_server.services.review import (
     Resolver,
     apply_collection,
     blocked,
+    blockers_json,
     fingerprint_mismatch,
     load_state,
     new_state,
@@ -68,14 +71,16 @@ def plan_collection(
                 status="blocked",
                 proposal={
                     "file_id": target.id,
-                    "blockers": [
-                        blocked(
-                            "fingerprint_mismatch",
-                            "The record's known hash or size differs from the collected "
-                            "fingerprint; fix the manual value first.",
-                            {"file_id": target.id},
-                        )
-                    ],
+                    "blockers": blockers_json(
+                        [
+                            blocked(
+                                "fingerprint_mismatch",
+                                "The record's known hash or size differs from the collected "
+                                "fingerprint; fix the manual value first.",
+                                {"file_id": target.id},
+                            )
+                        ]
+                    ),
                 },
                 state=state_deps,
             )
@@ -111,7 +116,7 @@ def plan_collection(
     }
     status = "needs_resolution" if resolver.unresolved else "ready"
 
-    def apply() -> JsonValue:
+    def apply() -> CollectionResult:
         return _apply(session, target, final, now())
 
     return Plan(
@@ -124,7 +129,9 @@ def plan_collection(
     )
 
 
-def _apply(session: Session, target: File | None, final: FileState, now: datetime) -> JsonValue:
+def _apply(
+    session: Session, target: File | None, final: FileState, now: datetime
+) -> CollectionResult:
     created = target is None
     if target is None:
         target = File(
@@ -140,12 +147,12 @@ def _apply(session: Session, target: File | None, final: FileState, now: datetim
     if changed and not created:
         bump(session, target)
     session.flush()
-    return {"file_id": target.id, "revision": target.revision, "created": created}
+    return CollectionResult(file_id=target.id, revision=target.revision, created=created)
 
 
 def save_unreviewed(
     session: Session, command: CollectionSave, now: Callable[[], datetime]
-) -> JsonValue:
+) -> BaseModel:
     """Collection without a token: all supplied changes, or none if review is needed."""
     plan = plan_collection(session, command.collection(), None, [], now)
     if plan.status != "ready" or plan.apply is None:
@@ -196,14 +203,11 @@ def planner_from_claims(
     return planner
 
 
-SAVE_KIND = "collection.save.v1"
-
-
 def save(services: Services, command: CollectionSave) -> MutationOutcome:
     """Save one collected file: directly, or as the reviewed preview its token names."""
     token = command.preview_token
 
-    def apply(session: Session) -> JsonValue:
+    def apply(session: Session) -> BaseModel:
         if token is None:
             return save_unreviewed(session, command, services.now)
         planner = planner_from_claims(services.now)
@@ -214,10 +218,4 @@ def save(services: Services, command: CollectionSave) -> MutationOutcome:
 
         return commit(services.signer, session, token, "collection", services.now(), checked)
 
-    return run_mutation(
-        services.database,
-        operation_id=command.operation_id,
-        kind=SAVE_KIND,
-        digest=command_digest(SAVE_KIND, {}, command),
-        apply=apply,
-    )
+    return services.mutate(kinds.COLLECTION_SAVE, {}, command, apply)

@@ -155,11 +155,10 @@ def filter_files[*Ts](
         stmt = stmt.where(File.video_id.is_not(None))
     if assessment is not None:
         stmt = stmt.where(File.assessment == assessment)
-    is_provisional = or_(File.full_hash.is_(None), File.byte_size.is_(None))
     if provisional is True:
-        stmt = stmt.where(is_provisional)
+        stmt = stmt.where(File.is_provisional)
     elif provisional is False:
-        stmt = stmt.where(~is_provisional)
+        stmt = stmt.where(~File.is_provisional)
     if origin_id is not None:
         stmt = stmt.where(
             exists().where(FileOrigin.file_id == File.id, FileOrigin.origin_id == origin_id)
