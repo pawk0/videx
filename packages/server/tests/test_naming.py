@@ -41,6 +41,9 @@ def name(
         (1080, 1080, set()),
         (1440, 1000, set()),  # 4:3 entries get no cropped shortcut
         (640, 300, {"360p"}),
+        (873, 480, {"480p"}),  # 720x480 at the ITU 40:33 ratio
+        (655, 480, {"480p"}),  # 720x480 at the ITU 10:11 ratio
+        (720, 480, set()),  # NTSC without its pixel aspect ratio applied
         (1024, 576, {"576p"}),
         (768, 576, {"576p"}),
         (1024, 430, {"576p"}),

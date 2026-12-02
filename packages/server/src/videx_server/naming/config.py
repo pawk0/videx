@@ -54,9 +54,12 @@ DEFAULT_NAMING = NamingConfig(
     tolerance=0.02,
     resolutions=(
         ResolutionBucket("360p", ((640, 360),), (640, 360), "360i"),
-        ResolutionBucket("480p", ((854, 480), (640, 480)), (854, 480), "480i"),
-        # 1048 and 786: 720-wide PAL with the ITU (16:11, 12:11) or DV pixel aspect ratios,
-        # which include the picture's padding columns.
+        # The last two sizes of 480p and 576p: 720-wide NTSC at the ITU pixel aspect ratios
+        # (40:33, 10:11), and 720-wide PAL at the ITU (16:11, 12:11) or DV ratios. They keep
+        # the padding columns around the 704-wide picture.
+        ResolutionBucket(
+            "480p", ((854, 480), (640, 480), (873, 480), (655, 480)), (854, 480), "480i"
+        ),
         ResolutionBucket(
             "576p", ((1024, 576), (768, 576), (1048, 576), (786, 576)), (1024, 576), "576i"
         ),
