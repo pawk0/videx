@@ -286,11 +286,17 @@ def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Ap
         filenames=["Sunset Over Lake [1080p].mkv"],
         video_id=video,
     )["file_id"]
-    loose = api.mutate("POST", "/files", filenames=["sunset over lake [720p].mp4"])["file_id"]
+    loose = api.mutate(
+        "POST",
+        "/files",
+        filenames=["sunset over lake [720p].mp4"],
+        technical=technical(codec="h264", width=1280, height=720),  # Same duration.
+    )["file_id"]
     csrf = sign_in(client)
 
     page = client.get(f"/files/{loose}").text
     assert "Identify this file" in page
+    assert "<td>similar to the video title, similar to a known filename, same duration</td>" in page
     assert f'<a href="/videos/{video}">v{video}</a>' in page  # Number in its own column.
     assert 'value="sunset over lake"' in page  # Suggested new-video name, tags removed.
     # Links to the collector carry only catalog file numbers: play this file, or watch it
