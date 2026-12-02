@@ -1,5 +1,4 @@
 import gc
-import time
 from pathlib import Path
 from typing import cast
 
@@ -7,8 +6,9 @@ import pytest
 from keyring.backends.fail import Keyring
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QLineEdit, QMessageBox
 
+from qt_helpers import make_window, wait_until
 from videx_collector import app
 from videx_collector.client import UncertainOutcome, VidexClient
 from videx_collector.credentials import KeyStore
@@ -25,17 +25,17 @@ from videx_collector.ui.main_window import (
 )
 from videx_contracts.common import Fingerprint
 
+pytestmark = pytest.mark.usefixtures("qapp")
+
 
 def test_entry_point_is_importable() -> None:
     assert callable(app.main)
 
 
 def test_main_window_lists_selected_files(tmp_path: Path) -> None:
-    _ = QApplication.instance() or QApplication([])
     (tmp_path / "a.mkv").write_bytes(b"1")
     (tmp_path / "skip.txt").write_bytes(b"1")
-    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
-    window = MainWindow(KeyStore(backend=Keyring()), settings)
+    window = make_window(tmp_path)
     window.add_paths([tmp_path])
     assert window.table.rowCount() == 1
     cell = window.table.item(0, 0)
@@ -46,7 +46,6 @@ def test_main_window_lists_selected_files(tmp_path: Path) -> None:
 
 
 def test_settings_dialog_shows_saved_key_masked() -> None:
-    _ = QApplication.instance() or QApplication([])
     keys = KeyStore(backend=Keyring())
     empty = SettingsDialog(None, "http://127.0.0.1:8000/", "", keys)
     assert empty.key.text() == ""
@@ -57,23 +56,18 @@ def test_settings_dialog_shows_saved_key_masked() -> None:
 
 
 def test_background_task_results_reach_the_ui_after_garbage_collection() -> None:
-    qt = QApplication.instance() or QApplication([])
     delivered: list[object] = []
     for i in range(20):
         _ = tasks.start(lambda _report, i=i: i, delivered.append, delivered.append)
-        _ = gc.collect()
-    deadline = time.monotonic() + 5
-    while len(delivered) < 20 and time.monotonic() < deadline:
-        qt.processEvents()
-        _ = gc.collect()
-        time.sleep(0.01)
+    # One full collection while the results are still queued is the case that matters;
+    # collecting on every turn of the wait made this test take seconds in a full run.
+    _ = gc.collect()
+    wait_until(lambda: len(delivered) == 20)
     assert sorted(delivered, key=str) == sorted(range(20), key=str)
 
 
 def test_batch_origin_is_validated_and_omits_empty_label(tmp_path: Path) -> None:
-    _ = QApplication.instance() or QApplication([])
-    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
-    window = MainWindow(KeyStore(backend=Keyring()), settings)
+    window = make_window(tmp_path)
     assert window.batch_origins() == []
     window.origin_kind.setCurrentIndex(window.origin_kind.findData("url"))
     window.origin_value.setText("  not a url ")
@@ -88,12 +82,6 @@ def test_batch_origin_is_validated_and_omits_empty_label(tmp_path: Path) -> None
     window.origin_label.setText("Page")
     [origin] = window.batch_origins()
     assert origin.origin.label == "Page" and not origin.associate_filename
-
-
-def make_window(tmp_path: Path) -> MainWindow:
-    _ = QApplication.instance() or QApplication([])
-    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
-    return MainWindow(KeyStore(backend=Keyring()), settings)
 
 
 def test_sorted_rows_still_map_to_their_files(tmp_path: Path) -> None:
@@ -167,7 +155,6 @@ def test_fit_columns_resizes_to_contents(tmp_path: Path) -> None:
 def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _ = QApplication.instance() or QApplication([])
     gone, changed = tmp_path / "gone.mkv", tmp_path / "changed.mkv"
     for path in (gone, changed):
         path.write_bytes(b"1")
@@ -208,16 +195,12 @@ class DownClient:
 
 
 def test_rename_dialog_applies_worker_results_to_its_own_rows(tmp_path: Path) -> None:
-    qt = QApplication.instance() or QApplication([])
     path = tmp_path / "a.mkv"
     path.write_bytes(b"1")
     fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
     original = RenameItem(path, 1, HashResult(fingerprint, LocalSnapshot.of(path)))
     dialog = RenameDialog(None, cast(VidexClient, DownClient()), [original])
-    deadline = time.monotonic() + 5
-    while dialog.busy and time.monotonic() < deadline:
-        qt.processEvents()
-        time.sleep(0.01)
+    wait_until(lambda: not dialog.busy)
     [shown] = dialog.items
     assert shown is not original and original.state == "new"  # The worker had a copy.
     assert shown.state == "failed" and "down" in shown.message
@@ -228,10 +211,8 @@ def test_reread_option_reaches_the_collect_job(tmp_path: Path) -> None:
     from videx_collector.cache import HashCache
 
     assert make_window(tmp_path).reread.isHidden()  # No cache: nothing to re-read.
-    _ = QApplication.instance() or QApplication([])
-    settings = QSettings(str(tmp_path / "ui2.ini"), QSettings.Format.IniFormat)
     cache = HashCache(tmp_path / "cache.sqlite3")
-    window = MainWindow(KeyStore(backend=Keyring()), settings, cache=cache)
+    window = make_window(tmp_path, "ui2.ini", cache)
     assert not window.reread.isHidden() and not window.reread.isChecked()
     (tmp_path / "a.mkv").write_bytes(b"1")
     window.add_paths([tmp_path / "a.mkv"])
