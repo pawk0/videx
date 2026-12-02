@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import cast, override
 
 from PySide6.QtCore import Qt
@@ -9,11 +10,14 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -22,7 +26,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from videx_collector import links
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient, normalize_base_url
+from videx_collector.comparing import DEFAULT_ARGUMENTS, CompareSettings, compare_argv
 from videx_collector.credentials import KeyStore
 from videx_collector.renaming import RenameItem, preview_item, report_pending, run_batch
 from videx_collector.ui import tasks
@@ -30,10 +36,18 @@ from videx_contracts.api.previews import Conflict, Resolution
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, parent: QWidget | None, url: str, ffprobe: str, keys: KeyStore) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None,
+        url: str,
+        ffprobe: str,
+        keys: KeyStore,
+        compare: CompareSettings | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Collector settings")
         self.keys = keys
+        compare = compare or CompareSettings()
         self.url = QLineEdit(url)
         self.url.setPlaceholderText("https://videx.example.lan or http://192.168.1.10:8000")
         # Show the saved key masked so the field does not look empty; it is only
@@ -61,6 +75,7 @@ class SettingsDialog(QDialog):
         form.addRow("Server URL", self.url)
         form.addRow("API key", self.key)
         form.addRow("ffprobe path", self.ffprobe)
+        comparing = self._compare_group(compare)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
@@ -73,7 +88,109 @@ class SettingsDialog(QDialog):
         row.addWidget(test)
         row.addWidget(self.test_result, 1)
         layout.addLayout(row)
+        layout.addWidget(comparing)
         layout.addWidget(buttons)
+
+    def _compare_group(self, compare: CompareSettings) -> QGroupBox:
+        """Viewer, library folders, and catalog links (docs/DESIGN.md "Comparing local copies")."""
+        self.compare_program = QLineEdit(compare.program)
+        self.compare_program.setPlaceholderText("video-compare on PATH")
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self._browse_program)
+        program = QHBoxLayout()
+        program.addWidget(self.compare_program, 1)
+        program.addWidget(browse)
+        self.compare_arguments = QLineEdit(compare.arguments)
+        self.compare_arguments.setPlaceholderText(DEFAULT_ARGUMENTS)
+        self.compare_arguments.setToolTip(
+            "{left} and {right} become the two files' paths. Use double quotes around an "
+            "argument with spaces. For example: -m hstack {left} {right}"
+        )
+        self.folders = QListWidget()
+        self.folders.addItems(compare.folders)
+        self.folders.setMaximumHeight(110)
+        self.folders.setToolTip(
+            "Where catalog links look for files, including subfolders. Only names and sizes "
+            "are read; nothing is remembered."
+        )
+        add_folder = QPushButton("Add…")
+        add_folder.clicked.connect(self._add_folder)
+        remove_folder = QPushButton("Remove")
+        remove_folder.clicked.connect(self._remove_folder)
+        folder_buttons = QVBoxLayout()
+        folder_buttons.addWidget(add_folder)
+        folder_buttons.addWidget(remove_folder)
+        folder_buttons.addStretch(1)
+        folders = QHBoxLayout()
+        folders.addWidget(self.folders, 1)
+        folders.addLayout(folder_buttons)
+        form = QFormLayout()
+        form.addRow("Viewer program", program)
+        form.addRow("Arguments", self.compare_arguments)
+        form.addRow("Library folders", folders)
+        self.links_status = QLabel()
+        self.links_status.setWordWrap(True)
+        self.links_button = QPushButton()
+        self.links_button.clicked.connect(self._toggle_links)
+        if links.can_register():
+            row = QHBoxLayout()
+            row.addWidget(self.links_status, 1)
+            row.addWidget(self.links_button)
+            form.addRow("Catalog links", row)
+            self._show_links()
+        group = QGroupBox("Comparing")
+        group.setLayout(form)
+        return group
+
+    def compare_settings(self) -> CompareSettings:
+        return CompareSettings(
+            self.compare_program.text().strip(),
+            self.compare_arguments.text().strip(),
+            [item.text() for i in range(self.folders.count()) if (item := self.folders.item(i))],
+        )
+
+    def _browse_program(self) -> None:
+        name, _ = QFileDialog.getOpenFileName(
+            self, "Comparison viewer", self.compare_program.text()
+        )
+        if name:
+            self.compare_program.setText(str(Path(name)))
+
+    def _add_folder(self) -> None:
+        name = QFileDialog.getExistingDirectory(self, "Library folder")
+        if not name:
+            return
+        folder = str(Path(name))
+        current = self.compare_settings().folders
+        if folder not in current:
+            self.folders.addItem(folder)
+
+    def _remove_folder(self) -> None:
+        for item in self.folders.selectedItems():
+            _ = self.folders.takeItem(self.folders.row(item))
+
+    def _show_links(self) -> None:
+        registered = links.registered_command()
+        if registered == links.handler_command():
+            self.links_status.setText("“Watch” links in the catalog open in this collector.")
+            self.links_button.setText("Stop opening links")
+        else:
+            self.links_status.setText(
+                "Not set up. “Watch” links in the catalog need this collector to open them."
+                if registered is None
+                else "Set up for another copy of the collector."
+            )
+            self.links_button.setText("Open links here")
+
+    def _toggle_links(self) -> None:
+        try:
+            if links.registered_command() == links.handler_command():
+                links.unregister()
+            else:
+                links.register(links.handler_command())
+        except OSError as exc:
+            QMessageBox.warning(self, "Settings", f"Could not change the link setting: {exc}")
+        self._show_links()
 
     def _key(self) -> str | None:
         return self.key.text().strip() or self.keys.load()
@@ -107,6 +224,12 @@ class SettingsDialog(QDialog):
             normalize_base_url(self.url.text())
         except ValueError as exc:
             QMessageBox.warning(self, "Settings", str(exc))
+            return
+        compare = self.compare_settings()
+        try:
+            _ = compare_argv(compare.program, compare.arguments, Path("a"), Path("b"))
+        except ValueError as exc:
+            QMessageBox.warning(self, "Settings", f"Comparing: {exc}.")
             return
         new_key = self.key.text().strip()
         if new_key and new_key != self.saved_key:

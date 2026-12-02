@@ -69,6 +69,11 @@
       <tr><th>Duration</th>{% for f in compare.files %}<td>{{ f.technical.duration_us | short_duration }}</td>{% endfor %}</tr>
       <tr><th>Size</th>{% for f in compare.files %}<td class="{{ 'best' if 'size' in best[f.id] }}">{{ f.fingerprint.byte_size | short_size }}{% if 'size' in best[f.id] %} ▲{% endif %}</td>{% endfor %}</tr>
       <tr><th>Flaws</th>{% for f in compare.files %}<td class="wrap">{{ f.flaws or "—" }}</td>{% endfor %}</tr>
+      <tr><th>Watch</th>
+        {% for f in compare.files %}
+        <td>{% for other in compare.watch.get(f.id, []) %}<a class="small" href="videx-collector://compare?left={{ other }}&amp;right={{ f.id }}" title="Opens #{{ other }} (left) and #{{ f.id }} (right) side by side in the Videx Collector on this computer">▶ beside #{{ other }}</a>{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</td>
+        {% endfor %}
+      </tr>
       <tr><th>Decide</th>
         {% for f in compare.files %}
         <td>
@@ -105,6 +110,7 @@
     </tbody>
   </table>
   </div>
+  <p class="muted small">“Watch” opens two files side by side in the Videx Collector on this computer, which looks for them in its library folders. Turn it on under Comparing in the collector's Settings.</p>
   {% if compare.accepted %}
   <p class="muted small">“Keep …, reject …” opens a preview of every status change before anything is saved. To keep both, set the new file's assessment on its own page.</p>
   {% else %}

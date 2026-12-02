@@ -2,7 +2,7 @@
 
 Status: agreed high-level design; implementation details remain to be worked out.
 
-Last updated: 2026-11-21
+Last updated: 2026-12-02
 
 ## Purpose
 
@@ -101,8 +101,8 @@ All application-level backup features are deferred, including a dedicated backup
 
 - Personal use, without public contributions or moderation.
 - Video information is entered manually, either ahead of time or while identifying a file.
-- Only explicitly selected files or folders are examined. Subfolders are included only when the user enables that option. No background folder watching or automatic library discovery.
-- No persistent file paths, disk inventory, or flag recording whether a local copy still exists.
+- Only explicitly selected files or folders are examined. Subfolders are included only when the user enables that option. No background folder watching or automatic library discovery. The one exception is a comparison request, which lists the collector's configured library folders on demand without reading any file (see [Comparing local copies](#comparing-local-copies)).
+- No persistent file paths, disk inventory, or flag recording whether a local copy still exists, in the catalog or on the collector's computer. The collector's library-folder setting names where to search; it is not a record of files.
 - Deleting a file from disk does not remove its catalog record.
 - Encoding and downloading happen outside Videx. Videx records their results and relationships.
 - Automatic metadata imports and external integrations are deferred.
@@ -437,6 +437,25 @@ The collector can move selected local copies of rejected files to the system tra
 5. Move it to the trash, never delete it permanently.
 
 This is a local action only. Nothing is reported to the server: the catalog keeps the file record, its rejected assessment, and its history, as for any file deleted from disk.
+
+## Comparing local copies
+
+Choosing between versions of a video often means watching them side by side. Videx does not play video itself: the collector starts an external comparison viewer, such as [video-compare](https://github.com/pixop/video-compare), with two local copies. Nothing in a comparison changes the catalog or any file; the decision is made afterwards with the usual assessment actions.
+
+- **Compare command.** Collector settings hold the viewer program and its arguments. The program defaults to `video-compare` found on the system path, and the arguments to `{left} {right}`. Arguments are split like a command line, with double quotes keeping spaces together; every `{left}` and `{right}` is replaced by one local path, and both must appear. The program is started directly, never through a shell, so any viewer taking two paths on its command line works.
+- **From the collector list.** Select exactly two files and choose Compare. The first in list order is shown on the left. The files need not have been collected.
+- **From the catalog.** The Compare panel on a video page offers, for each unreviewed file, a link to watch it beside each accepted file, or beside the other unreviewed files when none is accepted. The link has the form `videx-collector://compare?left=12&right=34`: it carries only catalog file numbers, never paths. On Windows, the collector registers itself as the handler for these links from its settings, for the current user only and without administrator rights. A click reaches the running collector, or starts one.
+
+Paths are not stored, so each request from the catalog looks for the two local copies again:
+
+1. A file in the collector's current list that was saved as, or exactly matched, that catalog file, and whose filesystem snapshot still matches, is used directly.
+2. Otherwise the collector reads the file record from the server and lists the library folders configured in its settings, including subfolders, without reading any file's contents. A candidate is a video file with exactly the record's byte size whose name either carries a valid identity tag with a hash prefix that starts the record's full hash, or equals one of the record's encountered filenames, ignoring letter case. The video number in the tag is ignored, since a video merge can leave it stale.
+3. When the [hash cache](#identification-workflow) knows a candidate as it is now, its fingerprint decides: an equal hash confirms the candidate and a different hash excludes it. Other candidates are unconfirmed; comparing never hashes a file, because watching changes nothing.
+4. The best candidate is used: confirmed before unconfirmed, then a tag match before a filename match. Confirmed candidates share the same bytes, so any of them will do; when several unconfirmed ones are equally good, the user chooses among them. When none is found, the user may select the file; a size that differs from the record is shown before it is used.
+
+The collector says when it uses an unconfirmed match, so a decision is not mistaken for one made on verified bytes.
+
+Any web page can open such a link. The collector accepts only two different positive file numbers from it, never a program, argument, or path, and the only thing it starts is the configured viewer. A lookup reads two file records and lists folders; it saves, renames, moves, and reports nothing. The folder list and every lookup stay on the collector's computer. Found paths are not remembered between requests, and folders are not watched or indexed.
 
 ## Catalog views
 
