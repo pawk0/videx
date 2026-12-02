@@ -3,6 +3,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from server_helpers import (
@@ -17,6 +18,7 @@ from server_helpers import (
 )
 from videx_server.app import build_services, create_app
 from videx_server.services.context import Services
+from videx_server.web.routes import local_path, see_other
 
 
 def csrf_from(html: str) -> str:
@@ -646,3 +648,35 @@ def test_a_browser_form_and_the_api_share_one_receipt(client: TestClient, api: A
     ack = replay.json()
     assert ack["operation_kind"] == "video.create.v1"
     assert created.headers["location"] == f"/videos/{ack['result']['video_id']}"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["/files", "/videos/3?queue=compare&advance=1", "/files?q=a%2Fb#compare"],
+)
+def test_local_path_keeps_paths_on_this_site(value: str) -> None:
+    assert local_path(value, "/default") == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "",
+        "files",
+        "https://evil.example/",
+        "javascript:alert(1)",
+        "//evil.example/",
+        "///evil.example/",
+        "/\\evil.example/",
+        "/\t/evil.example/",
+        "/\n/evil.example/",
+    ],
+)
+def test_local_path_refuses_anything_that_could_leave_the_site(value: str | None) -> None:
+    assert local_path(value, "/default") == "/default"
+
+
+def test_see_other_only_redirects_on_this_site() -> None:
+    assert see_other("/videos/1").headers["location"] == "/videos/1"
+    assert see_other("//evil.example/").headers["location"] == "/"

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, ClassVar, Self, cast, override
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -276,13 +276,23 @@ def render(
 
 
 def see_other(location: str) -> RedirectResponse:
-    return RedirectResponse(location, status_code=303)
+    """A 303 to a path on this site (home if ``location`` would lead anywhere else)."""
+    return RedirectResponse(local_path(location, "/"), status_code=303)
 
 
-def safe_back(value: str | None, default: str) -> str:
-    if value and value.startswith("/") and not value.startswith("//"):
-        return value
-    return default
+def local_path(value: str | None, default: str) -> str:
+    """``value`` when it is a path on this site, else ``default``.
+
+    Redirects and Back links take their target from form fields, so it must not lead
+    off-site. Browsers read a backslash as a slash and drop tabs and newlines, and treat
+    "//host" and "///host" as another host, so any of those, a scheme or a host is refused.
+    """
+    if not value or "\\" in value or any(ch < " " or ch == "\x7f" for ch in value):
+        return default
+    parts = urlsplit(value)
+    if parts.scheme or parts.netloc or not value.startswith("/") or value.startswith("//"):
+        return default
+    return value
 
 
 async def mutate(
@@ -1092,7 +1102,7 @@ async def file_unassign(request: Request, video_id: int, file_id: int) -> Respon
         command,
         lambda session: files.edit_file(session, file_id, command),
     )
-    return see_other(safe_back(form.get("back"), f"/videos/{video_id}"))
+    return see_other(local_path(form.get("back"), f"/videos/{video_id}"))
 
 
 @router.post("/files/{file_id}/assign-new")
@@ -1176,7 +1186,7 @@ async def file_assessment(request: Request, file_id: int) -> Response:
         command,
         lambda session: files.set_assessment(session, file_id, command),
     )
-    return see_other(safe_back(form.get("back"), f"/files/{file_id}"))
+    return see_other(local_path(form.get("back"), f"/files/{file_id}"))
 
 
 @router.post("/files/{file_id}/filenames")
@@ -1267,7 +1277,7 @@ async def files_bulk(request: Request) -> Response:
     created = outcome.result(bulk.BulkFilesResult).video_id
     if command.action == "assign_new" and created is not None:
         return see_other(f"/videos/{created}")
-    return see_other(safe_back(form.get("back"), "/files"))
+    return see_other(local_path(form.get("back"), "/files"))
 
 
 @router.post("/videos/{video_id}/keep")
@@ -1285,7 +1295,7 @@ async def video_keep_one(request: Request, video_id: int) -> Response:
         command,
         lambda session: bulk.keep_one(session, video_id, command),
     )
-    return see_other(safe_back(form.get("back"), f"/videos/{video_id}"))
+    return see_other(local_path(form.get("back"), f"/videos/{video_id}"))
 
 
 # ---------------------------------------------------------------- record pickers
@@ -1449,7 +1459,7 @@ async def action_preview(request: Request) -> Response:
         actions.request_parameters(body),
         [canonical_value(r) for r in body.resolutions],
     )
-    back = safe_back(form.get("back"), "/files")
+    back = local_path(form.get("back"), "/files")
     return render(
         request,
         "preview.html",
@@ -1483,7 +1493,7 @@ async def action_commit(request: Request) -> Response:
     if action == "merge_video":
         # The page the merge started from belonged to the removed video.
         return see_other(f"/videos/{outcome.result(p.VideoMergeResult).survivor_video_id}")
-    return see_other(safe_back(form.get("back"), "/files"))
+    return see_other(local_path(form.get("back"), "/files"))
 
 
 # ---------------------------------------------------------------- errors and installation
