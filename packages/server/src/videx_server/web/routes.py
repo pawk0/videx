@@ -1014,8 +1014,9 @@ async def file_page(request: Request, file_id: int) -> Response:
             video_names = q.video_names(session, suggested_videos)
             counts = q.file_counts(session, suggested_videos)
             # Files of each suggested video to watch this one beside in the collector
-            # (docs/DESIGN.md "Comparing local copies").
-            watch = q.files_to_watch(session, suggested_videos, actions.ACCEPTED)
+            # (docs/DESIGN.md "Comparing local copies"): its accepted ones, or its unreviewed
+            # ones. Rejected and superseded files are often deleted, so they are never offered.
+            watch = q.files_to_watch(session, suggested_videos, actions.ACCEPTED, ["unreviewed"])
             file_names = q.first_filenames(session, suggested_files)
             for suggestion in suggestions:
                 if suggestion.kind == "video":

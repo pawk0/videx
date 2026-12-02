@@ -99,26 +99,25 @@ def file_counts(session: Session, video_ids: Iterable[int]) -> dict[int, int]:
 
 
 def files_to_watch(
-    session: Session, video_ids: Iterable[int], accepted: Iterable[str]
+    session: Session, video_ids: Iterable[int], preferred: Iterable[str], fallback: Iterable[str]
 ) -> dict[int, list[int]]:
-    """Each video's files with an ``accepted`` assessment, or all its files when it has none
-    of those, in ID order and in one query; every requested ID is a key."""
+    """Each video's files with a ``preferred`` assessment, or with a ``fallback`` one when it
+    has none of those; files with any other assessment never. In ID order and in one query;
+    every requested ID is a key."""
     ids = sorted(set(video_ids))
-    wanted = set(accepted)
-    every: dict[int, list[int]] = {v: [] for v in ids}
+    first, second = set(preferred), set(fallback)
     chosen: dict[int, list[int]] = {v: [] for v in ids}
+    spare: dict[int, list[int]] = {v: [] for v in ids}
     if ids:
         for video_id, file_id, assessment in session.execute(
             select(File.video_id, File.id, File.assessment)
-            .where(File.video_id.in_(ids))
+            .where(File.video_id.in_(ids), File.assessment.in_(sorted(first | second)))
             .order_by(File.id)
         ):
             if video_id is None:
                 continue
-            every[video_id].append(file_id)
-            if assessment in wanted:
-                chosen[video_id].append(file_id)
-    return {v: chosen[v] or every[v] for v in ids}
+            (chosen if assessment in first else spare)[video_id].append(file_id)
+    return {v: chosen[v] or spare[v] for v in ids}
 
 
 def parent_ids_of(session: Session, file_id: int) -> list[int]:

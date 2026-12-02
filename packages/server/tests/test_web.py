@@ -232,7 +232,7 @@ def test_origin_forms_edit_correct_and_link_names(client: TestClient, api: Api) 
     assert corrected["filenames"] == ["b.mkv"]
 
 
-def test_unidentified_file_is_watched_beside_accepted_files_of_a_match(
+def test_unidentified_file_is_watched_beside_files_a_match_keeps(
     client: TestClient, api: Api
 ) -> None:
     def add(video: int, n: int, assessment: str) -> int:
@@ -246,24 +246,34 @@ def test_unidentified_file_is_watched_beside_accepted_files_of_a_match(
         )["file_id"]
 
     video = api.mutate("POST", "/videos", name="Harbor Lights")["video_id"]
-    kept, rejected = add(video, 1, "kept"), add(video, 2, "rejected")
+    kept, fresh = add(video, 1, "kept"), add(video, 2, "unreviewed")
+    add(video, 3, "rejected")
+    add(video, 4, "superseded")
     loose = api.mutate("POST", "/files", filenames=["harbor lights.mp4"])["file_id"]
     sign_in(client)
 
-    page = client.get(f"/files/{loose}").text
-    assert f"videx-collector://compare?left={kept}&amp;right={loose}" in page
-    assert f"?left={rejected}&amp;" not in page
+    def watched() -> list[int]:
+        page = client.get(f"/files/{loose}").text
+        return [int(n) for n in re.findall(rf"compare\?left=(\d+)&amp;right={loose}\"", page)]
 
-    # With nothing accepted any more, every file of the video is offered.
+    # Accepted files only, while the video has any.
+    assert watched() == [kept]
+
+    # Then its unreviewed files; rejected and superseded ones are often deleted, so never.
     api.mutate(
         "POST",
         f"/files/{kept}/assessment",
         expected_revision=api.file(kept)["revision"],
         assessment="rejected",
     )
-    page = client.get(f"/files/{loose}").text
-    for other in (kept, rejected):
-        assert f"videx-collector://compare?left={other}&amp;right={loose}" in page
+    assert watched() == [fresh]
+    api.mutate(
+        "POST",
+        f"/files/{fresh}/assessment",
+        expected_revision=api.file(fresh)["revision"],
+        assessment="superseded",
+    )
+    assert watched() == []
 
 
 def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Api) -> None:
