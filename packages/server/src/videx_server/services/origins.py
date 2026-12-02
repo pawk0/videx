@@ -15,6 +15,7 @@ from videx_contracts.api.commands import (
     OriginEdit,
     OriginFilenames,
     OriginRemove,
+    OriginResult,
 )
 from videx_contracts.common import OriginInput
 from videx_server.db.models import (
@@ -133,8 +134,8 @@ def _file(session: Session, file_id: int, expected_revision: int) -> File:
     return record
 
 
-def _result(record: File, origin_id: int) -> JsonValue:
-    return {"file_id": record.id, "revision": record.revision, "origin_id": origin_id}
+def _result(record: File, origin_id: int) -> OriginResult:
+    return OriginResult(file_id=record.id, revision=record.revision, origin_id=origin_id)
 
 
 def _require_association(session: Session, file_id: int, origin_id: int) -> FileOrigin:
@@ -144,7 +145,9 @@ def _require_association(session: Session, file_id: int, origin_id: int) -> File
     return assoc
 
 
-def attach(session: Session, file_id: int, command: FileOriginAttach, now: datetime) -> JsonValue:
+def attach(
+    session: Session, file_id: int, command: FileOriginAttach, now: datetime
+) -> OriginResult:
     record = _file(session, file_id, command.expected_revision)
     changed = attach_file_origin(session, file_id, command.origin, now)
     locator = q.get_or_create_origin(session, command.origin.kind, command.origin.value)
@@ -154,7 +157,7 @@ def attach(session: Session, file_id: int, command: FileOriginAttach, now: datet
     return _result(record, locator.id)
 
 
-def edit(session: Session, file_id: int, origin_id: int, command: OriginEdit) -> JsonValue:
+def edit(session: Session, file_id: int, origin_id: int, command: OriginEdit) -> OriginResult:
     record = _file(session, file_id, command.expected_revision)
     assoc = _require_association(session, file_id, origin_id)
     changed = False
@@ -170,7 +173,7 @@ def edit(session: Session, file_id: int, origin_id: int, command: OriginEdit) ->
     return _result(record, origin_id)
 
 
-def correct(session: Session, file_id: int, origin_id: int, command: OriginCorrect) -> JsonValue:
+def correct(session: Session, file_id: int, origin_id: int, command: OriginCorrect) -> OriginResult:
     record = _file(session, file_id, command.expected_revision)
     source = _require_association(session, file_id, origin_id)
     destination = q.get_or_create_origin(
@@ -216,7 +219,7 @@ def correct(session: Session, file_id: int, origin_id: int, command: OriginCorre
     return _result(record, destination.id)
 
 
-def remove(session: Session, file_id: int, origin_id: int, command: OriginRemove) -> JsonValue:
+def remove(session: Session, file_id: int, origin_id: int, command: OriginRemove) -> OriginResult:
     record = _file(session, file_id, command.expected_revision)
     assoc = _require_association(session, file_id, origin_id)
     session.execute(
@@ -234,7 +237,7 @@ def remove(session: Session, file_id: int, origin_id: int, command: OriginRemove
 
 def change_filenames(
     session: Session, file_id: int, origin_id: int, command: OriginFilenames
-) -> JsonValue:
+) -> OriginResult:
     record = _file(session, file_id, command.expected_revision)
     _require_association(session, file_id, origin_id)
     changed = link_names(session, file_id, origin_id, command.add)

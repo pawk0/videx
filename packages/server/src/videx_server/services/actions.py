@@ -12,18 +12,25 @@ from videx_contracts.api.previews import (
     ACTION_KINDS,
     ActionCommit,
     ActionPreviewRequest,
+    Blocker,
+    ChangedFile,
     CompleteFingerprintParams,
     CorrectFingerprintParams,
+    FingerprintResult,
     KeepEncodeParams,
     MergeParams,
+    MergeResult,
+    RelatedFileRevision,
     ReplaceParams,
     Resolution,
+    StatusChangeResult,
 )
+from videx_contracts.common import Assessment
 from videx_contracts.wire import canonical_value
 from videx_server.db.models import File, FileParent, RenameEvent
 from videx_server.errors import ApiError, invalid_state, validation_error
 from videx_server.previews.tokens import peek_payload
-from videx_server.receipts.store import MutationOutcome, command_digest, run_mutation
+from videx_server.receipts.store import MutationOutcome
 from videx_server.services import graph
 from videx_server.services import queries as q
 from videx_server.services.collection import merge_required
@@ -34,6 +41,7 @@ from videx_server.services.review import (
     Resolver,
     apply_collection,
     blocked,
+    blockers_json,
     fingerprint_mismatch,
     json_list,
     load_state,
@@ -57,14 +65,16 @@ def _file_state(file: File) -> dict[str, JsonValue]:
     }
 
 
-def _changes_result(session: Session, files: list[File]) -> JsonValue:
+def _changes_result(session: Session, files: list[File]) -> StatusChangeResult:
     session.flush()
-    return {
-        "changed_files": [
-            {"file_id": f.id, "revision": f.revision, "assessment": f.assessment}
+    return StatusChangeResult(
+        changed_files=[
+            ChangedFile(
+                file_id=f.id, revision=f.revision, assessment=cast(Assessment, f.assessment)
+            )
             for f in sorted(files, key=lambda f: f.id)
         ]
-    }
+    )
 
 
 def _set_statuses(session: Session, changes: list[tuple[File, str]]) -> list[File]:
@@ -154,7 +164,7 @@ def plan_replace(session: Session, params: ReplaceParams) -> Plan:
         "blockers": [],
     }
 
-    def apply() -> JsonValue:
+    def apply() -> StatusChangeResult:
         changed = _set_statuses(session, [(files[fid], s) for fid, s in sorted(final.items())])
         return _changes_result(session, changed)
 
@@ -185,7 +195,7 @@ def plan_keep_encode(session: Session, params: KeepEncodeParams) -> Plan:
         if f.assessment != s
     ]
 
-    def apply() -> JsonValue:
+    def apply() -> StatusChangeResult:
         return _changes_result(session, _set_statuses(session, plan_final))
 
     return Plan(
@@ -227,7 +237,7 @@ def plan_correct(session: Session, params: CorrectFingerprintParams) -> Plan:
     before = _fp(file)
     after = cast(dict[str, JsonValue], new.model_dump(mode="json"))
 
-    def apply() -> JsonValue:
+    def apply() -> FingerprintResult:
         file.hash_algorithm, file.full_hash, file.byte_size = (
             new.hash_algorithm,
             new.full_hash,
@@ -235,7 +245,7 @@ def plan_correct(session: Session, params: CorrectFingerprintParams) -> Plan:
         )
         bump(session, file)
         session.flush()
-        return {"file_id": file.id, "revision": file.revision}
+        return FingerprintResult(file_id=file.id, revision=file.revision)
 
     return Plan(
         action="correct_fingerprint",
@@ -264,7 +274,7 @@ def plan_complete(session: Session, params: CompleteFingerprintParams) -> Plan:
     before = _fp(file)
     after = cast(dict[str, JsonValue], new.model_dump(mode="json"))
     state: dict[str, JsonValue] = {"file": before, "revision": file.revision}
-    blockers: list[JsonValue] = []
+    blockers: list[Blocker] = []
     if (file.full_hash is not None and file.full_hash != new.full_hash) or (
         file.byte_size is not None and file.byte_size != new.byte_size
     ):
@@ -280,7 +290,7 @@ def plan_complete(session: Session, params: CompleteFingerprintParams) -> Plan:
         if other is not None:
             raise merge_required(other.id, file.id)
 
-    def apply() -> JsonValue:
+    def apply() -> FingerprintResult:
         file.hash_algorithm, file.full_hash, file.byte_size = (
             new.hash_algorithm,
             new.full_hash,
@@ -288,7 +298,7 @@ def plan_complete(session: Session, params: CompleteFingerprintParams) -> Plan:
         )
         bump(session, file)
         session.flush()
-        return {"file_id": file.id, "revision": file.revision}
+        return FingerprintResult(file_id=file.id, revision=file.revision)
 
     return Plan(
         action="complete_fingerprint",
@@ -298,7 +308,7 @@ def plan_complete(session: Session, params: CompleteFingerprintParams) -> Plan:
             "revision": file.revision,
             "before": before,
             "after": after,
-            "blockers": blockers,
+            "blockers": blockers_json(blockers),
         },
         state=state,
         apply=None if blockers else apply,
@@ -354,14 +364,16 @@ def plan_merge(
             status="blocked",
             proposal={
                 **base_proposal,
-                "blockers": [
-                    blocked(
-                        "fingerprint_mismatch",
-                        "The provisional record's known hash or size differs from the "
-                        "survivor's fingerprint; fix the manual value first.",
-                        {"file_id": provisional.id},
-                    )
-                ],
+                "blockers": blockers_json(
+                    [
+                        blocked(
+                            "fingerprint_mismatch",
+                            "The provisional record's known hash or size differs from the "
+                            "survivor's fingerprint; fix the manual value first.",
+                            {"file_id": provisional.id},
+                        )
+                    ]
+                ),
             },
             state=state,
         )
@@ -389,7 +401,7 @@ def plan_merge(
         after = sorted({sid if x == pid else x for x in before})
         proposed.append((child.id, before, after, child.derivation_type, child.revision))
 
-    blockers: list[JsonValue] = []
+    blockers: list[Blocker] = []
     parent_sets: list[JsonValue] = []
     final_sets: dict[int, list[int]] = {}
     for index, (child_id, before, after, derivation, revision) in enumerate(proposed):
@@ -461,17 +473,17 @@ def plan_merge(
         "result": state_json(final),
         "rename_events_redirected": events,
         "parent_sets": parent_sets,
-        "blockers": blockers,
+        "blockers": blockers_json(blockers),
     }
     status = "blocked" if blockers else "needs_resolution" if resolver.unresolved else "ready"
 
-    def apply() -> JsonValue:
+    def apply() -> MergeResult:
         require_video_exists(session, final.video_id)
         session.execute(update(RenameEvent).where(RenameEvent.file_id == pid).values(file_id=sid))
         session.execute(delete(FileParent).where(FileParent.child_file_id == pid))
         session.execute(delete(FileParent).where(FileParent.parent_file_id == pid))
         session.flush()
-        changed_related: list[JsonValue] = []
+        changed_related: list[RelatedFileRevision] = []
         for child_id, chosen in final_sets.items():
             current = set(q.parent_ids_of(session, child_id))
             session.execute(
@@ -486,7 +498,9 @@ def plan_merge(
             if child_id != sid:
                 child = q.get_file(session, child_id)
                 bump(session, child)
-                changed_related.append({"file_id": child.id, "revision": child.revision})
+                changed_related.append(
+                    RelatedFileRevision(file_id=child.id, revision=child.revision)
+                )
         session.delete(provisional)
         session.flush()
         survivor_row = q.get_file(session, sid)
@@ -497,12 +511,12 @@ def plan_merge(
         graph.ensure_acyclic(graph.file_edges(session), "file")
         bump(session, survivor_row)
         session.flush()
-        return {
-            "removed_file_id": pid,
-            "survivor_file_id": sid,
-            "revision": survivor_row.revision,
-            "changed_related_files": changed_related,
-        }
+        return MergeResult(
+            removed_file_id=pid,
+            survivor_file_id=sid,
+            revision=survivor_row.revision,
+            changed_related_files=changed_related,
+        )
 
     return Plan(
         action="merge_provisional",
@@ -577,12 +591,11 @@ def commit_action(services: Services, command: ActionCommit) -> tuple[str, Mutat
     def planner(session: Session, claims: dict[str, JsonValue]) -> Plan:
         return plan_action(session, request_from_claims(claims), services.now)
 
-    outcome = run_mutation(
-        services.database,
-        operation_id=command.operation_id,
-        kind=kind,
-        digest=command_digest(kind, {}, command),
-        apply=lambda session: commit(
+    outcome = services.mutate(
+        kind,
+        {},
+        command,
+        lambda session: commit(
             services.signer, session, command.preview_token, action, services.now(), planner
         ),
     )

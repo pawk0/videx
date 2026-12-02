@@ -14,7 +14,7 @@ from server_helpers import API_KEY, Clock, make_settings
 from videx_collector import collecting
 from videx_collector.batch import BatchProgress, Collected, CollectJob, collect_batch
 from videx_collector.cache import HashCache
-from videx_collector.client import UncertainOutcome, VidexClient
+from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.collecting import collect_one, resolve_review
 from videx_collector.inspection import Inspection
 from videx_collector.renaming import RenameItem, preview_item, report_pending, run_batch
@@ -238,6 +238,37 @@ def test_uncertain_outcome_is_raised_on_transport_failure() -> None:
     )
     with pytest.raises(UncertainOutcome):
         client.server_info()
+
+
+def test_error_envelopes_become_api_errors(client: VidexClient) -> None:
+    with pytest.raises(ApiError) as caught:
+        client.file(999)
+    assert (caught.value.status, caught.value.code) == (404, "not_found")
+    assert caught.value.details == {"resource_kind": "file", "id": 999}
+    assert caught.value.retryable is False
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (409, b"not json", ApiError),
+        (409, b'{"error": {"code": "x"}}', ApiError),  # Not a complete envelope.
+        (502, b"<html>Bad gateway</html>", UncertainOutcome),
+    ],
+)
+def test_responses_without_an_envelope_fall_back(
+    status: int, body: bytes, expected: type[Exception]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, content=body)
+
+    client = VidexClient(
+        "http://x", API_KEY, http=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    with pytest.raises(expected) as caught:
+        client.server_info()
+    if isinstance(caught.value, ApiError):
+        assert caught.value.code == "http_error"
 
 
 def test_collect_attaches_confirmed_origin(

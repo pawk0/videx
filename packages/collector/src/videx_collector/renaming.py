@@ -18,9 +18,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from pydantic import TypeAdapter, ValidationError
+
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.hashing import HashResult
-from videx_contracts.api.previews import PreviewEnvelope, RenamePreviewRequest, RenameReport
+from videx_contracts.api.previews import (
+    Blocker,
+    PreviewEnvelope,
+    RenamePreviewRequest,
+    RenameReport,
+)
 from videx_contracts.common import validate_basename
 
 WINDOWS_RESERVED = frozenset(
@@ -65,6 +72,18 @@ TRANSITIONS: dict[RenameState, frozenset[RenameState]] = {
 
 class InvalidTransition(ValueError):
     """A state change the rename lifecycle does not allow: a programming error."""
+
+
+_BLOCKERS: TypeAdapter[list[Blocker]] = TypeAdapter(list[Blocker])
+
+
+def blocker_messages(preview: PreviewEnvelope) -> list[str]:
+    """The messages of a preview's blockers; an unreadable list gives none."""
+    try:
+        blockers = _BLOCKERS.validate_python(preview.proposal.get("blockers", []), strict=False)
+    except ValidationError:
+        return []
+    return [b.message or b.code for b in blockers]
 
 
 def destination_problem(name: str, platform: str = sys.platform) -> str | None:
@@ -173,13 +192,7 @@ def preview_item(client: VidexClient, item: RenameItem) -> None:
         item.move_to("unchanged", "Already correct; nothing to do.")
         return
     if status != "ready":
-        blockers = item.preview.proposal.get("blockers")
-        texts: list[str] = []
-        if isinstance(blockers, list):
-            for blocker in blockers:
-                if isinstance(blocker, dict):
-                    texts.append(str(blocker.get("message", blocker.get("code", ""))))
-        item.move_to("blocked", "; ".join(texts) or status)
+        item.move_to("blocked", "; ".join(blocker_messages(item.preview)) or status)
         return
     new = item.new_filename
     assert new is not None

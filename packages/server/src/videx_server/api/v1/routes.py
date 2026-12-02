@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query
 from fastapi.responses import JSONResponse
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
 from videx_contracts import API_VERSION
@@ -26,7 +26,7 @@ from videx_server.api.v1.common import (
     validation_failure,
 )
 from videx_server.errors import validation_error
-from videx_server.receipts.store import command_digest, run_mutation
+from videx_server.receipts import kinds
 from videx_server.services import actions, collection, files, origins, reads, renames, videos
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
@@ -44,16 +44,9 @@ def _mutate(
     kind: str,
     target: dict[str, int],
     command: c.Mutation,
-    apply: Callable[[Session], JsonValue],
+    apply: Callable[[Session], BaseModel],
 ) -> JSONResponse:
-    outcome = run_mutation(
-        services.database,
-        operation_id=command.operation_id,
-        kind=kind,
-        digest=command_digest(kind, target, command),
-        apply=apply,
-    )
-    return ack_response(outcome)
+    return ack_response(services.mutate(kind, target, command, apply))
 
 
 def _page(ordering: str, filters: JsonValue, limit: int, cursor: str | None) -> reads.PageRequest:
@@ -231,7 +224,7 @@ def create_video(body: RawBody, services: ServicesDep) -> JSONResponse:
     command = parse_body(body, c.VideoCreate)
     return _mutate(
         services,
-        "video.create.v1",
+        kinds.VIDEO_CREATE,
         {},
         command,
         lambda session: videos.create_video(session, command),
@@ -243,7 +236,7 @@ def edit_video(body: RawBody, services: ServicesDep, video_id: IdPath) -> JSONRe
     command = parse_body(body, c.VideoEdit)
     return _mutate(
         services,
-        "video.edit.v1",
+        kinds.VIDEO_EDIT,
         {"video_id": video_id},
         command,
         lambda session: videos.edit_video(session, video_id, command),
@@ -255,7 +248,7 @@ def delete_video(body: RawBody, services: ServicesDep, video_id: IdPath) -> JSON
     command = parse_body(body, c.DeleteCommand)
     return _mutate(
         services,
-        "video.delete.v1",
+        kinds.VIDEO_DELETE,
         {"video_id": video_id},
         command,
         lambda session: videos.delete_video(session, video_id, command),
@@ -270,7 +263,7 @@ def create_file(body: RawBody, services: ServicesDep) -> JSONResponse:
     command = parse_body(body, c.FileCreate)
     return _mutate(
         services,
-        "file.create.v1",
+        kinds.FILE_CREATE,
         {},
         command,
         lambda session: files.create_file(session, command, services.now()),
@@ -282,7 +275,7 @@ def edit_file(body: RawBody, services: ServicesDep, file_id: IdPath) -> JSONResp
     command = parse_body(body, c.FileEdit)
     return _mutate(
         services,
-        "file.edit.v1",
+        kinds.FILE_EDIT,
         {"file_id": file_id},
         command,
         lambda session: files.edit_file(session, file_id, command),
@@ -294,7 +287,7 @@ def delete_file(body: RawBody, services: ServicesDep, file_id: IdPath) -> JSONRe
     command = parse_body(body, c.DeleteCommand)
     return _mutate(
         services,
-        "file.delete.v1",
+        kinds.FILE_DELETE,
         {"file_id": file_id},
         command,
         lambda session: files.delete_file(session, file_id, command),
@@ -306,7 +299,7 @@ def add_filenames(body: RawBody, services: ServicesDep, file_id: IdPath) -> JSON
     command = parse_body(body, c.FilenamesAdd)
     return _mutate(
         services,
-        "file.filenames.add.v1",
+        kinds.FILE_FILENAMES_ADD,
         {"file_id": file_id},
         command,
         lambda session: files.add_filenames(session, file_id, command),
@@ -318,7 +311,7 @@ def set_assessment(body: RawBody, services: ServicesDep, file_id: IdPath) -> JSO
     command = parse_body(body, c.AssessmentSet)
     return _mutate(
         services,
-        "file.assessment.set.v1",
+        kinds.FILE_ASSESSMENT_SET,
         {"file_id": file_id},
         command,
         lambda session: files.set_assessment(session, file_id, command),
@@ -333,7 +326,7 @@ def attach_origin(body: RawBody, services: ServicesDep, file_id: IdPath) -> JSON
     command = parse_body(body, c.FileOriginAttach)
     return _mutate(
         services,
-        "file.origin.attach.v1",
+        kinds.FILE_ORIGIN_ATTACH,
         {"file_id": file_id},
         command,
         lambda session: origins.attach(session, file_id, command, services.now()),
@@ -347,7 +340,7 @@ def edit_origin(
     command = parse_body(body, c.OriginEdit)
     return _mutate(
         services,
-        "file.origin.edit.v1",
+        kinds.FILE_ORIGIN_EDIT,
         {"file_id": file_id, "origin_id": origin_id},
         command,
         lambda session: origins.edit(session, file_id, origin_id, command),
@@ -361,7 +354,7 @@ def correct_origin(
     command = parse_body(body, c.OriginCorrect)
     return _mutate(
         services,
-        "file.origin.correct.v1",
+        kinds.FILE_ORIGIN_CORRECT,
         {"file_id": file_id, "origin_id": origin_id},
         command,
         lambda session: origins.correct(session, file_id, origin_id, command),
@@ -375,7 +368,7 @@ def remove_origin(
     command = parse_body(body, c.OriginRemove)
     return _mutate(
         services,
-        "file.origin.remove.v1",
+        kinds.FILE_ORIGIN_REMOVE,
         {"file_id": file_id, "origin_id": origin_id},
         command,
         lambda session: origins.remove(session, file_id, origin_id, command),
@@ -389,7 +382,7 @@ def origin_filenames(
     command = parse_body(body, c.OriginFilenames)
     return _mutate(
         services,
-        "file.origin.filenames.v1",
+        kinds.FILE_ORIGIN_FILENAMES,
         {"file_id": file_id, "origin_id": origin_id},
         command,
         lambda session: origins.change_filenames(session, file_id, origin_id, command),
@@ -489,7 +482,7 @@ def rename_report(body: RawBody, services: ServicesDep) -> JSONResponse:
     command = parse_body(body, p.RenameReport)
     return _mutate(
         services,
-        "file.rename.report.v1",
+        kinds.RENAME_REPORT,
         {},
         command,
         lambda session: renames.record_report(session, services.signer, command),

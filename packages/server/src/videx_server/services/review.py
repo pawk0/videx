@@ -14,7 +14,13 @@ from typing import cast
 from pydantic import JsonValue
 from sqlalchemy.orm import Session
 
-from videx_contracts.api.previews import CollectionInput, Conflict, Resolution, ResolutionChoice
+from videx_contracts.api.previews import (
+    Blocker,
+    CollectionInput,
+    Conflict,
+    Resolution,
+    ResolutionChoice,
+)
 from videx_contracts.common import (
     ASSESSMENTS,
     DERIVATION_TYPES,
@@ -494,8 +500,13 @@ def persist(session: Session, file: File, state: FileState, now: datetime) -> bo
     return changed
 
 
-def blocked(code: str, message: str, details: dict[str, JsonValue] | None = None) -> JsonValue:
-    return {"code": code, "message": message, "details": details or {}}
+def blocked(code: str, message: str, details: dict[str, JsonValue] | None = None) -> Blocker:
+    return Blocker(code=code, message=message, details=details or {})
+
+
+def blockers_json(blockers: list[Blocker]) -> list[JsonValue]:
+    """Blockers as they appear in a preview proposal (and its signed digest)."""
+    return [b.model_dump(mode="json") for b in blockers]
 
 
 def fingerprint_mismatch(state: FileState, full_hash: str, byte_size: int) -> bool:

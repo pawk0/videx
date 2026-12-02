@@ -21,7 +21,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy import SQLColumnExpression
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -42,7 +42,8 @@ from videx_server.auth import credentials as cred
 from videx_server.db.models import File, Video
 from videx_server.errors import ApiError
 from videx_server.logs import auth_log, client_address
-from videx_server.receipts.store import command_digest, run_mutation
+from videx_server.receipts import kinds
+from videx_server.receipts.store import MutationOutcome
 from videx_server.services import actions, browse, bulk, files, origins, pick, reads, videos
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
@@ -289,20 +290,10 @@ async def mutate(
     kind: str,
     target: dict[str, int],
     command: c.Mutation,
-    apply: Callable[[Session], JsonValue],
-) -> JsonValue:
+    apply: Callable[[Session], BaseModel],
+) -> MutationOutcome:
     services = services_of(request)
-    digest = command_digest(kind, target, command)
-    outcome = await run_in_threadpool(
-        lambda: run_mutation(
-            services.database,
-            operation_id=command.operation_id,
-            kind=kind,
-            digest=digest,
-            apply=apply,
-        )
-    )
-    return outcome.acknowledgment["result"]
+    return await run_in_threadpool(services.mutate, kind, target, command, apply)
 
 
 def _op(form: Form) -> str:
@@ -537,15 +528,14 @@ async def video_create(request: Request) -> Response:
             "source_video_id": form.reference("source_video_id"),
         },
     )
-    result = await mutate(
+    outcome = await mutate(
         request,
-        "video.create.v1",
+        kinds.VIDEO_CREATE,
         {},
         command,
         lambda session: videos.create_video(session, command),
     )
-    assert isinstance(result, dict)
-    return see_other(f"/videos/{result['video_id']}")
+    return see_other(f"/videos/{outcome.result(c.VideoResult).video_id}")
 
 
 # Columns of the comparison panel that are marked where a file has the highest value.
@@ -669,7 +659,7 @@ async def video_edit(request: Request, video_id: int) -> Response:
     command = build(c.VideoEdit, data)
     await mutate(
         request,
-        "video.edit.v1",
+        kinds.VIDEO_EDIT,
         {"video_id": video_id},
         command,
         lambda session: videos.edit_video(session, video_id, command),
@@ -718,7 +708,7 @@ async def video_components(request: Request, video_id: int) -> Response:
     )
     await mutate(
         request,
-        "video.edit.v1",
+        kinds.VIDEO_EDIT,
         {"video_id": video_id},
         command,
         lambda session: videos.edit_video(session, video_id, command),
@@ -735,7 +725,7 @@ async def video_delete(request: Request, video_id: int) -> Response:
     )
     await mutate(
         request,
-        "video.delete.v1",
+        kinds.VIDEO_DELETE,
         {"video_id": video_id},
         command,
         lambda session: videos.delete_video(session, video_id, command),
@@ -770,7 +760,7 @@ async def origin_attach(request: Request, file_id: int) -> Response:
     services = services_of(request)
     await mutate(
         request,
-        "file.origin.attach.v1",
+        kinds.FILE_ORIGIN_ATTACH,
         {"file_id": file_id},
         command,
         lambda session: origins.attach(session, file_id, command, services.now()),
@@ -792,7 +782,7 @@ async def origin_edit(request: Request, file_id: int, origin_id: int) -> Respons
     )
     await mutate(
         request,
-        "file.origin.edit.v1",
+        kinds.FILE_ORIGIN_EDIT,
         {"file_id": file_id, "origin_id": origin_id},
         command,
         lambda session: origins.edit(session, file_id, origin_id, command),
@@ -815,7 +805,7 @@ async def origin_correct(request: Request, file_id: int, origin_id: int) -> Resp
     )
     await mutate(
         request,
-        "file.origin.correct.v1",
+        kinds.FILE_ORIGIN_CORRECT,
         {"file_id": file_id, "origin_id": origin_id},
         command,
         lambda session: origins.correct(session, file_id, origin_id, command),
@@ -839,7 +829,7 @@ async def origin_filenames(request: Request, file_id: int, origin_id: int) -> Re
     )
     await mutate(
         request,
-        "file.origin.filenames.v1",
+        kinds.FILE_ORIGIN_FILENAMES,
         {"file_id": file_id, "origin_id": origin_id},
         command,
         lambda session: origins.change_filenames(session, file_id, origin_id, command),
@@ -856,7 +846,7 @@ async def origin_remove(request: Request, file_id: int, origin_id: int) -> Respo
     )
     await mutate(
         request,
-        "file.origin.remove.v1",
+        kinds.FILE_ORIGIN_REMOVE,
         {"file_id": file_id, "origin_id": origin_id},
         command,
         lambda session: origins.remove(session, file_id, origin_id, command),
@@ -984,15 +974,14 @@ async def file_create(request: Request) -> Response:
         ]
     command = build(c.FileCreate, data)
     services = services_of(request)
-    result = await mutate(
+    outcome = await mutate(
         request,
-        "file.create.v1",
+        kinds.FILE_CREATE,
         {},
         command,
         lambda session: files.create_file(session, command, services.now()),
     )
-    assert isinstance(result, dict)
-    return see_other(f"/files/{result['file_id']}")
+    return see_other(f"/files/{outcome.result(c.FileResult).file_id}")
 
 
 @router.get("/files/{file_id}")
@@ -1082,7 +1071,7 @@ async def file_assign(request: Request, file_id: int) -> Response:
     )
     await mutate(
         request,
-        "file.edit.v1",
+        kinds.FILE_EDIT,
         {"file_id": file_id},
         command,
         lambda session: files.edit_file(session, file_id, command),
@@ -1104,7 +1093,7 @@ async def file_unassign(request: Request, video_id: int, file_id: int) -> Respon
     )
     await mutate(
         request,
-        "file.edit.v1",
+        kinds.FILE_EDIT,
         {"file_id": file_id},
         command,
         lambda session: files.edit_file(session, file_id, command),
@@ -1125,7 +1114,7 @@ async def file_assign_new(request: Request, file_id: int) -> Response:
     )
     await mutate(
         request,
-        bulk.ASSIGN_NEW_VIDEO_KIND,
+        kinds.WEB_ASSIGN_NEW_VIDEO,
         {"file_id": file_id},
         command,
         lambda session: bulk.assign_new_video(session, file_id, command),
@@ -1167,7 +1156,7 @@ async def file_edit(request: Request, file_id: int) -> Response:
     command = build(c.FileEdit, data)
     await mutate(
         request,
-        "file.edit.v1",
+        kinds.FILE_EDIT,
         {"file_id": file_id},
         command,
         lambda session: files.edit_file(session, file_id, command),
@@ -1188,7 +1177,7 @@ async def file_assessment(request: Request, file_id: int) -> Response:
     )
     await mutate(
         request,
-        "file.assessment.set.v1",
+        kinds.FILE_ASSESSMENT_SET,
         {"file_id": file_id},
         command,
         lambda session: files.set_assessment(session, file_id, command),
@@ -1210,7 +1199,7 @@ async def file_filenames(request: Request, file_id: int) -> Response:
     )
     await mutate(
         request,
-        "file.filenames.add.v1",
+        kinds.FILE_FILENAMES_ADD,
         {"file_id": file_id},
         command,
         lambda session: files.add_filenames(session, file_id, command),
@@ -1227,7 +1216,7 @@ async def file_delete(request: Request, file_id: int) -> Response:
     )
     await mutate(
         request,
-        "file.delete.v1",
+        kinds.FILE_DELETE,
         {"file_id": file_id},
         command,
         lambda session: files.delete_file(session, file_id, command),
@@ -1274,15 +1263,16 @@ async def files_bulk(request: Request) -> Response:
         case _:
             raise _field_error("bulk_action", "unknown action")
     command = build(bulk.BulkFiles, data)
-    result = await mutate(
+    outcome = await mutate(
         request,
-        bulk.FILES_BULK_KIND,
+        kinds.WEB_FILES_BULK,
         {},
         command,
         lambda session: bulk.change_files(session, command),
     )
-    if command.action == "assign_new" and isinstance(result, dict):
-        return see_other(f"/videos/{result['video_id']}")
+    created = outcome.result(bulk.BulkFilesResult).video_id
+    if command.action == "assign_new" and created is not None:
+        return see_other(f"/videos/{created}")
     return see_other(safe_back(form.get("back"), "/files"))
 
 
@@ -1296,7 +1286,7 @@ async def video_keep_one(request: Request, video_id: int) -> Response:
     command = build(bulk.KeepOne, {"operation_id": _op(form), "keep": keep[0], "reject": reject})
     await mutate(
         request,
-        bulk.KEEP_ONE_KIND,
+        kinds.WEB_KEEP_ONE,
         {"video_id": video_id},
         command,
         lambda session: bulk.keep_one(session, video_id, command),
@@ -1496,10 +1486,9 @@ async def action_commit(request: Request) -> Response:
     )
     services = services_of(request)
     action, outcome = await run_in_threadpool(actions.commit_action, services, command)
-    result = outcome.acknowledgment["result"]
-    if action == "merge_video" and isinstance(result, dict):
+    if action == "merge_video":
         # The page the merge started from belonged to the removed video.
-        return see_other(f"/videos/{result['survivor_video_id']}")
+        return see_other(f"/videos/{outcome.result(p.VideoMergeResult).survivor_video_id}")
     return see_other(safe_back(form.get("back"), "/files"))
 
 

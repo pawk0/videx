@@ -5,7 +5,7 @@ exact command (and its ID) and resend it after a timeout or connection failure.
 """
 
 import uuid
-from typing import Any, Self, cast
+from typing import Self
 from urllib.parse import urlsplit
 
 import httpx
@@ -36,6 +36,7 @@ from videx_contracts.api.resources import (
     Video,
 )
 from videx_contracts.common import Fingerprint, TechnicalMetadata
+from videx_contracts.errors import ErrorEnvelope
 from videx_contracts.wire import to_wire
 
 DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
@@ -206,18 +207,13 @@ class VidexClient:
 
 def _error_from(response: httpx.Response) -> Exception:
     try:
-        data: Any = response.json()
-        error = cast(dict[str, Any], data["error"])
-        return ApiError(
-            response.status_code,
-            str(error["code"]),
-            str(error["message"]),
-            cast(dict[str, JsonValue], error.get("details") or {}),
-            bool(error.get("retryable", False)),
-        )
-    except ValueError, KeyError, TypeError:
+        error = ErrorEnvelope.model_validate_json(response.content, strict=False).error
+    except ValueError:  # Not JSON, or not a Videx error envelope (pydantic.ValidationError).
         if response.status_code >= 500:
             return UncertainOutcome(f"The server failed with HTTP {response.status_code}.")
         return ApiError(
             response.status_code, "http_error", f"HTTP {response.status_code}", {}, False
         )
+    return ApiError(
+        response.status_code, error.code, error.message, dict(error.details), error.retryable
+    )

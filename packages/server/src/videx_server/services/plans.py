@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue
 from sqlalchemy.orm import Session
 
 from videx_contracts import API_VERSION
@@ -40,7 +40,7 @@ class Plan:
     state: JsonValue
     conflicts: list[Conflict] = field(default_factory=list[Conflict])
     warnings: list[ApiWarning] = field(default_factory=list[ApiWarning])
-    apply: Callable[[], JsonValue] | None = None
+    apply: Callable[[], BaseModel] | None = None
     # Extra signed claims (rename previews bind fingerprint and basenames).
     claims: dict[str, JsonValue] = field(default_factory=dict[str, JsonValue])
 
@@ -137,7 +137,7 @@ def commit(
     action: str,
     now: datetime,
     planner: Callable[[Session, dict[str, JsonValue]], Plan],
-) -> JsonValue:
+) -> BaseModel:
     claims = verify_preview(signer, token, action, now)
     plan = planner(session, claims)
     ensure_current(claims, plan)
