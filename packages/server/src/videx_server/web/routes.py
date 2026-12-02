@@ -584,11 +584,15 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
         for fid, v in by_file.items():
             if v[key] == top:
                 best[fid].append(key)
+    # Files each unreviewed one can be watched beside in the collector (docs/DESIGN.md
+    # "Comparing local copies"): the accepted ones, or the other unreviewed ones if none is.
+    watch = {f.id: [g.id for g in (accepted or unreviewed) if g.id != f.id] for f in unreviewed}
     return {
         "accepted": accepted,
         "unreviewed": unreviewed,
         "files": shown,
         "best": best,
+        "watch": watch,
         "names": {f.id: (q.filenames_of(session, f.id) or [""])[0] for f in shown},
     }
 

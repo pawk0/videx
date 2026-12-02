@@ -431,6 +431,9 @@ def test_video_page_compares_unreviewed_with_kept(client: TestClient, api: Api) 
     assert re.search(r'class="best">1920.1080 ▲', page)
     assert f"Keep #{worse}, reject #{kept}" in page
     assert f"Reject #{worse}" in page
+    # Watching links carry only catalog file numbers, the accepted file on the left.
+    assert f'href="videx-collector://compare?left={kept}&amp;right={worse}"' in page
+    assert f"?left={worse}&amp;right={kept}" not in page
 
     # Rejecting the worse file returns to the video, and the panel is gone.
     response = client.post(
@@ -501,6 +504,9 @@ def test_video_page_compares_unreviewed_files_with_each_other(client: TestClient
     assert "none accepted yet" in page
     assert f"Keep #{second}, reject the others" in page
     assert 'name="replacement_file_id"' not in page
+    # With nothing accepted, each file can be watched beside each of the others.
+    for left, right in [(first, second), (first, third), (second, first), (third, second)]:
+        assert f"videx-collector://compare?left={left}&amp;right={right}" in page
 
     def keep(keep_id: int, reject_ids: list[int], revision: int | None = None) -> Any:
         data: dict[str, Any] = {

@@ -67,3 +67,10 @@ Database migrations run automatically at startup. Open the server URL in a brows
 Files are read in full only the first time they are collected on a computer. The collector remembers each file's fingerprint and inspection in a local cache (`hash-cache.sqlite3` in the app's data folder, such as `%LOCALAPPDATA%\Videx\Videx Collector` on Windows), and later runs reuse them while the file's size and modification time are unchanged. Tick **Re-read known files** next to **Collect** to hash and inspect everything again; deleting the cache file is also safe.
 
 Workflow: add files or folders (drag and drop works), **Collect** to hash, inspect, and save them, assign and assess them in the browser catalog, then select them in the collector and choose **Rename…** to preview and apply identity-tag renames. **Trash rejected…** moves the selected files (or all listed ones) that the catalog marks as rejected to the Recycle Bin, after confirmation; their catalog records stay.
+
+### Comparing two files side by side
+
+The collector opens two files in an external viewer, [video-compare](https://github.com/pixop/video-compare) by default (download its Windows zip and set **Viewer program** under **Settings → Comparing**; any viewer that takes two paths works, with **Arguments** such as `-m hstack {left} {right}`).
+
+- In the collector, select two files, right-click, and choose **Compare side by side**.
+- In the browser catalog, the **Compare** panel of a video has **▶ beside #N** links. On Windows, click **Open links here** under **Settings → Comparing** once so these links open in the collector. It finds the files among those already in its list, otherwise in the **Library folders** set there (by identity tag or a known filename, and exact size), and asks when it cannot. Nothing about where files are is saved.

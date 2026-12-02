@@ -20,6 +20,7 @@ from PySide6.QtCore import (
     QStringListModel,
     Qt,
     QThreadPool,
+    QTimer,
     QUrl,
 )
 from PySide6.QtGui import (
@@ -67,7 +68,16 @@ from videx_collector.batch import (
 from videx_collector.cache import HashCache
 from videx_collector.client import VidexClient
 from videx_collector.collecting import VIDEO_EXTENSIONS, CollectedFile, CollectState
+from videx_collector.comparing import (
+    DEFAULT_PROGRAM,
+    CompareSettings,
+    Viewer,
+    compare_argv,
+    launch,
+)
 from videx_collector.credentials import KeyStore
+from videx_collector.links import parse_compare_link
+from videx_collector.locating import Candidate, Located, locate
 from videx_collector.renaming import RenameItem
 from videx_collector.trashing import RejectedCheck, Trash, find_rejected, move_to_trash
 from videx_collector.ui import tasks
@@ -112,6 +122,11 @@ ITEM_INDEX_ROLE = Qt.ItemDataRole.UserRole
 STOP_WAIT_MS = 35_000  # Longer than the HTTP timeout, so an in-flight save can finish.
 TRASH_NAME = "Recycle Bin" if sys.platform == "win32" else "Trash"
 CONFIRM_LIST_LIMIT = 15
+VIEWER_CHECK_MS = 3000  # A viewer that fails to open a file usually exits within this time.
+MATCH_NOTES = {
+    "tag": "its identity tag and size",
+    "filename": "a filename the catalog knows and its size",
+}
 
 
 def system_trash(path: Path) -> bool:
@@ -213,6 +228,7 @@ class MainWindow(QMainWindow):
         self.running = False
         self.cancel_event = threading.Event()
         self.current_file = ""
+        self.viewers: list[Viewer] = []
 
         self.server_label = QLabel()
         settings_button = QPushButton("Settings…")
@@ -393,6 +409,26 @@ class MainWindow(QMainWindow):
         return self._setting_str("ffprobe") or None
 
     @property
+    def compare_settings(self) -> CompareSettings:
+        try:
+            values: object = json.loads(self._setting_str("compare/folders") or "[]")
+        except ValueError:
+            values = None
+        folders = (
+            [v for v in cast(list[object], values) if isinstance(v, str)]
+            if isinstance(values, list)
+            else []
+        )
+        return CompareSettings(
+            self._setting_str("compare/program"), self._setting_str("compare/arguments"), folders
+        )
+
+    def save_compare_settings(self, compare: CompareSettings) -> None:
+        self.settings.setValue("compare/program", compare.program)
+        self.settings.setValue("compare/arguments", compare.arguments)
+        self.settings.setValue("compare/folders", json.dumps(compare.folders))
+
+    @property
     def last_folder(self) -> str:
         return self._setting_str("last_folder")
 
@@ -420,10 +456,13 @@ class MainWindow(QMainWindow):
         self.server_label.setText(f"Server: {self.server_url or 'not configured'} · {key}")
 
     def open_settings(self) -> None:
-        dialog = SettingsDialog(self, self.server_url, self.ffprobe or "", self.keys)
+        dialog = SettingsDialog(
+            self, self.server_url, self.ffprobe or "", self.keys, self.compare_settings
+        )
         if dialog.exec():
             self.settings.setValue("server_url", dialog.url.text().strip())
             self.settings.setValue("ffprobe", dialog.ffprobe.text().strip())
+            self.save_compare_settings(dialog.compare_settings())
         self._update_server_label()
 
     def client(self) -> VidexClient | None:
@@ -466,6 +505,9 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        for viewer in self.viewers:
+            viewer.close()  # The viewers stay open; only their captured output is dropped.
+        self.viewers = []
         self.settings.setValue("window/geometry", self.saveGeometry())
         self.settings.setValue("window/table_header", self.table.horizontalHeader().saveState())
         super().closeEvent(event)
@@ -593,6 +635,10 @@ class MainWindow(QMainWindow):
         open_action.triggered.connect(lambda: self._open_item(first))
         reveal = menu.addAction("Show in folder")
         reveal.triggered.connect(lambda: reveal_in_file_manager(first.path))
+        compare = menu.addAction("Compare side by side")
+        compare.setEnabled(len(selected) == 2)
+        compare.setToolTip("Open the two selected files in the comparison viewer.")
+        compare.triggered.connect(self.compare_selected)
         menu.addSeparator()
         copy_path = menu.addAction("Copy path")
         copy_path.triggered.connect(lambda: self._copy([str(i.path) for i in selected]))
@@ -971,3 +1017,202 @@ class MainWindow(QMainWindow):
             if self._open_item(item):
                 return
         self.status.setText("Select a collected file to open it in the catalog.")
+
+    # ------------------------------------------------------------ comparing
+
+    def compare_selected(self) -> None:
+        selected = self.selected_items()
+        if len(selected) != 2:
+            self.status.setText("Select two files to compare.")
+            return
+        self.compare_paths(selected[0].path, selected[1].path)
+
+    def compare_paths(self, left: Path, right: Path, notes: list[str] | None = None) -> bool:
+        """Open ``left`` and ``right`` in the configured viewer; False when it did not start."""
+        for path in (left, right):
+            if not path.is_file():
+                self.status.setText(f"Not compared: {path} is no longer there.")
+                return False
+        compare = self.compare_settings
+        program = compare.program or DEFAULT_PROGRAM
+        try:
+            argv = compare_argv(compare.program, compare.arguments, left, right)
+            viewer = launch(argv)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Videx", f"Check the comparing settings: {exc}.")
+            return False
+        except OSError as exc:
+            QMessageBox.warning(
+                self,
+                "Videx",
+                f"Could not start {program}: {exc.strerror or exc}\n\n"
+                "Set the viewer program in Settings.",
+            )
+            return False
+        for old in [v for v in self.viewers if v.finished()]:
+            old.close()
+            self.viewers.remove(old)
+        self.viewers.append(viewer)
+        name = Path(program).name
+        message = f"Comparing {left.name} (left) with {right.name} (right) in {name}."
+        self.status.setText(" ".join([message, *(notes or [])]))
+        QTimer.singleShot(VIEWER_CHECK_MS, self, lambda: self._check_viewer(viewer, name))
+        return True
+
+    def _check_viewer(self, viewer: Viewer, name: str) -> None:
+        if (failure := viewer.failure()) is not None:
+            self.status.setText(f"{name} stopped: {failure}")
+
+    def open_link(self, text: str) -> None:
+        """Handle a catalog link (docs/DESIGN.md "Comparing local copies")."""
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        ids = parse_compare_link(text)
+        if ids is None:
+            self.status.setText("Ignored a link that is not a comparison request.")
+            return
+        self.compare_catalog_files(*ids)
+
+    def listed_copies(self) -> dict[int, Path]:
+        """Catalog files in the current list whose local copy is unchanged since hashing."""
+        listed: dict[int, Path] = {}
+        for item in self.items:
+            file_id = catalog_file_id(item)
+            if file_id is None or file_id in listed or item.hashed is None:
+                continue
+            if item.hashed.snapshot.matches(item.path):
+                listed[file_id] = item.path
+        return listed
+
+    def compare_catalog_files(self, left: int, right: int) -> None:
+        """Find local copies of two catalog files, then compare them."""
+        if self.running:
+            QMessageBox.information(
+                self, "Videx", "The collector is busy. Open the link again when it finishes."
+            )
+            return
+        listed = self.listed_copies()
+        if left in listed and right in listed:
+            self.compare_paths(listed[left], listed[right])
+            return
+        client = self.client()
+        if client is None:
+            return
+        folders = [Path(f) for f in self.compare_settings.folders]
+        self._busy(True, cancellable=True)
+        self.status.setText(f"Looking for #{left} and #{right}…")
+        cancelled = self.cancel_event.is_set
+        cache = self.cache
+
+        def work(_: Callable[[object], None]) -> object:
+            with client:
+                return locate(client, [left, right], listed, folders, cache, cancelled)
+
+        def done(value: object) -> None:
+            was_cancelled = self.cancel_event.is_set()
+            self._busy(False)
+            if was_cancelled:
+                self.status.setText("Comparison cancelled.")
+                return
+            results, problems = cast(tuple[list[Located], list[str]], value)
+            self.compare_located(results, problems, bool(folders))
+
+        def failed(error: str) -> None:
+            self._busy(False)
+            self.status.setText(f"Could not look for the files: {error}")
+
+        tasks.start(work, done, failed)
+
+    def compare_located(self, results: list[Located], problems: list[str], searched: bool) -> None:
+        notes: list[str] = []
+        paths: list[Path] = []
+        for result, side in zip(results, ("left", "right"), strict=True):
+            if result.error is not None:
+                QMessageBox.warning(
+                    self, "Videx", f"Could not read the catalog file {result.error}"
+                )
+                self.status.setText("Not compared.")
+                return
+            chosen = self._choose_copy(result, side, searched)
+            if chosen is None:
+                self.status.setText("Not compared.")
+                return
+            path, note = chosen
+            paths.append(path)
+            if note:
+                notes.append(note)
+        if problems:
+            notes.append(f"Some folders could not be read: {'; '.join(problems[:2])}")
+        self.compare_paths(paths[0], paths[1], notes)
+
+    def _choose_copy(self, result: Located, side: str, searched: bool) -> tuple[Path, str] | None:
+        """The local copy to use for one file, and a note when it was not confirmed by hash."""
+        label = f"#{result.file_id}"
+        if result.record is not None and result.record.filenames:
+            label += f" ({result.record.filenames[0]})"
+        candidates = result.candidates
+        if len(candidates) > 1:
+            names = [str(c.path) for c in candidates]
+            name, ok = QInputDialog.getItem(
+                self,
+                "Choose a file",
+                f"Several files match {label}, shown on the {side}. "
+                "None is confirmed by hash; choose one:",
+                names,
+                0,
+                False,
+            )
+            if not ok:
+                return None
+            candidates = [candidates[names.index(name)]]
+        if candidates:
+            return candidates[0].path, _match_note(result.file_id, candidates[0])
+        return self._pick_copy(result, label, side, searched)
+
+    def _pick_copy(
+        self, result: Located, label: str, side: str, searched: bool
+    ) -> tuple[Path, str] | None:
+        where = (
+            "in the library folders"
+            if searched
+            else "in the list, and no library folders are set in Settings"
+        )
+        answer = QMessageBox.question(
+            self,
+            "Videx",
+            f"{label}, shown on the {side}, was not found {where}. Select the file yourself?",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return None
+        name, _ = QFileDialog.getOpenFileName(
+            self, f"Select {label}", self.last_folder, VIDEO_FILE_FILTER
+        )
+        if not name:
+            return None
+        path = Path(name)
+        expected = result.record.fingerprint.byte_size if result.record is not None else None
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            QMessageBox.warning(self, "Videx", f"Could not read {path.name}: {exc.strerror}")
+            return None
+        if expected is not None and size != expected:
+            answer = QMessageBox.question(
+                self,
+                "Videx",
+                f"{path.name} is {format_bytes(size)} ({size} bytes), but the catalog file "
+                f"{label} is {format_bytes(expected)} ({expected} bytes), so it is a different "
+                "file. Compare it anyway?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return None
+            return path, f"#{result.file_id} is a file you selected with a different size."
+        return path, f"#{result.file_id} is a file you selected, not confirmed by hash."
+
+
+def _match_note(file_id: int, candidate: Candidate) -> str:
+    if candidate.confirmed:
+        return ""
+    return f"#{file_id} was matched by {MATCH_NOTES[candidate.kind]}, not by hash."
