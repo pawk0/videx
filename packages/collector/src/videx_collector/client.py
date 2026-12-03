@@ -14,6 +14,10 @@ from pydantic import BaseModel, JsonValue
 from videx_contracts import API_PREFIX
 from videx_contracts.api.commands import Acknowledgment
 from videx_contracts.api.previews import (
+    CollectionBatchFailed,
+    CollectionBatchRequest,
+    CollectionBatchResult,
+    CollectionBatchSaved,
     CollectionInput,
     CollectionPreviewRequest,
     CollectionResult,
@@ -28,6 +32,8 @@ from videx_contracts.api.previews import (
 )
 from videx_contracts.api.resources import (
     File,
+    IdentificationBatchRequest,
+    IdentificationBatchResult,
     IdentificationRequest,
     IdentificationResult,
     Page,
@@ -79,11 +85,21 @@ def new_operation_id() -> str:
     return str(uuid.uuid4())
 
 
+type SaveOutcome = tuple[CollectionResult, Acknowledgment] | ApiError | UncertainOutcome
+
+
+def _route_missing(exc: ApiError) -> bool:
+    """A 404 without a Videx error envelope: a server older than the route."""
+    return exc.status == 404 and exc.code == "http_error"
+
+
 class VidexClient:
     def __init__(self, base_url: str, api_key: str, http: httpx.Client | None = None) -> None:
         self.base_url = normalize_base_url(base_url)
         self._key = api_key
         self._http = http or httpx.Client(timeout=DEFAULT_TIMEOUT)
+        # Cleared when the server turns out not to have the batch routes.
+        self.batches = True
 
     def close(self) -> None:
         self._http.close()
@@ -170,11 +186,56 @@ class VidexClient:
             IdentificationResult, self._json("POST", "/identifications", to_wire(request))
         )
 
+    def identify_many(self, requests: list[IdentificationRequest]) -> list[IdentificationResult]:
+        """One result per request, in order; at most ``MAX_BATCH_ITEMS`` requests.
+
+        Falls back to one request per item on a server without ``/identification-batches``."""
+        if not requests:
+            return []
+        if self.batches:
+            body = to_wire(IdentificationBatchRequest(items=requests))
+            try:
+                data = self._json("POST", "/identification-batches", body)
+            except ApiError as exc:
+                if not _route_missing(exc):
+                    raise
+                self.batches = False
+            else:
+                return self._parse(IdentificationBatchResult, data).items
+        return [self.identify(r.fingerprint, r.filename, r.technical) for r in requests]
+
     # ------------------------------------------------------------ collection
 
     def save_collection(self, command: CollectionSave) -> tuple[CollectionResult, Acknowledgment]:
         ack = self._mutate("POST", "/collections", command)
         return self._parse(CollectionResult, ack.result), ack
+
+    def save_collections(self, commands: list[CollectionSave]) -> list[SaveOutcome]:
+        """Send several collection commands; each item's outcome or error, in order.
+
+        Items are independent: an error for one says nothing about the others. A raised
+        ``UncertainOutcome`` or ``ApiError`` applies to every item. On a server without
+        ``/collection-batches``, the commands are sent one by one, unchanged, and a lost
+        response becomes that item's ``UncertainOutcome``."""
+        if not commands:
+            return []
+        if self.batches:
+            body = to_wire(CollectionBatchRequest(items=commands))
+            try:
+                data = self._json("POST", "/collection-batches", body)
+            except ApiError as exc:
+                if not _route_missing(exc):
+                    raise
+                self.batches = False
+            else:
+                return [_outcome(i) for i in self._parse(CollectionBatchResult, data).items]
+        outcomes: list[SaveOutcome] = []
+        for command in commands:
+            try:
+                outcomes.append(self.save_collection(command))
+            except (ApiError, UncertainOutcome) as exc:
+                outcomes.append(exc)
+        return outcomes
 
     def collection_preview(
         self,
@@ -216,4 +277,14 @@ def _error_from(response: httpx.Response) -> Exception:
         )
     return ApiError(
         response.status_code, error.code, error.message, dict(error.details), error.retryable
+    )
+
+
+def _outcome(item: CollectionBatchSaved | CollectionBatchFailed) -> SaveOutcome:
+    if isinstance(item, CollectionBatchSaved):
+        ack = item.acknowledgment
+        return CollectionResult.model_validate(ack.result, strict=False), ack
+    error = item.error
+    return ApiError(
+        item.http_status, error.code, error.message, dict(error.details), error.retryable
     )

@@ -1,6 +1,7 @@
 """Per-file collection, collection review, and provisional completion (docs/API.md
 section 6)."""
 
+import logging
 from collections.abc import Callable
 from datetime import datetime
 from typing import cast
@@ -8,13 +9,19 @@ from typing import cast
 from pydantic import BaseModel, JsonValue
 from sqlalchemy.orm import Session
 
+from videx_contracts.api.commands import Acknowledgment
 from videx_contracts.api.previews import (
+    CollectionBatchFailed,
+    CollectionBatchItem,
+    CollectionBatchResult,
+    CollectionBatchSaved,
     CollectionInput,
     CollectionPreviewRequest,
     CollectionResult,
     CollectionSave,
     Resolution,
 )
+from videx_contracts.errors import ErrorBody
 from videx_contracts.wire import canonical_value
 from videx_server.db.models import File
 from videx_server.errors import ApiError, invalid_state
@@ -35,6 +42,8 @@ from videx_server.services.review import (
     persist,
     state_json,
 )
+
+log = logging.getLogger("videx.api")
 
 
 def merge_required(survivor_id: int, provisional_id: int) -> ApiError:
@@ -219,3 +228,42 @@ def save(services: Services, command: CollectionSave) -> MutationOutcome:
         return commit(services.signer, session, token, "collection", services.now(), checked)
 
     return services.mutate(kinds.COLLECTION_SAVE, {}, command, apply)
+
+
+def _failed(error: ApiError) -> CollectionBatchFailed:
+    body = ErrorBody(
+        code=error.code, message=error.message, details=error.details, retryable=error.retryable
+    )
+    return CollectionBatchFailed(status="error", http_status=error.status, error=body)
+
+
+def save_many(services: Services, commands: list[CollectionSave]) -> CollectionBatchResult:
+    """Save each command as ``save`` would, in its own transaction and under its own receipt.
+
+    One item's failure never stops or undoes the others; it is reported in that item's place.
+    """
+    items: list[CollectionBatchItem] = []
+    for command in commands:
+        try:
+            outcome = save(services, command)
+        except ApiError as exc:
+            items.append(_failed(exc))
+            continue
+        except Exception:  # Reported for this item; the earlier items stay saved.
+            log.exception("unhandled error in a collection batch item")
+            items.append(
+                _failed(
+                    ApiError(
+                        500,
+                        "internal_error",
+                        "An internal error occurred; retry the same request.",
+                        retryable=True,
+                    )
+                )
+            )
+            continue
+        ack = Acknowledgment.model_validate(outcome.acknowledgment, strict=False)
+        items.append(
+            CollectionBatchSaved(status="saved", acknowledgment=ack, replayed=outcome.replayed)
+        )
+    return CollectionBatchResult(items=items)

@@ -16,6 +16,8 @@ from pydantic import (
 )
 
 INT64_MAX = 2**63 - 1
+# Most entries in one batch request (identification and collection batches).
+MAX_BATCH_ITEMS = 100
 
 type Assessment = Literal["unreviewed", "kept", "needs_upgrade", "superseded", "rejected"]
 type ClipClassification = Literal["unknown", "clip", "not_clip"]

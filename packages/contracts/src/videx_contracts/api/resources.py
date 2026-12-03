@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from videx_contracts.common import (
+    MAX_BATCH_ITEMS,
     UNKNOWN_TECHNICAL,
     ApiWarning,
     Assessment,
@@ -128,3 +129,15 @@ class IdentificationResult(Contract):
     identity_hint: IdentityHint
     suggestions: list[Suggestion]
     warnings: list[ApiWarning]
+
+
+class IdentificationBatchRequest(Contract):
+    """Several identifications answered from one catalog read (docs/API.md section 4)."""
+
+    items: Annotated[list[IdentificationRequest], Field(min_length=1, max_length=MAX_BATCH_ITEMS)]
+
+
+class IdentificationBatchResult(Contract):
+    """One result per request item, in the same order."""
+
+    items: list[IdentificationResult]
