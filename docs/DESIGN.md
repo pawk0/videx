@@ -458,6 +458,8 @@ Paths are not stored, so each request from the catalog looks for the two local c
 
 The collector says when it uses an unconfirmed match, so a decision is not mistaken for one made on verified bytes.
 
+A link is handled at once, even while the collector is collecting or doing other work: the lookup runs beside that work without pausing, cancelling, or unlocking it, and reports on a line of its own, separate from the work's progress. Only one lookup runs at a time; a newer link replaces one still searching, and the user can stop a search without touching the work.
+
 Any web page can open such a link. The collector accepts only two different positive file numbers from it, never a program, argument, or path, and the only thing it starts is the configured viewer. A lookup reads two file records and lists folders; it saves, renames, moves, and reports nothing. The folder list and every lookup stay on the collector's computer. Found paths are not remembered between requests, and folders are not watched or indexed.
 
 ## Playing a local copy

@@ -1,8 +1,10 @@
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import cast
 
 import pytest
 from keyring.backends.fail import Keyring
@@ -10,7 +12,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from qt_helpers import make_window, wait_until
 from videx_collector.cache import CachedFile, HashCache
-from videx_collector.client import ApiError
+from videx_collector.client import ApiError, VidexClient
 from videx_collector.comparing import CompareSettings, compare_argv, launch
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import LocalSnapshot
@@ -340,7 +342,7 @@ def test_two_listed_files_open_in_the_viewer(tmp_path: Path, window: MainWindow)
     window.compare_selected()
     wait_until(out.exists)
     assert out.read_text().splitlines() == [str(a), str(b)]
-    assert "Comparing a.mkv (left) with b b.mkv (right)" in window.status.text()
+    assert "Comparing a.mkv (left) with b b.mkv (right)" in window.viewer_status.text()
 
 
 def test_located_files_are_compared_with_a_note_when_unconfirmed(
@@ -359,13 +361,15 @@ def test_located_files_are_compared_with_a_note_when_unconfirmed(
     )
     wait_until(out.exists)
     assert out.read_text().splitlines() == [str(a), str(b)]
-    assert "#2 was matched by its identity tag and size, not by hash." in window.status.text()
+    assert (
+        "#2 was matched by its identity tag and size, not by hash." in window.viewer_status.text()
+    )
 
 
 def test_links_other_than_comparisons_are_ignored(tmp_path: Path) -> None:
     window = make_window(tmp_path)
     window.open_link("videx-collector://compare?left=1&right=2&program=calc")
-    assert window.status.text() == "Ignored a link that is not a comparison or play request."
+    assert window.viewer_status.text() == "Ignored a link that is not a comparison or play request."
 
 
 # ------------------------------------------------------------ playing
@@ -407,7 +411,7 @@ def test_a_located_file_is_played_with_a_note_when_unconfirmed(
         True,
     )
     assert played == [video]
-    assert window.status.text() == (
+    assert window.viewer_status.text() == (
         "Playing a.mkv in the default player. "
         "#3 was matched by a filename the catalog knows and its size, not by hash."
     )
@@ -421,7 +425,7 @@ def test_only_video_files_are_played(
     assert played == []
     assert warnings == ["Not played: setup.exe does not have a video file extension."]
     assert not window.play_path(tmp_path / "gone.mkv")
-    assert window.status.text().startswith("Not played: ")
+    assert window.viewer_status.text().startswith("Not played: ")
 
 
 def test_a_player_that_cannot_open_the_file_is_reported(
@@ -433,7 +437,7 @@ def test_a_player_that_cannot_open_the_file_is_reported(
     monkeypatch.setattr(main_window, "open_with_default_app", refuse)
     assert not window.play_path(write(tmp_path / "a.mkv", 1))
     assert warnings == ["Could not open a.mkv: no program is set to play it."]
-    assert window.status.text() == "Not played."
+    assert window.viewer_status.text() == "Not played."
 
 
 def test_a_play_link_for_a_listed_file_plays_it(
@@ -447,3 +451,125 @@ def test_a_play_link_for_a_listed_file_plays_it(
     monkeypatch.setattr(MainWindow, "listed_copies", listed)
     window.open_link(play_link(5))
     assert played == [video]
+
+
+# ------------------------------------------------------------ links while the collector works
+
+
+class NullClient:
+    def __enter__(self) -> NullClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+
+class SlowSearch:
+    """Stands in for ``locate``: each call finds ``found`` once ``release`` is set, or stops
+    early when its ``cancelled`` says so."""
+
+    def __init__(self, found: Path) -> None:
+        self.found = found
+        self.release = threading.Event()
+        self.calls: list[list[int]] = []
+
+    def __call__(
+        self,
+        _source: object,
+        file_ids: Sequence[int],
+        _listed: Mapping[int, Path],
+        _folders: Sequence[Path],
+        _cache: object = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> tuple[list[Located], list[str]]:
+        self.calls.append(list(file_ids))
+        while not self.release.wait(0.01):
+            if cancelled is not None and cancelled():
+                break
+        located = [Located(i, None, [Candidate(self.found, "listed", True)]) for i in file_ids]
+        return located, []
+
+
+@pytest.fixture
+def collecting(window: MainWindow) -> Iterator[MainWindow]:
+    """The window, busy as while it collects."""
+    window._busy(True, cancellable=True)  # pyrefly: ignore[protected-access]
+    window.status.setText("Hashing big.mkv")
+    yield window
+    window._busy(False)  # pyrefly: ignore[protected-access] — else closing asks to stop.
+
+
+@pytest.fixture
+def slow_search(
+    tmp_path: Path, collecting: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[SlowSearch]:
+    """Link searches in the busy window wait for ``release``."""
+    fake = SlowSearch(write(tmp_path / "found.mkv", 1))
+    monkeypatch.setattr(main_window, "locate", fake)
+
+    def client(_self: MainWindow) -> VidexClient:
+        return cast(VidexClient, NullClient())
+
+    monkeypatch.setattr(MainWindow, "client", client)
+    yield fake
+    fake.release.set()
+
+
+def test_a_link_for_a_listed_file_opens_while_the_collector_works(
+    tmp_path: Path, collecting: MainWindow, played: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = collecting
+    video = write(tmp_path / "a.mkv", 1)
+
+    def listed(_self: MainWindow) -> dict[int, Path]:
+        return {5: video}
+
+    monkeypatch.setattr(MainWindow, "listed_copies", listed)
+    window.open_link(play_link(5))
+    assert played == [video]
+    assert window.viewer_status.text() == "Playing a.mkv in the default player."
+    assert window.status.text() == "Hashing big.mkv"
+    assert window.running and not window.collect_button.isEnabled()
+
+
+def test_a_link_is_searched_for_beside_the_work_and_leaves_it_alone(
+    window: MainWindow, played: list[Path], slow_search: SlowSearch
+) -> None:
+    window.open_link(play_link(7))
+    assert window.viewer_status.text() == "Looking for #7…"
+    assert window.stop_lookup_button.isVisibleTo(window)
+    assert window.cancel_button.isVisibleTo(window)  # Still the collection's own.
+    slow_search.release.set()
+    wait_until(lambda: played)
+    assert played == [slow_search.found]
+    assert window.viewer_status.text() == "Playing found.mkv in the default player."
+    assert not window.stop_lookup_button.isVisibleTo(window)
+    assert window.running and not window.collect_button.isEnabled()
+    assert window.status.text() == "Hashing big.mkv"
+    assert not window.cancel_event.is_set()
+
+
+def test_a_newer_link_replaces_a_search_still_running(
+    window: MainWindow, played: list[Path], slow_search: SlowSearch
+) -> None:
+    window.open_link(play_link(7))
+    first = window.lookup
+    window.open_link(play_link(8))
+    assert first is not None and first.is_set()  # The first search stops at its next check.
+    assert window.viewer_status.text() == "Looking for #8…"
+    wait_until(lambda: len(slow_search.calls) == 2)
+    slow_search.release.set()
+    wait_until(lambda: played)
+    wait_until(lambda: window.lookup is None)
+    assert played == [slow_search.found]  # Only once: the replaced search's result is ignored.
+
+
+def test_stopping_a_search_leaves_the_collection_running(
+    window: MainWindow, played: list[Path], slow_search: SlowSearch
+) -> None:
+    window.open_link(compare_link(7, 8))
+    window.stop_lookup_button.click()
+    wait_until(lambda: window.lookup is None)
+    assert played == [] and slow_search.calls == [[7, 8]]
+    assert window.viewer_status.text() == "Comparison cancelled."
+    assert window.running and not window.cancel_event.is_set()
