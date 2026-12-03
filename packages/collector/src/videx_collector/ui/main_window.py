@@ -259,6 +259,8 @@ class MainWindow(QMainWindow):
         self.batch = Batch()
         self.running = False
         self.cancel_event = threading.Event()
+        # Set to stop the search for a catalog link's files; None when none is running.
+        self.lookup: threading.Event | None = None
         self.current_file = ""
         self.viewers: list[Viewer] = []
 
@@ -359,6 +361,13 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         self.status = QLabel("Drop files or folders here, or use Add files / Add folder.")
         self.status.setWordWrap(True)
+        # Comparing and playing report here, so collection progress does not overwrite them.
+        self.viewer_status = QLabel()
+        self.viewer_status.setWordWrap(True)
+        self.viewer_status.setVisible(False)
+        self.stop_lookup_button = QPushButton("Stop looking")
+        self.stop_lookup_button.setVisible(False)
+        self.stop_lookup_button.clicked.connect(self.stop_lookup)
 
         top = QHBoxLayout()
         top.addWidget(self.server_label, 1)
@@ -400,6 +409,10 @@ class MainWindow(QMainWindow):
         layout.addLayout(actions)
         layout.addWidget(self.progress)
         layout.addWidget(self.status)
+        viewer_row = QHBoxLayout()
+        viewer_row.addWidget(self.viewer_status, 1)
+        viewer_row.addWidget(self.stop_lookup_button)
+        layout.addLayout(viewer_row)
         root = QWidget()
         root.setLayout(layout)
         self.setCentralWidget(root)
@@ -537,6 +550,7 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        self._drop_lookup()
         for viewer in self.viewers:
             viewer.close()  # The viewers stay open; only their captured output is dropped.
         self.viewers = []
@@ -1046,10 +1060,15 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ comparing
 
+    def _say(self, text: str) -> None:
+        """Report on comparing or playing, on a line of its own beside the work status."""
+        self.viewer_status.setText(text)
+        self.viewer_status.setVisible(bool(text))
+
     def compare_selected(self) -> None:
         selected = self.selected_items()
         if len(selected) != 2:
-            self.status.setText("Select two files to compare.")
+            self._say("Select two files to compare.")
             return
         self.compare_paths(selected[0].path, selected[1].path)
 
@@ -1057,7 +1076,7 @@ class MainWindow(QMainWindow):
         """Open ``left`` and ``right`` in the configured viewer; False when it did not start."""
         for path in (left, right):
             if not path.is_file():
-                self.status.setText(f"Not compared: {path} is no longer there.")
+                self._say(f"Not compared: {path} is no longer there.")
                 return False
         compare = self.compare_settings
         program = compare.program or DEFAULT_PROGRAM
@@ -1081,13 +1100,13 @@ class MainWindow(QMainWindow):
         self.viewers.append(viewer)
         name = Path(program).name
         message = f"Comparing {left.name} (left) with {right.name} (right) in {name}."
-        self.status.setText(" ".join([message, *(notes or [])]))
+        self._say(" ".join([message, *(notes or [])]))
         QTimer.singleShot(VIEWER_CHECK_MS, self, lambda: self._check_viewer(viewer, name))
         return True
 
     def _check_viewer(self, viewer: Viewer, name: str) -> None:
         if (failure := viewer.failure()) is not None:
-            self.status.setText(f"{name} stopped: {failure}")
+            self._say(f"{name} stopped: {failure}")
 
     # ------------------------------------------------------------ playing
 
@@ -1095,7 +1114,7 @@ class MainWindow(QMainWindow):
         """Open ``path`` in the default video player (docs/DESIGN.md "Playing a local copy");
         False when it was not opened."""
         if not path.is_file():
-            self.status.setText(f"Not played: {path} is no longer there.")
+            self._say(f"Not played: {path} is no longer there.")
             return False
         # A link from any web page can lead here, so only video files are handed to the
         # system: whatever opens other file types could run them.
@@ -1103,16 +1122,16 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(
                 self, "Videx", f"Not played: {path.name} does not have a video file extension."
             )
-            self.status.setText("Not played.")
+            self._say("Not played.")
             return False
         if not open_with_default_app(path):
             QMessageBox.warning(
                 self, "Videx", f"Could not open {path.name}: no program is set to play it."
             )
-            self.status.setText("Not played.")
+            self._say("Not played.")
             return False
         message = f"Playing {path.name} in the default player."
-        self.status.setText(" ".join([message, *(notes or [])]))
+        self._say(" ".join([message, *(notes or [])]))
         return True
 
     # ------------------------------------------------------------ links from the catalog
@@ -1129,7 +1148,7 @@ class MainWindow(QMainWindow):
             case PlayRequest(file_id):
                 self.play_catalog_file(file_id)
             case None:
-                self.status.setText("Ignored a link that is not a comparison or play request.")
+                self._say("Ignored a link that is not a comparison or play request.")
 
     def listed_copies(self) -> dict[int, Path]:
         """Catalog files in the current list whose local copy is unchanged since hashing."""
@@ -1151,11 +1170,9 @@ class MainWindow(QMainWindow):
         self._find_catalog_files("play", [file_id])
 
     def _find_catalog_files(self, purpose: Purpose, file_ids: list[int]) -> None:
-        if self.running:
-            QMessageBox.information(
-                self, "Videx", "The collector is busy. Open the link again when it finishes."
-            )
-            return
+        """Look for local copies on a worker thread, then compare or play them. This runs
+        beside collection and other work, and a newer link replaces a search still running."""
+        self._drop_lookup()
         listed = self.listed_copies()
         if all(file_id in listed for file_id in file_ids):
             self._use_paths(purpose, [listed[file_id] for file_id in file_ids], [])
@@ -1164,21 +1181,51 @@ class MainWindow(QMainWindow):
         if client is None:
             return
         folders = [Path(f) for f in self.compare_settings.folders]
-        self.status.setText(f"Looking for {' and '.join(f'#{i}' for i in file_ids)}…")
-        cancelled = self.cancel_event.is_set
         cache = self.cache
+        lookup = threading.Event()
+        self.lookup = lookup
+        self.stop_lookup_button.setEnabled(True)
+        self.stop_lookup_button.setVisible(True)
+        self._say(f"Looking for {' and '.join(f'#{i}' for i in file_ids)}…")
 
-        def work(client: VidexClient, _: tasks.Report) -> tuple[list[Located], list[str]]:
-            return locate(client, file_ids, listed, folders, cache, cancelled)
+        def run(_: tasks.Report) -> tuple[list[Located], list[str]]:
+            with client:
+                return locate(client, file_ids, listed, folders, cache, lookup.is_set)
 
-        def done(value: tuple[list[Located], list[str]]) -> None:
-            if self.cancel_event.is_set():
-                self.status.setText(f"{WORDING[purpose].noun} cancelled.")
+        def finished(value: tuple[list[Located], list[str]]) -> None:
+            if self.lookup is not lookup:  # Replaced by a newer link, or the window closed.
+                return
+            self._end_lookup()
+            if lookup.is_set():
+                self._say(f"{WORDING[purpose].noun} cancelled.")
                 return
             results, problems = value
             self.use_located(purpose, results, problems, bool(folders))
 
-        self._run(client, work, done, "Could not look for the files", cancellable=True)
+        def failed(error: str) -> None:
+            if self.lookup is not lookup:
+                return
+            self._end_lookup()
+            self._say(f"Could not look for the files: {error}")
+
+        _ = tasks.start(run, finished, failed)
+
+    def stop_lookup(self) -> None:
+        """Stop looking for a catalog link's files; the search ends before the next folder."""
+        if self.lookup is not None and not self.lookup.is_set():
+            self.lookup.set()
+            self.stop_lookup_button.setEnabled(False)
+            self._say("Stopping the search…")
+
+    def _drop_lookup(self) -> None:
+        """Stop a search still running and ignore its result."""
+        if self.lookup is not None:
+            self.lookup.set()
+            self._end_lookup()
+
+    def _end_lookup(self) -> None:
+        self.lookup = None
+        self.stop_lookup_button.setVisible(False)
 
     def compare_located(self, results: list[Located], problems: list[str], searched: bool) -> None:
         self.use_located("compare", results, problems, searched)
@@ -1195,11 +1242,11 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(
                     self, "Videx", f"Could not read the catalog file {result.error}"
                 )
-                self.status.setText(f"Not {wording.past}.")
+                self._say(f"Not {wording.past}.")
                 return
             chosen = self._choose_copy(result, role, searched, wording.verb)
             if chosen is None:
-                self.status.setText(f"Not {wording.past}.")
+                self._say(f"Not {wording.past}.")
                 return
             path, note = chosen
             paths.append(path)
