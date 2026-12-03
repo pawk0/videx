@@ -4,6 +4,10 @@ same command and operation ID.
 
 With a ``HashCache``, a file unchanged since it was last collected on this computer is not read
 again: its fingerprint and inspection come from the cache. ``verify`` reads every file anyway.
+
+Collecting has a local part (``prepare``: hash and inspect) and a server part (``submit_many``:
+identify and save). The server part sends several prepared files per request, but each file
+keeps its own command, so its outcome and any retry are its own.
 """
 
 import dataclasses
@@ -16,7 +20,13 @@ from typing import Literal
 from pydantic import TypeAdapter
 
 from videx_collector.cache import CachedFile, CacheError, HashCache
-from videx_collector.client import ApiError, UncertainOutcome, VidexClient, new_operation_id
+from videx_collector.client import (
+    ApiError,
+    SaveOutcome,
+    UncertainOutcome,
+    VidexClient,
+    new_operation_id,
+)
 from videx_collector.hashing import (
     FileChangedError,
     HashCancelled,
@@ -34,7 +44,8 @@ from videx_contracts.api.previews import (
     Conflict,
     Resolution,
 )
-from videx_contracts.api.resources import IdentificationResult
+from videx_contracts.api.resources import IdentificationRequest, IdentificationResult
+from videx_contracts.common import MAX_BATCH_ITEMS
 
 VIDEO_EXTENSIONS = frozenset(
     {
@@ -147,6 +158,22 @@ def collect_one(
     """Collect one file; `origins` are user-confirmed origins sent with the save.
 
     With `cache`, an unchanged file's fingerprint (and inspection) is reused unless `verify`."""
+    item = prepare(path, ffprobe, progress, cancelled, cache, verify)
+    submit_many(client, [item], origins)
+    return item
+
+
+def prepare(
+    path: Path,
+    ffprobe: str | None = None,
+    progress: Callable[[int, int], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    cache: HashCache | None = None,
+    verify: bool = False,
+) -> CollectedFile:
+    """The local part of collecting: fingerprint (read, or from `cache`) and inspection.
+
+    The result is ``ready`` to submit, or already final (failed, or cancelled and queued)."""
     item = CollectedFile(path)
     cached = None if cache is None else cache.lookup(path)
     hashed_at_ns = 0
@@ -197,44 +224,104 @@ def collect_one(
             cache.store(path, entry)
         except CacheError as exc:
             item.warnings.append(f"The local hash cache could not be updated: {exc}")
-
-    fingerprint = item.hashed.fingerprint
-    technical = item.inspection.technical
-    try:
-        item.identification = client.identify(fingerprint, path.name, technical)
-    except (ApiError, UncertainOutcome) as exc:
-        item.warnings.append(f"Identification unavailable: {exc}")
-    item.command = CollectionSave(
-        operation_id=new_operation_id(),
-        fingerprint=fingerprint,
-        filename=path.name,
-        technical=technical,
-        origins=origins or [],
-    )
-    save(client, item)
-    if item.from_cache and item.state == "saved":
-        item.message += " (unchanged; not read again)"
     return item
+
+
+def ready(item: CollectedFile) -> bool:
+    """Prepared and not yet sent: fingerprinted, inspected, and never submitted."""
+    return (
+        item.state == "queued"
+        and item.hashed is not None
+        and item.inspection is not None
+        and item.command is None
+    )
+
+
+def submit_many(
+    client: VidexClient, items: list[CollectedFile], origins: list[CollectionOrigin] | None = None
+) -> None:
+    """Identify and save each ``ready`` item, in batches of at most ``MAX_BATCH_ITEMS``.
+
+    Every item gets its own command and operation ID, so a later retry resends just that one."""
+    pending = [i for i in items if ready(i)]
+    for start in range(0, len(pending), MAX_BATCH_ITEMS):
+        chunk = pending[start : start + MAX_BATCH_ITEMS]
+        _identify(client, chunk)
+        for item in chunk:
+            assert item.hashed is not None and item.inspection is not None
+            item.command = CollectionSave(
+                operation_id=new_operation_id(),
+                fingerprint=item.hashed.fingerprint,
+                filename=item.path.name,
+                technical=item.inspection.technical,
+                origins=origins or [],
+            )
+        _save_many(client, chunk)
+        for item in chunk:
+            if item.from_cache and item.state == "saved":
+                item.message += " (unchanged; not read again)"
+
+
+def _identify(client: VidexClient, items: list[CollectedFile]) -> None:
+    requests: list[IdentificationRequest] = []
+    for item in items:
+        assert item.hashed is not None and item.inspection is not None
+        requests.append(
+            IdentificationRequest(
+                fingerprint=item.hashed.fingerprint,
+                filename=item.path.name,
+                technical=item.inspection.technical,
+            )
+        )
+    try:
+        results = client.identify_many(requests)
+    except (ApiError, UncertainOutcome) as exc:
+        for item in items:
+            item.warnings.append(f"Identification unavailable: {exc}")
+        return
+    for item, result in zip(items, results, strict=True):
+        item.identification = result
+
+
+def _save_many(client: VidexClient, items: list[CollectedFile]) -> None:
+    commands = [i.command for i in items if i.command is not None]
+    assert len(commands) == len(items)
+    outcomes: list[SaveOutcome]
+    try:
+        outcomes = client.save_collections(commands)
+    except (ApiError, UncertainOutcome) as exc:
+        outcomes = [exc] * len(items)
+    for item, outcome in zip(items, outcomes, strict=True):
+        _apply_save(item, outcome)
 
 
 def save(client: VidexClient, item: CollectedFile) -> None:
     """Send (or resend, unchanged) the item's collection command."""
     if item.command is None:
         return
+    outcome: SaveOutcome
     try:
-        result, _ = client.save_collection(item.command)
-    except UncertainOutcome as exc:
-        item.move_to("uncertain", f"No answer from the server; retry to confirm the save. ({exc})")
+        outcome = client.save_collection(item.command)
+    except (ApiError, UncertainOutcome) as exc:
+        outcome = exc
+    _apply_save(item, outcome)
+
+
+def _apply_save(item: CollectedFile, outcome: SaveOutcome) -> None:
+    if isinstance(outcome, UncertainOutcome):
+        msg = f"No answer from the server; retry to confirm the save. ({outcome})"
+        item.move_to("uncertain", msg)
         return
-    except ApiError as exc:
-        if exc.code == "collection_review_required":
-            item.conflicts = _CONFLICTS.validate_python(exc.details.get("conflicts", []))
+    if isinstance(outcome, ApiError):
+        if outcome.code == "collection_review_required":
+            item.conflicts = _CONFLICTS.validate_python(outcome.details.get("conflicts", []))
             item.move_to("review", "Collected values differ from the catalog; review them.")
-        elif exc.code == "merge_required":
+        elif outcome.code == "merge_required":
             item.move_to("merge_required", "Matches a provisional record; merge it in the catalog.")
         else:
-            item.move_to("failed", exc.message)
+            item.move_to("failed", outcome.message)
         return
+    result, _ = outcome
     item.result = result
     item.move_to("saved", f"{'New' if result.created else 'Known'} file #{result.file_id}")
 

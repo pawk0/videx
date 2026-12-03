@@ -2,7 +2,7 @@
 
 Status: agreed API contracts for the initial version; implemented as Pydantic models in `packages/contracts` and routes in `packages/server`. Section 12 points to the follow-on specifications written alongside the code.
 
-Last updated: 2026-11-21
+Last updated: 2026-12-03
 
 This document translates [DESIGN.md](DESIGN.md) and [SCHEMA.md](SCHEMA.md) into the initial collector/server contract and the application commands used by the browser catalog. DESIGN.md takes precedence on behavior. Database models remain private to the server; request and response models are separate Pydantic contracts.
 
@@ -114,6 +114,7 @@ Ordinary edits require `expected_revision` on the owner. An actual change to fie
 | `GET /files/{file_id}/restorable-filenames` | `limit`, `cursor` | Page of `{filename}` |
 | `GET /identity-hints` | `hash_prefix` (8–64 lowercase hex characters); optional `video_id` | `{candidates: FileSummary[], verified: false}` |
 | `POST /identifications` | `fingerprint: Fingerprint`, `filename`, optional `technical: TechnicalMetadata` | Identification result below; read-only, no receipt |
+| `POST /identification-batches` | `items`: 1–100 `/identifications` bodies | `{items}`: one identification result per item, in order; read-only, no receipt |
 
 All routes in this and subsequent tables have the `/api/v1` prefix. Boolean filters accept `true`/`false`; incompatible filters, such as `video_id` together with `unassigned=true`, return 422. `source_missing=true` means clips without a source, not every video with a null source. `q` searches video names for videos and encountered names for files; it never means an exact byte match.
 
@@ -126,6 +127,8 @@ Resource shapes:
 - `VideoReference`: `kind: assigned_file|clip_source|component`, `owner_id`, `occurrence_id: integer|null` (only component references have an occurrence ID).
 - `FileSummary`: `id`, `revision`, `video_id`, `fingerprint: PartialFingerprint`, `is_provisional`, `assessment`, `derivation_type`, `technical`, `flaws`.
 - `File`: all summary fields plus `notes`, `parent_file_ids: integer[]`, `filenames: string[]`, `origins: OriginAssociation[]`. Rename history and children are separate reads. Parent details/origins remain explicitly those of the parent.
+
+A batch identification answers each item exactly as `POST /identifications` would, from one read of the catalog; the server loads its matching data once for the whole batch. An invalid item rejects the whole request with 422.
 
 Identification returns:
 
@@ -197,7 +200,7 @@ Actions changing several assessments use the signed preview commands in section 
 
 ## 6. Collection, metadata review, and provisional completion
 
-Collection uses one request per selected local file. There is no atomic batch-save endpoint. A later failure does not roll back earlier saves; normal collection continues to other selected files.
+Collection saves each selected local file as its own command. A later failure does not roll back earlier saves; normal collection continues to other selected files. Several commands can travel in one `POST /collection-batches` request (below), but it is not an atomic batch save.
 
 `POST /collections` takes:
 
@@ -231,6 +234,13 @@ Collection uses one request per selected local file. There is no atomic batch-sa
 Without a token, the server finds or inserts the complete fingerprint, adds the encountered filename and confirmed origins, and fills compatible empty metadata. Existing assignments and assessments remain unchanged; a new file is unassigned/unreviewed. The result is `{file_id, revision, created}` under `collection.save.v1`.
 
 Unknown extracted values never clear known values. For `primary_video`, compatible non-null values may fill missing fields only when none of its supplied known values conflicts. Any conflict in that group requires review of the entire group; do not assemble metadata from conflicting stream selections. Differences in other known metadata or origin details also require review. Return `409 collection_review_required` with conflict descriptions and save nothing, including no filename or origin additions.
+
+`POST /collection-batches` takes `{items}`: 1–100 `/collections` bodies, each with its own distinct `operation_id`, and an optional `preview_token` like a single save. It is transport only: the batch has no operation ID or receipt of its own and returns no `Idempotency-Replayed` header. The server processes the items in order, each exactly as `POST /collections` would, in its own transaction under its own receipt (`collection.save.v1`, the same kind and digest as a single save). One item's failure, including an unexpected one, neither stops nor rolls back the others. The 200 response is `{items}`, one entry per item in order:
+
+- `{status: "saved", acknowledgment, replayed}`: the acknowledgment a single save would have returned, and whether it was a replay.
+- `{status: "error", http_status, error}`: the error body a single save would have returned, with its HTTP status; nothing of that item was saved. An unexpected server failure is `500 internal_error` with `retryable=true`.
+
+An invalid item, a repeated `operation_id`, or a list outside 1–100 rejects the whole request with 422 before anything is saved. After a lost batch response, a client retries each unconfirmed command unchanged, in a batch or alone through `POST /collections`; both replay the same receipt. A server without these routes answers 404 without an error envelope; the collector then sends each request on its own.
 
 Review uses `POST /collection-previews` with:
 

@@ -17,16 +17,18 @@ from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.collecting import (
     CollectedFile,
     CollectState,
-    collect_one,
     expand_selection,
+    prepare,
+    ready,
     resolve_review,
     save,
+    submit_many,
 )
 from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import RenameItem
 from videx_contracts.api.previews import CollectionOrigin, Resolution
-from videx_contracts.api.resources import IdentificationResult
-from videx_contracts.common import Fingerprint, TechnicalMetadata
+from videx_contracts.api.resources import IdentificationRequest, IdentificationResult
+from videx_contracts.common import MAX_BATCH_ITEMS, Fingerprint, TechnicalMetadata
 
 type Emit = Callable[[object], None]
 type Cancelled = Callable[[], bool]
@@ -89,32 +91,46 @@ class CollectJob:
 def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: Cancelled) -> None:
     """Collect each file in turn, emitting ``FileStarted``, ``BatchProgress``, ``Collected``.
 
+    Prepared files are sent to the server together (``submit_many``): the group goes out when it
+    is full, before a file that has to be read (so waiting results are not held up by a long
+    read), and at the end. ``Collected`` for a file therefore comes when its group is sent.
+    Cancelling stops before the next file; files already prepared are still sent.
+
     Progress counts only bytes actually read, so files known to the cache do not distort the
     rate and time-left estimate."""
     started = time.monotonic()
-    total = sum(job.bytes_to_read())
+    to_read = job.bytes_to_read()
+    total = sum(to_read)
     finished_bytes = 0
+    pending: list[tuple[int, CollectedFile]] = []
+
+    def send() -> None:
+        submit_many(client, [item for _, item in pending], job.origins)
+        for index, item in pending:
+            emit(Collected(index, item))
+        pending.clear()
+
     for index, path in enumerate(job.paths):
         if cancelled():
-            return
+            break
+        if pending and to_read[index] > 0:
+            send()
         emit(FileStarted(index, len(job.paths), path.name))
 
         def read(done: int, _total: int, base: int = finished_bytes) -> None:
             emit(BatchProgress(base + done, total, time.monotonic() - started))
 
-        item = collect_one(
-            client,
-            path,
-            job.ffprobe,
-            progress=read,
-            cancelled=cancelled,
-            origins=job.origins,
-            cache=job.cache,
-            verify=job.verify,
-        )
-        emit(Collected(index, item))
+        item = prepare(path, job.ffprobe, read, cancelled, job.cache, job.verify)
+        if ready(item):
+            pending.append((index, item))
+            if len(pending) >= MAX_BATCH_ITEMS:
+                send()
+        else:
+            emit(Collected(index, item))
         if not item.from_cache:
             finished_bytes += job.sizes[index]
+    if pending:
+        send()
 
 
 def retry(
@@ -147,19 +163,27 @@ class Refreshed:
 def refresh(
     client: VidexClient, targets: list[RefreshTarget], emit: Emit, cancelled: Cancelled
 ) -> Refreshed:
-    """Identify each target again; emits the index about to be asked."""
+    """Identify each target again, up to ``MAX_BATCH_ITEMS`` per request; after each request,
+    emits the index of the last target it answered."""
     results: list[tuple[CollectedFile, IdentificationResult]] = []
     errors: list[str] = []
-    for index, target in enumerate(targets):
+    for start in range(0, len(targets), MAX_BATCH_ITEMS):
         if cancelled():
             break
-        emit(index)
+        chunk = targets[start : start + MAX_BATCH_ITEMS]
+        requests = [
+            IdentificationRequest(
+                fingerprint=t.fingerprint, filename=t.filename, technical=t.technical
+            )
+            for t in chunk
+        ]
         try:
-            result = client.identify(target.fingerprint, target.filename, target.technical)
+            answers = client.identify_many(requests)
         except (ApiError, UncertainOutcome) as exc:
-            errors.append(f"{target.filename}: {exc}")
-            continue
-        results.append((target.item, result))
+            errors.extend(f"{target.filename}: {exc}" for target in chunk)
+        else:
+            results.extend(zip((t.item for t in chunk), answers, strict=True))
+        emit(start + len(chunk) - 1)
     return Refreshed(results, errors)
 
 

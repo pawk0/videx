@@ -4,8 +4,9 @@ from typing import Annotated, ClassVar, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
-from videx_contracts.api.commands import Mutation
+from videx_contracts.api.commands import Acknowledgment, Mutation
 from videx_contracts.common import (
+    MAX_BATCH_ITEMS,
     UNKNOWN_TECHNICAL,
     ApiWarning,
     Assessment,
@@ -19,6 +20,7 @@ from videx_contracts.common import (
     Timestamp,
     Uuid,
 )
+from videx_contracts.errors import ErrorBody
 
 PREVIEW_TTL_SECONDS = 1800
 
@@ -112,6 +114,47 @@ class CollectionResult(Contract):
     file_id: Id
     revision: Revision
     created: bool
+
+
+class CollectionBatchRequest(Contract):
+    """Several collection saves in one request; each is its own command (docs/API.md
+    section 6). Not atomic: every item commits or fails on its own."""
+
+    items: Annotated[list[CollectionSave], Field(min_length=1, max_length=MAX_BATCH_ITEMS)]
+
+    @model_validator(mode="after")
+    def _distinct_operation_ids(self) -> CollectionBatchRequest:
+        ids = [item.operation_id for item in self.items]
+        if len(set(ids)) != len(ids):
+            raise ValueError("items contain the same operation_id more than once")
+        return self
+
+
+class CollectionBatchSaved(Contract):
+    """The item's acknowledgment, exactly as ``POST /collections`` would have returned it."""
+
+    status: Literal["saved"]
+    acknowledgment: Acknowledgment
+    replayed: bool
+
+
+class CollectionBatchFailed(Contract):
+    """The error ``POST /collections`` would have returned for the item; nothing was saved."""
+
+    status: Literal["error"]
+    http_status: int
+    error: ErrorBody
+
+
+type CollectionBatchItem = Annotated[
+    CollectionBatchSaved | CollectionBatchFailed, Field(discriminator="status")
+]
+
+
+class CollectionBatchResult(Contract):
+    """One outcome per request item, in the same order."""
+
+    items: list[CollectionBatchItem]
 
 
 # ---------------------------------------------------------------- preview envelope

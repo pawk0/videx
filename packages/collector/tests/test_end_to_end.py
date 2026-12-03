@@ -12,7 +12,15 @@ from fastapi.testclient import TestClient
 
 from server_helpers import API_KEY, Clock, make_settings
 from videx_collector import collecting
-from videx_collector.batch import BatchProgress, Collected, CollectJob, collect_batch
+from videx_collector.batch import (
+    BatchProgress,
+    Collected,
+    CollectJob,
+    RefreshTarget,
+    collect_batch,
+    refresh,
+    retry,
+)
 from videx_collector.cache import HashCache
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.collecting import collect_one, resolve_review
@@ -21,8 +29,8 @@ from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import RenameItem, preview_item, report_pending, run_batch
 from videx_collector.trashing import find_rejected, move_to_trash
 from videx_contracts.api.commands import AssessmentSet, VideoCreate
-from videx_contracts.api.previews import CollectionOrigin, Resolution
-from videx_contracts.common import OriginInput, PrimaryVideo, TechnicalMetadata
+from videx_contracts.api.previews import CollectionOrigin, CollectionSave, Resolution
+from videx_contracts.common import Fingerprint, OriginInput, PrimaryVideo, TechnicalMetadata
 from videx_contracts.wire import to_wire
 from videx_server.app import build_services, create_app
 
@@ -434,3 +442,187 @@ def test_batch_progress_counts_only_files_read(
     assert job.bytes_to_read() == [0, 0]
     verify = CollectJob([known, new], [4096, 8192], None, [], cache, verify=True)
     assert verify.bytes_to_read() == [4096, 8192]
+
+
+# ---------------------------------------------------------------- batched server requests
+
+
+class Recorder:
+    """Passes requests to the server, recording their paths; can act as an older server
+    (no batch routes) or lose the response to a route."""
+
+    def __init__(self, inner: TestClient) -> None:
+        self.inner = inner
+        self.paths: list[str] = []
+        self.missing: set[str] = set()
+        self.lose: set[str] = set()
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/api/v1")
+        self.paths.append(path)
+        if path in self.missing:
+            return httpx.Response(404, json={"detail": "Not Found"})
+        response = self.inner.request(
+            request.method, str(request.url), content=request.read(), headers=dict(request.headers)
+        )
+        if path in self.lose:
+            raise httpx.ReadTimeout("lost response", request=request)
+        return httpx.Response(
+            response.status_code, headers=response.headers, content=response.content
+        )
+
+    def client(self) -> VidexClient:
+        http = httpx.Client(transport=httpx.MockTransport(self.handle))
+        return VidexClient("http://testserver", API_KEY, http=http)
+
+
+def run_job(client: VidexClient, job: CollectJob) -> list[Collected]:
+    events: list[object] = []
+    collect_batch(client, job, events.append, lambda: False)
+    return [e for e in events if isinstance(e, Collected)]
+
+
+def test_batch_sends_prepared_files_together(
+    tmp_path: Path, server: TestClient, inspected: list[str]
+) -> None:
+    del inspected
+    recorder = Recorder(server)
+    client = recorder.client()
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    names = ["A.mkv", "B.mkv", "New.mkv", "C.mkv"]
+    paths = [tmp_path / name for name in names]
+    for number, path in enumerate(paths):
+        _ = make_old(path, bytes([number + 1]) * 4096)
+    for path in (paths[0], paths[1], paths[3]):
+        assert collect_one(client, path, cache=cache).state == "saved"
+    recorder.paths.clear()
+
+    collected = run_job(client, CollectJob(paths, [4096] * 4, None, [], cache))
+    # The two cached files go before New.mkv is read; New.mkv and C.mkv go together at the end.
+    assert recorder.paths == [
+        "/identification-batches",
+        "/collection-batches",
+        "/identification-batches",
+        "/collection-batches",
+    ]
+    assert [c.index for c in collected] == [0, 1, 2, 3]
+    items = [c.item for c in collected]
+    assert [i.state for i in items] == ["saved"] * 4
+    assert [i.from_cache for i in items] == [True, True, False, True]
+    assert all(i.identification is not None for i in items)
+    assert items[2].result is not None and items[2].result.created
+    assert len({i.command.operation_id for i in items if i.command is not None}) == 4
+
+
+def test_batch_items_keep_their_own_outcome(
+    tmp_path: Path, client: VidexClient, inspected: list[str]
+) -> None:
+    first, second = tmp_path / "First.mkv", tmp_path / "Second.mkv"
+    _ = make_old(first, b"\x01" * 4096)
+    _ = make_old(second, b"\x02" * 4096)
+    assert collect_one(client, first).state == "saved"
+    inspected[0] = "h264"  # First.mkv now disagrees with the catalog's codec.
+    collected = run_job(client, CollectJob([first, second], [4096, 4096], None, []))
+    review, saved = (c.item for c in collected)
+    assert review.state == "review" and review.conflicts[0].key == "/technical/primary_video"
+    assert saved.state == "saved" and saved.result is not None and saved.result.created
+
+
+def test_lost_batch_response_leaves_every_item_retryable(
+    tmp_path: Path, server: TestClient, inspected: list[str]
+) -> None:
+    del inspected
+    recorder = Recorder(server)
+    client = recorder.client()
+    paths = [tmp_path / "One.mkv", tmp_path / "Two.mkv"]
+    for number, path in enumerate(paths):
+        _ = make_old(path, bytes([number + 1]) * 4096)
+    recorder.lose.add("/collection-batches")
+    items = [c.item for c in run_job(client, CollectJob(paths, [4096, 4096], None, []))]
+    assert [i.state for i in items] == ["uncertain", "uncertain"]
+
+    recorder.lose.clear()
+    recorder.paths.clear()
+    retried = [retry(client, item.copy(), None) for item in items]
+    # The saves were committed with the lost response: the same commands replay them.
+    assert recorder.paths == ["/collections", "/collections"]
+    assert [i.state for i in retried] == ["saved", "saved"]
+    assert all(i.result is not None and i.result.created for i in retried)
+
+
+def test_batch_falls_back_on_a_server_without_batch_routes(
+    tmp_path: Path, server: TestClient, inspected: list[str]
+) -> None:
+    del inspected
+    recorder = Recorder(server)
+    recorder.missing = {"/identification-batches", "/collection-batches"}
+    client = recorder.client()
+    paths = [tmp_path / "One.mkv", tmp_path / "Two.mkv"]
+    for number, path in enumerate(paths):
+        _ = make_old(path, bytes([number + 1]) * 4096)
+    items = [c.item for c in run_job(client, CollectJob(paths, [4096, 4096], None, []))]
+    assert [i.state for i in items] == ["saved", "saved"]
+    assert all(i.identification is not None for i in items)
+    # Both files are read, so each is sent on its own. The batch routes come in the same
+    # server version, so one missing route sends everything to the single routes.
+    assert recorder.paths == [
+        "/identification-batches",
+        "/identifications",
+        "/collections",
+        "/identifications",
+        "/collections",
+    ]
+    assert not client.batches
+
+
+def test_batch_route_errors_other_than_a_missing_route_are_not_hidden(
+    server: TestClient,
+) -> None:
+    def unauthorized(request: httpx.Request) -> httpx.Response:
+        response = server.request(
+            request.method, str(request.url), content=request.read(), headers={}
+        )
+        return httpx.Response(response.status_code, content=response.content)
+
+    http = httpx.Client(transport=httpx.MockTransport(unauthorized))
+    client = VidexClient("http://testserver", API_KEY, http=http)
+    command = CollectionSave(
+        operation_id=str(uuid.uuid4()),
+        fingerprint=Fingerprint(hash_algorithm="blake3", full_hash="ab" * 32, byte_size=1),
+        filename="One.mkv",
+    )
+    with pytest.raises(ApiError) as caught:
+        client.save_collections([command])
+    assert caught.value.code == "authentication_required" and client.batches
+    assert client.save_collections([]) == [] and client.identify_many([]) == []
+
+
+def test_refresh_identifies_targets_in_one_request(
+    tmp_path: Path, server: TestClient, inspected: list[str]
+) -> None:
+    del inspected
+    recorder = Recorder(server)
+    client = recorder.client()
+    paths = [tmp_path / "One.mkv", tmp_path / "Two.mkv"]
+    for number, path in enumerate(paths):
+        _ = make_old(path, bytes([number + 1]) * 4096)
+    items = [c.item for c in run_job(client, CollectJob(paths, [4096, 4096], None, []))]
+    targets = []
+    for item in items:
+        assert item.hashed is not None and item.inspection is not None
+        targets.append(
+            RefreshTarget(item, item.hashed.fingerprint, item.path.name, item.inspection.technical)
+        )
+    recorder.paths.clear()
+    events: list[object] = []
+    refreshed = refresh(client, targets, events.append, lambda: False)
+    assert recorder.paths == ["/identification-batches"] and events == [1]
+    assert [item for item, _ in refreshed.results] == items and refreshed.errors == []
+    exact = [result.exact_match for _, result in refreshed.results]
+    assert [m.id if m else None for m in exact] == [
+        i.result.file_id if i.result else None for i in items
+    ]
+
+    recorder.lose.add("/identification-batches")
+    lost = refresh(client, targets, events.append, lambda: False)
+    assert lost.results == [] and [e.split(":")[0] for e in lost.errors] == ["One.mkv", "Two.mkv"]

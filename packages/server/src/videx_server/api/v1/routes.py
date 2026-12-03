@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from videx_contracts import API_VERSION
 from videx_contracts.api import commands as c
 from videx_contracts.api import previews as p
-from videx_contracts.api.resources import IdentificationRequest
+from videx_contracts.api.resources import IdentificationBatchRequest, IdentificationRequest
 from videx_contracts.common import ASSESSMENTS, CLIP_CLASSIFICATIONS, format_timestamp
 from videx_contracts.wire import canonical_value
 from videx_server.api.v1.common import (
@@ -216,6 +216,13 @@ def identifications(body: RawBody, services: ServicesDep) -> JSONResponse:
         return json_response(result)
 
 
+@router.post("/identification-batches")
+def identification_batch(body: RawBody, services: ServicesDep) -> JSONResponse:
+    request = parse_body(body, IdentificationBatchRequest)
+    with services.database.read() as session:
+        return json_response(reads.identify_many(session, request.items))
+
+
 # ---------------------------------------------------------------- videos
 
 
@@ -395,6 +402,12 @@ def origin_filenames(
 @router.post("/collections")
 def save_collection(body: RawBody, services: ServicesDep) -> JSONResponse:
     return ack_response(collection.save(services, parse_body(body, p.CollectionSave)))
+
+
+@router.post("/collection-batches")
+def save_collection_batch(body: RawBody, services: ServicesDep) -> JSONResponse:
+    request = parse_body(body, p.CollectionBatchRequest)
+    return json_response(collection.save_many(services, request.items))
 
 
 @router.post("/collection-previews")

@@ -320,8 +320,13 @@ _TAG_RE = re.compile(r"\[[^\[\]]*\]")
 
 
 def identify(
-    session: Session, fingerprint: Fingerprint, filename: str, technical: TechnicalMetadata
+    session: Session,
+    fingerprint: Fingerprint,
+    filename: str,
+    technical: TechnicalMetadata,
+    index: matching.Index | None = None,
 ) -> r.IdentificationResult:
+    """Exact match, identity tag, and suggestions; pass ``index`` to reuse one catalog load."""
     exact = q.file_by_fingerprint(
         session, fingerprint.hash_algorithm, fingerprint.full_hash, fingerprint.byte_size
     )
@@ -367,7 +372,7 @@ def identify(
         byte_size=fingerprint.byte_size,
         exclude_video_id=None if exact is None else exact.video_id,
     )
-    suggestions = matching.load_index(session).suggest(query)
+    suggestions = (index or matching.load_index(session)).suggest(query)
     return r.IdentificationResult.model_construct(
         exact_match=None if exact is None else s.file_summary(exact),
         identity_hint=r.IdentityHint.model_construct(
@@ -375,6 +380,19 @@ def identify(
         ),
         suggestions=suggestions,
         warnings=warnings,
+    )
+
+
+def identify_many(
+    session: Session, requests: list[r.IdentificationRequest]
+) -> r.IdentificationBatchResult:
+    """Identify each request against one matching index, loaded once for the whole batch."""
+    index = matching.load_index(session)
+    return r.IdentificationBatchResult.model_construct(
+        items=[
+            identify(session, req.fingerprint, req.filename, req.technical, index)
+            for req in requests
+        ]
     )
 
 
