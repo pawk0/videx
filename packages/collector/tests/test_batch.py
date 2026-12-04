@@ -175,3 +175,14 @@ def test_merge_required_names_both_records_and_can_be_collected_again(tmp_path: 
     batch.items = [item]
     targets, _ = batch.collect_job(None, [])
     assert targets == [item]
+
+
+def test_adding_counts_new_and_already_listed_files(tmp_path: Path) -> None:
+    for name in ("a.mkv", "b.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    batch = Batch()
+    first = batch.add([tmp_path / "a.mkv"], False)
+    assert (first.added, first.already_listed) == (1, 0)
+    second = batch.add([tmp_path], False)
+    assert (second.added, second.already_listed) == (1, 1)
+    assert [i.path.name for i in batch.items] == ["a.mkv", "b.mkv"]

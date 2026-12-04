@@ -12,6 +12,7 @@ from qt_helpers import make_window, wait_until
 from videx_collector import app
 from videx_collector.batch import CollectJob
 from videx_collector.client import UncertainOutcome, VidexClient
+from videx_collector.collecting import CollectedFile
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import HashResult, LocalSnapshot
 from videx_collector.lifecycle import SavedFile
@@ -31,9 +32,11 @@ from videx_collector.ui.main_window import (
     first_few,
     format_bytes,
     format_duration,
+    identification_cell,
 )
-from videx_contracts.api.previews import Conflict
-from videx_contracts.common import Fingerprint
+from videx_contracts.api.previews import CollectionResult, Conflict
+from videx_contracts.api.resources import FileSummary, IdentificationResult, Suggestion
+from videx_contracts.common import UNKNOWN_TECHNICAL, Fingerprint
 
 pytestmark = pytest.mark.usefixtures("qapp")
 
@@ -410,3 +413,106 @@ def test_review_values_are_formatted_by_field() -> None:
         "unknown codec · unknown size · unknown scan type"
     )
     assert format_value("/x", [1, 2]) == "[1, 2]"
+
+
+def summary(file_id: int, video_id: int | None, assessment: str) -> FileSummary:
+    return FileSummary.model_validate(
+        {
+            "id": file_id,
+            "revision": 1,
+            "video_id": video_id,
+            "fingerprint": {"hash_algorithm": "blake3", "full_hash": "a" * 64, "byte_size": 1},
+            "is_provisional": False,
+            "assessment": assessment,
+            "derivation_type": None,
+            "technical": UNKNOWN_TECHNICAL.model_dump(mode="json"),
+            "flaws": None,
+        },
+        strict=False,
+    )
+
+
+def suggestion(kind: str, suggestion_id: int, score: float, reason: str) -> Suggestion:
+    return Suggestion.model_validate(
+        {"kind": kind, "id": suggestion_id, "score": score, "reasons": [reason]}
+    )
+
+
+def identification(
+    exact: FileSummary | None = None,
+    suggestions: tuple[Suggestion, ...] = (),
+    tag: str = "absent",
+) -> IdentificationResult:
+    return IdentificationResult.model_validate(
+        {
+            "exact_match": None if exact is None else exact.model_dump(mode="json"),
+            "identity_hint": {"status": tag, "candidate_file_ids": []},
+            "suggestions": [s.model_dump(mode="json") for s in suggestions],
+            "warnings": [],
+        },
+        strict=False,
+    )
+
+
+def test_identification_cell_names_the_match_and_explains_tags(tmp_path: Path) -> None:
+    item = CollectedFile(tmp_path / "a.mkv")
+    assert identification_cell(item) == ("", "")  # Not asked yet.
+    item.identification = identification()
+    assert identification_cell(item)[0] == "no match"
+    video = suggestion("video", 7, 0.82, "duration_match")
+    provisional = suggestion("provisional_file", 40, 0.41, "size_match")
+    item.identification = identification(suggestions=(video, provisional), tag="conflicting")
+    text, tip = identification_cell(item)
+    assert text == "possibly v7 (82%) · 1 more · Videx tag out of date"
+    assert "provisional file #40 (41%): size match" in tip and "Renaming replaces it" in tip
+    item.identification = identification(summary(22, None, "rejected"))
+    assert identification_cell(item)[0] == "unidentified · rejected"
+
+
+def test_catalog_column_shows_an_exact_match_before_it_is_saved(tmp_path: Path) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    [item] = window.items
+    item.identification = identification(summary(22, 3, "kept"))
+    item.state = "review"
+    window.refresh_table()
+    cell = window.table.item(0, 2)
+    assert cell is not None and cell.text() == "#22" and cell.font().italic()
+    assert "not saved yet" in cell.toolTip()
+    item.result = CollectionResult.model_validate(
+        {"file_id": 22, "created": False, "revision": 1}, strict=False
+    )
+    item.state = "saved"
+    window.refresh_table()
+    cell = window.table.item(0, 2)
+    assert cell is not None and cell.text() == "#22" and not cell.font().italic()
+
+
+def test_adding_says_what_was_added_and_left_out(tmp_path: Path) -> None:
+    folder = tmp_path / "Show"
+    (folder / "Season 1").mkdir(parents=True)
+    (folder / "notes.txt").write_bytes(b"1")
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    assert not window.placeholder.isHidden()
+    window.add_paths([tmp_path / "a.mkv", folder])
+    assert window.placeholder.isHidden()
+    text = window.status.text()
+    assert text.startswith("Added 1 file(s); 1 file(s) in the list.")
+    assert "Left out 1 file(s) that are not videos." in text
+    assert "Show has no videos directly inside; tick Include subfolders" in text
+    window.add_paths([tmp_path / "a.mkv"])
+    assert window.status.text() == "Added 0 file(s); 1 file(s) in the list. 1 already listed."
+    window.clear()
+    assert not window.placeholder.isHidden()
+
+
+def test_files_dropped_while_work_runs_are_added_for_the_next_collect(tmp_path: Path) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    window._busy(True)  # pyrefly: ignore[protected-access]
+    assert window.add_files_button.isEnabled() and not window.clear_button.isEnabled()
+    window.add_paths([tmp_path / "a.mkv"])
+    assert [i.state for i in window.items] == ["queued"]
+    assert "next Collect" in window.status.text()

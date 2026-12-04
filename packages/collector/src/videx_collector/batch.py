@@ -17,11 +17,12 @@ from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.collecting import (
     CollectedFile,
     CollectState,
-    expand_selection,
+    Selection,
     prepare,
     ready,
     resolve_review,
     save,
+    select,
     submit_many,
 )
 from videx_collector.lifecycle import SavedFile
@@ -190,6 +191,15 @@ def refresh(
 # ---------------------------------------------------------------- the working list
 
 
+@dataclass(frozen=True, slots=True)
+class Added:
+    """The outcome of ``Batch.add``."""
+
+    added: int
+    already_listed: int
+    selection: Selection
+
+
 class Batch:
     """The files selected in this session and what is known about each."""
 
@@ -198,12 +208,17 @@ class Batch:
 
     # ------------------------------------------------------------ selection
 
-    def add(self, paths: Iterable[Path], include_subfolders: bool) -> None:
+    def add(self, paths: Iterable[Path], include_subfolders: bool) -> Added:
+        """Add the selected files not listed yet; says what was added and left out."""
+        selection = select(paths, include_subfolders)
         known = {i.path for i in self.items}
-        for path in expand_selection(paths, include_subfolders):
+        added = 0
+        for path in selection.files:
             if path not in known:
                 known.add(path)
                 self.items.append(CollectedFile(path))
+                added += 1
+        return Added(added, len(selection.files) - added, selection)
 
     def clear(self) -> None:
         self.items = []

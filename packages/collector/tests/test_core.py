@@ -7,7 +7,7 @@ from keyring.backend import KeyringBackend
 from keyring.backends.fail import Keyring as FailKeyring
 
 from videx_collector.client import normalize_base_url
-from videx_collector.collecting import expand_selection
+from videx_collector.collecting import expand_selection, select
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import FileChangedError, LocalSnapshot, hash_file
 from videx_collector.renaming import destination_occupied, destination_problem, rename_no_replace
@@ -107,3 +107,16 @@ def test_keystore_falls_back_to_session_only() -> None:
     assert store.load() == "k" * 40
     fresh = KeyStore(backend=backend)
     assert fresh.load() is None
+
+
+def test_selection_reports_what_it_left_out(tmp_path: Path) -> None:
+    empty = tmp_path / "Season 1"
+    (empty / "Disc 1").mkdir(parents=True)
+    (empty / "Disc 1" / "a.mkv").write_bytes(b"1")
+    (empty / "cover.jpg").write_bytes(b"1")
+    (tmp_path / "b.mp4").write_bytes(b"1")
+    selection = select([empty, tmp_path / "b.mp4", tmp_path / "gone.mkv"], False)
+    assert [p.name for p in selection.files] == ["b.mp4"]
+    assert (selection.left_out, selection.missing, selection.unsearched) == (1, 1, [(empty, 1)])
+    deep = select([empty], True)
+    assert [p.name for p in deep.files] == ["a.mkv"] and deep.unsearched == []

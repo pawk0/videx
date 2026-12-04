@@ -123,27 +123,55 @@ class CollectedFile(Lifecycle[CollectState]):
         )
 
 
-def expand_selection(paths: Iterable[Path], include_subfolders: bool) -> list[Path]:
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """What a selection of files and folders comes to, and what was left out of it."""
+
+    files: list[Path]
+    left_out: int = 0  # Files in the folders that are not videos.
+    missing: int = 0  # Selected paths that no longer exist.
+    # Folders with no video directly inside but with subfolders, when those were not searched,
+    # and how many subfolders each has.
+    unsearched: list[tuple[Path, int]] = field(default_factory=list[tuple[Path, int]])
+
+
+def select(paths: Iterable[Path], include_subfolders: bool) -> Selection:
     """Explicit files always; folders contribute video files (recursively only if asked)."""
     seen: set[Path] = set()
     out: list[Path] = []
+    left_out = missing = 0
+    unsearched: list[tuple[Path, int]] = []
     for path in paths:
         candidates: list[Path]
         if path.is_dir():
             walker = path.rglob("*") if include_subfolders else path.iterdir()
-            candidates = sorted(
-                p for p in walker if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
-            )
+            files: list[Path] = []
+            subfolders = 0
+            for entry in walker:
+                if entry.is_file():
+                    files.append(entry)
+                elif entry.is_dir():
+                    subfolders += 1
+            candidates = sorted(p for p in files if p.suffix.lower() in VIDEO_EXTENSIONS)
+            left_out += len(files) - len(candidates)
+            if not candidates and subfolders and not include_subfolders:
+                unsearched.append((path, subfolders))
         elif path.is_file():
             candidates = [path]
         else:
+            missing += 1
             continue
         for candidate in candidates:
             key = candidate.resolve()
             if key not in seen:
                 seen.add(key)
                 out.append(candidate)
-    return out
+    return Selection(out, left_out, missing, unsearched)
+
+
+def expand_selection(paths: Iterable[Path], include_subfolders: bool) -> list[Path]:
+    """The files of ``select``, without what was left out."""
+    return select(paths, include_subfolders).files
 
 
 def collect_one(
@@ -324,7 +352,8 @@ def _apply_save(item: CollectedFile, outcome: SaveOutcome) -> None:
         return
     result, _ = outcome
     item.result = result
-    item.move_to("saved", f"{'New' if result.created else 'Known'} file #{result.file_id}")
+    # The Catalog column shows the file number.
+    item.move_to("saved", "Added to the catalog" if result.created else "Already in the catalog")
 
 
 def _merge_message(details: dict[str, JsonValue]) -> str:
