@@ -2,7 +2,8 @@
 
 Viewers such as video-compare open on a fixed display and forget where they were moved. While a
 viewer the collector started is running, its window's position is remembered; the next viewer's
-window is moved there as soon as it appears. Windows only: elsewhere nothing is followed.
+window is moved there as soon as it appears, and fitted to that display when the last one filled
+it. Windows only: elsewhere nothing is followed.
 """
 
 import sys
@@ -11,6 +12,14 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 FIND_WINDOW_FOR = 15.0  # Seconds to wait for a started viewer to show its window.
+# A window spanning this much of its display's work area across or down was fitted to it. Window
+# frames and title bars take some room, and so do the borders Windows keeps outside the visible
+# edges, so a fitted window is a little smaller (or, when maximized, larger) than the area.
+FIT_SHARE = 0.95
+# A window moved to a display with other scaling may be resized by Windows or by the viewer
+# just after the move; for this long a window that is not where it was put is put there again.
+SETTLE_FOR = 1.0
+PLACE_ATTEMPTS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +63,28 @@ def placed(window: Rect, at: Rect, area: Rect) -> tuple[int, int]:
     return x, y
 
 
+def fills(window: Rect, area: Rect) -> bool:
+    """Whether ``window`` was sized to fit ``area``: it spans nearly all of it across or down."""
+    return window.width >= area.width * FIT_SHARE or window.height >= area.height * FIT_SHARE
+
+
+def fitted(window: Rect, client: tuple[int, int], area: Rect) -> Rect | None:
+    """``window`` made as large as fits in ``area``, centred there, keeping the shape of its
+    client area (the picture), whose size is ``client``; None when the sizes are unusable."""
+    width, height = client
+    frame_width, frame_height = window.width - width, window.height - height
+    if width <= 0 or height <= 0 or frame_width < 0 or frame_height < 0:
+        return None
+    scale = min((area.width - frame_width) / width, (area.height - frame_height) / height)
+    if scale <= 0:
+        return None
+    outer_width = round(width * scale) + frame_width
+    outer_height = round(height * scale) + frame_height
+    x = area.left + (area.width - outer_width) // 2
+    y = area.top + (area.height - outer_height) // 2
+    return Rect(x, y, x + outer_width, y + outer_height)
+
+
 class WindowSystem(Protocol):
     """The few window operations needed; ``Win32Windows`` provides them on Windows."""
 
@@ -65,14 +96,18 @@ class WindowSystem(Protocol):
         """Where ``window`` is, or None when it is minimized or gone."""
         ...
 
+    def client_size(self, window: int) -> tuple[int, int] | None:
+        """The size of ``window``'s client area, inside its frame, or None when unknown."""
+        ...
+
     def exists(self, window: int) -> bool: ...
 
     def work_area(self, rect: Rect) -> Rect | None:
         """The work area of the display ``rect`` is mostly on, or None when it is on none."""
         ...
 
-    def move(self, window: int, x: int, y: int) -> None:
-        """Move ``window``'s top-left corner, keeping its size; errors are ignored."""
+    def set_rect(self, window: int, rect: Rect) -> None:
+        """Move and size ``window`` to ``rect``; errors are ignored."""
         ...
 
 
@@ -82,6 +117,10 @@ class _Watched:
     finished: Callable[[], bool]
     since: float
     window: int | None = None
+    # Where the window was put, while it may still be moved or resized by others.
+    target: Rect | None = None
+    placed_at: float = 0.0
+    attempts: int = 0
 
 
 @dataclass(slots=True)
@@ -99,8 +138,8 @@ class ViewerWindows:
             self.watched.append(_Watched(pid, finished, now))
 
     def placing(self) -> bool:
-        """Whether a viewer's window is still awaited, so ``tick`` should come soon."""
-        return any(w.window is None for w in self.watched)
+        """Whether a viewer's window is still awaited or settling, so ``tick`` should come soon."""
+        return any(w.window is None or w.target is not None for w in self.watched)
 
     def tick(self, now: float) -> bool:
         """Place new windows and note where followed ones are; False once none is left."""
@@ -115,12 +154,22 @@ class ViewerWindows:
                 if (window := system.main_window(watched.pid)) is None:
                     continue
                 watched.window = window
-                self._place(system, window)
+                watched.placed_at = now
+                self._place(system, watched)
             rect = system.rect(watched.window)
             if rect is None:
                 if watched.finished() or not system.exists(watched.window):
                     self.watched.remove(watched)
-            elif rect != self.remembered:
+                continue
+            if watched.target is not None:
+                if rect == watched.target or now - watched.placed_at > SETTLE_FOR:
+                    watched.target = None
+                elif watched.attempts < PLACE_ATTEMPTS:
+                    self._place(system, watched)
+                    continue
+                else:
+                    watched.target = None
+            if rect != self.remembered:
                 self.remembered = rect
                 self.remember(rect)
         return bool(self.watched)
@@ -129,16 +178,26 @@ class ViewerWindows:
         """Follow no more windows; the viewers keep running."""
         self.watched.clear()
 
-    def _place(self, system: WindowSystem, window: int) -> None:
+    def _place(self, system: WindowSystem, watched: _Watched) -> None:
+        """Put the window where the remembered one was, fitted to its display if that was."""
+        window = watched.window
         remembered = self.remembered
-        if remembered is None or (rect := system.rect(window)) is None:
+        if window is None or remembered is None or (rect := system.rect(window)) is None:
             return
         area = system.work_area(remembered)
         if area is None:  # That display is no longer connected.
             return
-        x, y = placed(rect, remembered, area)
-        if (x, y) != (rect.left, rect.top):
-            system.move(window, x, y)
+        target = None
+        if fills(remembered, area) and (client := system.client_size(window)) is not None:
+            target = fitted(rect, client, area)
+        if target is None:
+            x, y = placed(rect, remembered, area)
+            target = Rect(x, y, x + rect.width, y + rect.height)
+        watched.attempts += 1
+        watched.target = None
+        if target != rect:
+            system.set_rect(window, target)
+            watched.target = target
 
 
 if sys.platform == "win32":
@@ -149,7 +208,7 @@ if sys.platform == "win32":
     _ENUM_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     _GW_OWNER = 4
     _MONITOR_DEFAULTTONULL = 0
-    _SWP_NOSIZE, _SWP_NOZORDER, _SWP_NOACTIVATE = 0x0001, 0x0004, 0x0010
+    _SWP_NOZORDER, _SWP_NOACTIVATE = 0x0004, 0x0010
 
     class _MonitorInfo(ctypes.Structure):
         _fields_ = (
@@ -173,6 +232,8 @@ if sys.platform == "win32":
     _user32.GetWindow.restype = wintypes.HWND
     _user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
     _user32.GetWindowRect.restype = wintypes.BOOL
+    _user32.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+    _user32.GetClientRect.restype = wintypes.BOOL
     _user32.MonitorFromRect.argtypes = (ctypes.POINTER(wintypes.RECT), wintypes.DWORD)
     _user32.MonitorFromRect.restype = wintypes.HMONITOR
     _user32.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(_MonitorInfo))
@@ -222,6 +283,12 @@ if sys.platform == "win32":
                 return None
             return _rect(r)
 
+        def client_size(self, window: int) -> tuple[int, int] | None:
+            r = wintypes.RECT()
+            if not _user32.GetClientRect(window, ctypes.byref(r)):
+                return None
+            return r.right - r.left, r.bottom - r.top
+
         def exists(self, window: int) -> bool:
             return bool(_user32.IsWindow(window))
 
@@ -236,9 +303,11 @@ if sys.platform == "win32":
                 return None
             return _rect(info.rcWork)
 
-        def move(self, window: int, x: int, y: int) -> None:
-            flags = _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE
-            _ = _user32.SetWindowPos(window, None, x, y, 0, 0, flags)
+        def set_rect(self, window: int, rect: Rect) -> None:
+            flags = _SWP_NOZORDER | _SWP_NOACTIVATE
+            _ = _user32.SetWindowPos(
+                window, None, rect.left, rect.top, rect.width, rect.height, flags
+            )
 
     def window_system() -> WindowSystem | None:
         return Win32Windows()

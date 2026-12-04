@@ -73,7 +73,7 @@ Workflow: add files or folders (drag and drop works), **Collect** to hash, inspe
 
 The collector opens two files in an external viewer, [video-compare](https://github.com/pixop/video-compare) by default (download its Windows zip and set **Viewer program** under **Settings → Comparing**; any viewer that takes two paths works, with **Arguments** such as `-m hstack {left} {right}`).
 
-On Windows, each new viewer window opens where the last one was, even on another display.
+On Windows, each new viewer window opens where the last one was, even on another display, and fills that display when the last one did (after **W** in video-compare, for example).
 
 - In the collector, select two files, right-click, and choose **Compare side by side**.
 - In the browser catalog, the **Compare** panel of a video has **▶ beside #N** links, and so does each suggested video under **Identify this file** on an unidentified file's page. On Windows, click **Open links here** under **Settings → Comparing** once so these links open in the collector. It finds the files among those already in its list, otherwise in the **Library folders** set there (by identity tag or a known filename, and exact size), and asks when it cannot. Nothing about where files are is saved. Links work while a batch is being collected, too: the result shows on its own line under the progress, and **Stop looking** ends a slow folder search without stopping the batch.
