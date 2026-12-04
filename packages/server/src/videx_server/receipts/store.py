@@ -60,6 +60,32 @@ def find_replay(
     return None if receipt is None else _replay(receipt, kind, digest)
 
 
+def apply_mutation(
+    session: Session,
+    *,
+    operation_id: str,
+    kind: str,
+    digest: str,
+    apply: Callable[[Session], BaseModel],
+) -> MutationOutcome:
+    """Inside an open write transaction: replay the receipt, or apply the command and add its
+    receipt. Several commands can share one transaction (``Services.mutate_many``)."""
+    replay = find_replay(session, operation_id, kind, digest)
+    if replay is not None:
+        return replay
+    result: JsonValue = apply(session).model_dump(mode="json")
+    session.add(
+        OperationReceipt(
+            operation_id=operation_id,
+            operation_kind=kind,
+            request_digest=digest,
+            result_json=json.dumps(result, separators=(",", ":"), sort_keys=True),
+        )
+    )
+    session.flush()
+    return MutationOutcome(_acknowledgment(operation_id, kind, result), replayed=False)
+
+
 def run_mutation(
     database: Database,
     *,
@@ -78,17 +104,6 @@ def run_mutation(
     if before_write is not None:
         before_write()
     with database.write() as session:
-        replay = find_replay(session, operation_id, kind, digest)
-        if replay is not None:
-            return replay
-        result: JsonValue = apply(session).model_dump(mode="json")
-        session.add(
-            OperationReceipt(
-                operation_id=operation_id,
-                operation_kind=kind,
-                request_digest=digest,
-                result_json=json.dumps(result, separators=(",", ":"), sort_keys=True),
-            )
+        return apply_mutation(
+            session, operation_id=operation_id, kind=kind, digest=digest, apply=apply
         )
-        session.flush()
-    return MutationOutcome(_acknowledgment(operation_id, kind, result), replayed=False)

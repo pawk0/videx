@@ -65,7 +65,7 @@ Do not assume a usable credential store is available on every installation. If n
 
 ### Atomicity and connection failures
 
-Collection uses per-file atomicity: save a file's metadata, hash, encountered filename, and submitted origin in one database transaction. Either all submitted changes for that file are saved or none are. Previously completed files in a batch remain saved when a later file fails; the whole batch is not rolled back.
+Collection uses per-file atomicity: a file's metadata, hash, encountered filename, and submitted origin are saved together. Either all submitted changes for that file are saved or none are. Files sent to the server together are saved in one database transaction, each in its own savepoint: a file the server refuses, for example because it needs review, saves nothing and does not stop the others, which are committed together. An unexpected server failure rolls back that whole transaction; the server then saves the same files one transaction each, so a fault affecting one file does not prevent saving the others. Previously completed files remain saved when a later file fails.
 
 A failed or uncertain save can be retried without creating duplicate records or associations. A connection timeout can mean that the server committed the save but its response was lost; do not assume that a timeout proves no changes occurred.
 

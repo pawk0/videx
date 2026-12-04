@@ -4,10 +4,18 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 from server_helpers import HASH_A, HASH_B, Api, error_code, fingerprint, technical
+from videx_contracts.api.previews import CollectionResult, CollectionSave
 from videx_contracts.common import MAX_BATCH_ITEMS
+from videx_server.db.models import File
+from videx_server.errors import ApiError, server_busy
+from videx_server.receipts import kinds
+from videx_server.receipts.store import MutationOutcome
 from videx_server.services import collection, matching
+from videx_server.services.context import Services, bump
 
 HASH_C = "c3" * 32
 
@@ -135,7 +143,78 @@ def test_collection_batch_validates_the_whole_request(api: Api) -> None:
     assert api.get("/files").json()["items"] == []
 
 
-def test_collection_batch_reports_an_unexpected_failure_for_that_item_only(
+def test_collection_batch_commits_its_items_in_one_transaction(
+    api: Api, services: Services
+) -> None:
+    [first] = batch(api, [save(technical=technical(codec="h264"))])
+    assert first["status"] == "saved"
+    writes: list[object] = []
+    event.listen(services.database.write_engine, "begin", writes.append)
+
+    items = [
+        save(fingerprint=fingerprint(HASH_B), filename="New.mkv"),
+        save(filename="Conflicting.mkv", technical=technical(codec="hevc")),
+        save(fingerprint=fingerprint(HASH_C), filename="Other.mkv"),
+    ]
+    statuses = [item["status"] for item in batch(api, items)]
+    assert statuses == ["saved", "error", "saved"]
+    assert len(writes) == 1
+
+
+def test_collection_batch_counts_revisions_per_item(api: Api) -> None:
+    [first] = batch(api, [save(filename="A.mkv", technical=technical(codec="h264"))])
+    file_id = first["acknowledgment"]["result"]["file_id"]
+    revision = first["acknowledgment"]["result"]["revision"]
+
+    added_b, refused, added_c = batch(
+        api,
+        [
+            save(filename="B.mkv"),
+            save(filename="X.mkv", technical=technical(codec="hevc")),
+            save(filename="C.mkv"),
+        ],
+    )
+    # Two changes to one file in one transaction still get a revision each, and the refused
+    # item in between uses none.
+    assert added_b["acknowledgment"]["result"]["revision"] == revision + 1
+    assert refused["error"]["code"] == "collection_review_required"
+    assert added_c["acknowledgment"]["result"]["revision"] == revision + 2
+    stored = api.file(file_id)
+    assert stored["revision"] == revision + 2
+    assert sorted(stored["filenames"]) == ["A.mkv", "B.mkv", "C.mkv"]
+
+
+def test_a_refused_command_rolls_back_alone(api: Api, services: Services) -> None:
+    [first] = batch(api, [save()])
+    file_id = first["acknowledgment"]["result"]["file_id"]
+    revision = first["acknowledgment"]["result"]["revision"]
+
+    def touch(session: Session, command: CollectionSave) -> CollectionResult:
+        file = session.get_one(File, file_id)
+        bump(session, file)
+        file.notes = command.filename
+        session.flush()
+        if command.filename == "Refused.mkv":
+            raise ApiError(409, "refused", "Refused after writing.")
+        return CollectionResult(file_id=file.id, revision=file.revision, created=False)
+
+    refused_command = CollectionSave.model_validate(save(filename="Refused.mkv"))
+    kept_command = CollectionSave.model_validate(save(filename="Kept.mkv"))
+    refused, kept = services.mutate_many(
+        kinds.COLLECTION_SAVE, [refused_command, kept_command], touch
+    )
+    assert isinstance(refused, ApiError) and refused.code == "refused"
+    assert isinstance(kept, MutationOutcome)
+    assert kept.result(CollectionResult).revision == revision + 1
+    stored = api.file(file_id)
+    assert stored["revision"] == revision + 1
+    assert stored["notes"] == "Kept.mkv"
+    # The refused command left no receipt: sent again, it runs again rather than replaying.
+    [again] = services.mutate_many(kinds.COLLECTION_SAVE, [refused_command], touch)
+    assert isinstance(again, ApiError) and again.code == "refused"
+
+
+def test_collection_batch_falls_back_to_one_transaction_per_item(
     api: Api, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     save_unreviewed = collection.save_unreviewed
@@ -146,9 +225,9 @@ def test_collection_batch_reports_an_unexpected_failure_for_that_item_only(
         return save_unreviewed(session, command, now)
 
     monkeypatch.setattr(collection, "save_unreviewed", broken)
-    broken_item = save(filename="Broken.mkv")
     fine = save(fingerprint=fingerprint(HASH_B), filename="Fine.mkv")
-    failed, saved = batch(api, [broken_item, fine])
+    broken_item = save(filename="Broken.mkv")
+    saved, failed = batch(api, [fine, broken_item])
     assert failed == {
         "status": "error",
         "http_status": 500,
@@ -159,9 +238,26 @@ def test_collection_batch_reports_an_unexpected_failure_for_that_item_only(
             "retryable": True,
         },
     }
-    assert saved["status"] == "saved"
+    # The shared transaction was rolled back, so the item before the failure was saved anew
+    # in its own transaction rather than replayed.
+    assert saved["status"] == "saved" and saved["replayed"] is False
+    assert "a collection batch failed; saving its items one at a time" in caplog.text
     assert "unhandled error in a collection batch item" in caplog.text
     # No receipt survived the failed item: the same command succeeds once the fault is gone.
     monkeypatch.setattr(collection, "save_unreviewed", save_unreviewed)
-    [retried] = batch(api, [broken_item])
+    retried_fine, retried = batch(api, [fine, broken_item])
+    assert retried_fine["replayed"] is True
     assert retried["status"] == "saved" and retried["replayed"] is False
+
+
+def test_collection_batch_is_refused_whole_when_the_server_is_busy(
+    api: Api, services: Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def busy(*_args: object) -> object:
+        raise server_busy()
+
+    monkeypatch.setattr(services, "mutate_many", busy)
+    response = api.send("POST", "/collection-batches", {"items": [save()]})
+    assert response.status_code == 503
+    assert error_code(response) == "server_busy"
+    assert api.get("/files").json()["items"] == []

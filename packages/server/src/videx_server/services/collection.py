@@ -212,11 +212,12 @@ def planner_from_claims(
     return planner
 
 
-def save(services: Services, command: CollectionSave) -> MutationOutcome:
-    """Save one collected file: directly, or as the reviewed preview its token names."""
-    token = command.preview_token
+def _saver(services: Services) -> Callable[[Session, CollectionSave], BaseModel]:
+    """Apply one collection command inside the write transaction: directly, or as the reviewed
+    preview its token names."""
 
-    def apply(session: Session) -> BaseModel:
+    def apply(session: Session, command: CollectionSave) -> BaseModel:
+        token = command.preview_token
         if token is None:
             return save_unreviewed(session, command, services.now)
         planner = planner_from_claims(services.now)
@@ -227,7 +228,15 @@ def save(services: Services, command: CollectionSave) -> MutationOutcome:
 
         return commit(services.signer, session, token, "collection", services.now(), checked)
 
-    return services.mutate(kinds.COLLECTION_SAVE, {}, command, apply)
+    return apply
+
+
+def save(services: Services, command: CollectionSave) -> MutationOutcome:
+    """Save one collected file in its own transaction."""
+    apply = _saver(services)
+    return services.mutate(
+        kinds.COLLECTION_SAVE, {}, command, lambda session: apply(session, command)
+    )
 
 
 def _failed(error: ApiError) -> CollectionBatchFailed:
@@ -237,7 +246,32 @@ def _failed(error: ApiError) -> CollectionBatchFailed:
     return CollectionBatchFailed(status="error", http_status=error.status, error=body)
 
 
+def _saved(outcome: MutationOutcome) -> CollectionBatchSaved:
+    ack = Acknowledgment.model_validate(outcome.acknowledgment, strict=False)
+    return CollectionBatchSaved(status="saved", acknowledgment=ack, replayed=outcome.replayed)
+
+
 def save_many(services: Services, commands: list[CollectionSave]) -> CollectionBatchResult:
+    """Save the commands in one transaction, each under its own savepoint and receipt.
+
+    A refused item (review required, merge required, a stale preview...) saves nothing and is
+    reported in its place; the other items commit together. An unexpected failure rolls back
+    the whole transaction; the items are then saved one transaction each (``save_each``), so
+    the failure is reported for the items it affects and the others are still saved.
+    """
+    try:
+        outcomes = services.mutate_many(kinds.COLLECTION_SAVE, commands, _saver(services))
+    except ApiError:  # Busy before anything was saved: the whole request fails.
+        raise
+    except Exception:
+        log.exception("a collection batch failed; saving its items one at a time")
+        return save_each(services, commands)
+    return CollectionBatchResult(
+        items=[_failed(o) if isinstance(o, ApiError) else _saved(o) for o in outcomes]
+    )
+
+
+def save_each(services: Services, commands: list[CollectionSave]) -> CollectionBatchResult:
     """Save each command as ``save`` would, in its own transaction and under its own receipt.
 
     One item's failure never stops or undoes the others; it is reported in that item's place.
@@ -262,8 +296,5 @@ def save_many(services: Services, commands: list[CollectionSave]) -> CollectionB
                 )
             )
             continue
-        ack = Acknowledgment.model_validate(outcome.acknowledgment, strict=False)
-        items.append(
-            CollectionBatchSaved(status="saved", acknowledgment=ack, replayed=outcome.replayed)
-        )
+        items.append(_saved(outcome))
     return CollectionBatchResult(items=items)
