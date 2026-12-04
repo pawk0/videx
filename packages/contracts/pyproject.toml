@@ -1,6 +1,6 @@
 [project]
 name = "videx-contracts"
-version = "0.9.0"
+version = "0.9.1"
 description = "Videx API contracts shared by the server and collector."
 requires-python = ">=3.15"
 dependencies = [
