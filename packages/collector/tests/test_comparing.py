@@ -214,6 +214,9 @@ def test_a_link_reaches_the_running_collector() -> None:
     # A second collector finds the first one answering and leaves the name to it.
     second = "result = not LinkServer(print, name=name).listen()"
     assert finish(in_another_collector(second, name)) == 0
+    # Every connection is let go once its collector leaves. Closing the server before that
+    # leaves a Windows pipe busy, and a connection attempt then waits 5 s, whatever its timeout.
+    wait_until(lambda: not server.pending)
     server.server.close()
     assert not forward(link, name)
 
