@@ -2,7 +2,7 @@
 section 6)."""
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import cast
 
@@ -40,6 +40,7 @@ from videx_server.services.review import (
     load_state,
     new_state,
     persist,
+    prefetch_states,
     state_json,
 )
 
@@ -124,8 +125,14 @@ def plan_collection(
         "blockers": [],
     }
     status = "needs_resolution" if resolver.unresolved else "ready"
+    # A known file collected again unchanged (its stored state, as loaded, is the final one)
+    # needs no writes. A completed provisional record always changes: it gains a fingerprint.
+    unchanged = target is not None and complete_file_id is None and final == base
 
     def apply() -> CollectionResult:
+        if unchanged:
+            assert target is not None
+            return CollectionResult(file_id=target.id, revision=target.revision, created=False)
         return _apply(session, target, final, now())
 
     return Plan(
@@ -251,6 +258,19 @@ def _saved(outcome: MutationOutcome) -> CollectionBatchSaved:
     return CollectionBatchSaved(status="saved", acknowledgment=ack, replayed=outcome.replayed)
 
 
+def prefetch(session: Session, commands: Sequence[CollectionSave]) -> None:
+    """Load the known files the commands name, with their names and origins, in a few queries
+    for the whole batch."""
+    files = q.prefetch_files_by_fingerprint(
+        session,
+        (
+            (c.fingerprint.hash_algorithm, c.fingerprint.full_hash, c.fingerprint.byte_size)
+            for c in commands
+        ),
+    )
+    prefetch_states(session, files)
+
+
 def save_many(services: Services, commands: list[CollectionSave]) -> CollectionBatchResult:
     """Save the commands in one transaction, each under its own savepoint and receipt.
 
@@ -260,7 +280,12 @@ def save_many(services: Services, commands: list[CollectionSave]) -> CollectionB
     the failure is reported for the items it affects and the others are still saved.
     """
     try:
-        outcomes = services.mutate_many(kinds.COLLECTION_SAVE, commands, _saver(services))
+        outcomes = services.mutate_many(
+            kinds.COLLECTION_SAVE,
+            commands,
+            _saver(services),
+            lambda session: prefetch(session, commands),
+        )
     except ApiError:  # Busy before anything was saved: the whole request fails.
         raise
     except Exception:

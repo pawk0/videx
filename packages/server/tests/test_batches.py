@@ -261,3 +261,107 @@ def test_collection_batch_is_refused_whole_when_the_server_is_busy(
     assert response.status_code == 503
     assert error_code(response) == "server_busy"
     assert api.get("/files").json()["items"] == []
+
+
+def collected_again(item: dict[str, Any]) -> dict[str, Any]:
+    return dict(item, operation_id=str(uuid.uuid4()))
+
+
+def with_origin(item: dict[str, Any], url: str = "https://example.com/release") -> dict[str, Any]:
+    origin = {"kind": "url", "value": url, "label": "Release"}
+    return dict(item, origins=[{"origin": origin, "associate_filename": True}])
+
+
+def test_collection_batch_reads_known_files_in_a_fixed_number_of_queries(
+    api: Api, services: Services
+) -> None:
+    known = [
+        with_origin(save(fingerprint=fingerprint(f"{i:02x}" * 32), filename=f"File {i}.mkv"))
+        for i in range(12)
+    ]
+    first = batch(api, known)
+    statements: list[str] = []
+
+    def record(_conn: object, _cursor: object, statement: str, *_args: object) -> None:
+        statements.append(statement.split()[0].upper())
+
+    event.listen(services.database.write_engine, "before_cursor_execute", record)
+    counts: list[int] = []
+    for size in (3, 12):
+        statements.clear()
+        again = batch(api, [collected_again(item) for item in known[:size]])
+        assert all(item["status"] == "saved" for item in again)
+        # Unchanged files keep their revisions; only the receipts are written.
+        assert [item["acknowledgment"]["result"] for item in again] == [
+            dict(item["acknowledgment"]["result"], created=False) for item in first[:size]
+        ]
+        assert {s for s in statements if s not in {"SELECT", "SAVEPOINT", "RELEASE"}} == {
+            "BEGIN",
+            "INSERT",
+        }
+        counts.append(statements.count("SELECT"))
+    # Receipts, files, and their origin filenames, origins, and filenames: one query each.
+    assert counts == [5, 5]
+    stored = api.file(first[0]["acknowledgment"]["result"]["file_id"])
+    assert stored["filenames"] == ["File 0.mkv"]
+    assert stored["origins"][0]["filenames"] == ["File 0.mkv"]
+
+
+def test_collection_batch_items_see_earlier_changes_to_the_same_file(api: Api) -> None:
+    [first] = batch(api, [with_origin(save(filename="A.mkv"))])
+    file_id = first["acknowledgment"]["result"]["file_id"]
+
+    other_url = "https://example.com/other"
+    relabelled = with_origin(save(filename="D.mkv"), other_url)
+    relabelled["origins"][0]["origin"]["label"] = "Another label"
+    b, c, again, conflicting = batch(
+        api,
+        [
+            with_origin(save(filename="B.mkv")),
+            with_origin(save(filename="C.mkv"), other_url),
+            with_origin(save(filename="C.mkv"), other_url),
+            relabelled,
+        ],
+    )
+    revision = first["acknowledgment"]["result"]["revision"]
+    assert b["acknowledgment"]["result"]["revision"] == revision + 1
+    assert c["acknowledgment"]["result"]["revision"] == revision + 2
+    # The third item found the second's changes and had nothing left to add.
+    assert again["acknowledgment"]["result"]["revision"] == revision + 2
+    # The origin the second item added has a label now, so a different one needs review.
+    assert conflicting["error"]["code"] == "collection_review_required"
+    stored = api.file(file_id)
+    assert stored["filenames"] == ["A.mkv", "B.mkv", "C.mkv"]
+    origins = {o["value"]: o["filenames"] for o in stored["origins"]}
+    assert origins == {"https://example.com/release": ["A.mkv", "B.mkv"], other_url: ["C.mkv"]}
+
+
+def test_collection_batch_does_not_take_a_provisional_record_for_a_complete_one(
+    api: Api,
+) -> None:
+    partial = {"hash_algorithm": "blake3", "full_hash": HASH_C, "byte_size": None}
+    provisional = api.mutate("POST", "/files", fingerprint=partial)["file_id"]
+    [result] = batch(api, [save(fingerprint=fingerprint(HASH_C, size=0), filename="Empty.mkv")])
+    assert result["status"] == "saved"
+    assert result["acknowledgment"]["result"]["created"] is True
+    assert result["acknowledgment"]["result"]["file_id"] != provisional
+
+
+def test_a_repeated_operation_id_replays_within_one_transaction(services: Services) -> None:
+    def create(session: Session, command: CollectionSave) -> CollectionResult:
+        file = File(
+            hash_algorithm=command.fingerprint.hash_algorithm,
+            full_hash=command.fingerprint.full_hash,
+            byte_size=command.fingerprint.byte_size,
+            assessment="unreviewed",
+            revision=1,
+        )
+        session.add(file)
+        session.flush()
+        return CollectionResult(file_id=file.id, revision=1, created=True)
+
+    command = CollectionSave.model_validate(save())
+    first, second = services.mutate_many(kinds.COLLECTION_SAVE, [command, command], create)
+    assert isinstance(first, MutationOutcome) and not first.replayed
+    assert isinstance(second, MutationOutcome) and second.replayed
+    assert second.acknowledgment == first.acknowledgment

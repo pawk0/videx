@@ -1,6 +1,6 @@
 """Small query helpers shared by services."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -17,6 +17,10 @@ from videx_server.db.models import (
     VideoComponent,
 )
 from videx_server.errors import not_found, revision_conflict
+
+type FingerprintKey = tuple[str, str, int]  # Algorithm, full hash, byte size.
+
+_FILES_BY_FINGERPRINT = "videx_files_by_fingerprint"
 
 
 def get_video(session: Session, video_id: int) -> Video:
@@ -40,6 +44,11 @@ def check_revision(owner: File | Video, expected: int) -> None:
 
 
 def file_by_fingerprint(session: Session, algorithm: str, full_hash: str, size: int) -> File | None:
+    key = (algorithm, full_hash, size)
+    known: dict[FingerprintKey, File] = session.info.get(_FILES_BY_FINGERPRINT, {})
+    file = known.get(key)
+    if file is not None and (file.hash_algorithm, file.full_hash, file.byte_size) == key:
+        return file
     return session.scalars(
         select(File).where(
             File.hash_algorithm == algorithm, File.full_hash == full_hash, File.byte_size == size
@@ -47,14 +56,43 @@ def file_by_fingerprint(session: Session, algorithm: str, full_hash: str, size: 
     ).one_or_none()
 
 
+def prefetch_files_by_fingerprint(session: Session, keys: Iterable[FingerprintKey]) -> list[File]:
+    """Load the files with these complete fingerprints, one query per hash algorithm.
+
+    For the rest of the session ``file_by_fingerprint`` answers these from memory (a file
+    found here is still checked against the fingerprint asked for; any other is queried)."""
+    wanted = set(keys)
+    by_algorithm: dict[str, set[str]] = {}
+    for algorithm, full_hash, _ in wanted:
+        by_algorithm.setdefault(algorithm, set()).add(full_hash)
+    found: dict[FingerprintKey, File] = session.info.setdefault(_FILES_BY_FINGERPRINT, {})
+    for algorithm, hashes in sorted(by_algorithm.items()):
+        for file in session.scalars(
+            select(File).where(File.hash_algorithm == algorithm, File.full_hash.in_(hashes))
+        ):
+            if file.full_hash is None or file.byte_size is None:
+                continue  # A provisional record never matches a complete fingerprint.
+            key = (algorithm, file.full_hash, file.byte_size)
+            if key in wanted:
+                found[key] = file
+    return [found[key] for key in sorted(wanted) if key in found]
+
+
 def filenames_of(session: Session, file_id: int) -> list[str]:
-    return list(
-        session.scalars(
-            select(FileFilename.filename)
-            .where(FileFilename.file_id == file_id)
-            .order_by(FileFilename.filename)
-        )
-    )
+    return filenames_of_many(session, [file_id])[file_id]
+
+
+def filenames_of_many(session: Session, file_ids: Sequence[int]) -> dict[int, list[str]]:
+    """Each file's encountered names, sorted, in one query; every requested ID is a key."""
+    out: dict[int, list[str]] = {file_id: [] for file_id in file_ids}
+    if out:
+        for file_id, name in session.execute(
+            select(FileFilename.file_id, FileFilename.filename)
+            .where(FileFilename.file_id.in_(out))
+            .order_by(FileFilename.file_id, FileFilename.filename)
+        ):
+            out[file_id].append(name)
+    return out
 
 
 def first_filenames(session: Session, file_ids: Iterable[int]) -> dict[int, str]:
@@ -155,24 +193,45 @@ def child_ids_of(session: Session, file_id: int) -> list[int]:
 
 
 def file_origins_of(session: Session, file_id: int) -> list[tuple[FileOrigin, Origin]]:
-    rows = session.execute(
-        select(FileOrigin, Origin)
-        .join(Origin, Origin.id == FileOrigin.origin_id)
-        .where(FileOrigin.file_id == file_id)
-        .order_by(Origin.kind, Origin.value)
-    )
-    return list(rows)
+    return file_origins_of_many(session, [file_id])[file_id]
+
+
+def file_origins_of_many(
+    session: Session, file_ids: Sequence[int]
+) -> dict[int, list[tuple[FileOrigin, Origin]]]:
+    """Each file's origin associations, by origin kind and value, in one query."""
+    out: dict[int, list[tuple[FileOrigin, Origin]]] = {file_id: [] for file_id in file_ids}
+    if out:
+        for assoc, origin in session.execute(
+            select(FileOrigin, Origin)
+            .join(Origin, Origin.id == FileOrigin.origin_id)
+            .where(FileOrigin.file_id.in_(out))
+            .order_by(FileOrigin.file_id, Origin.kind, Origin.value)
+        ):
+            out[assoc.file_id].append((assoc, origin))
+    return out
 
 
 def origin_filenames_of(session: Session, file_id: int) -> dict[int, list[str]]:
-    out: dict[int, list[str]] = {}
-    rows = session.execute(
-        select(FileOriginFilename.origin_id, FileOriginFilename.filename)
-        .where(FileOriginFilename.file_id == file_id)
-        .order_by(FileOriginFilename.filename)
-    )
-    for origin_id, filename in rows:
-        out.setdefault(origin_id, []).append(filename)
+    return origin_filenames_of_many(session, [file_id])[file_id]
+
+
+def origin_filenames_of_many(
+    session: Session, file_ids: Sequence[int]
+) -> dict[int, dict[int, list[str]]]:
+    """Each file's filenames per origin ID, sorted, in one query."""
+    out: dict[int, dict[int, list[str]]] = {file_id: {} for file_id in file_ids}
+    if out:
+        for file_id, origin_id, filename in session.execute(
+            select(
+                FileOriginFilename.file_id,
+                FileOriginFilename.origin_id,
+                FileOriginFilename.filename,
+            )
+            .where(FileOriginFilename.file_id.in_(out))
+            .order_by(FileOriginFilename.file_id, FileOriginFilename.filename)
+        ):
+            out[file_id].setdefault(origin_id, []).append(filename)
     return out
 
 

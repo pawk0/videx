@@ -6,7 +6,7 @@ with ``persist``. Keeping the logic on plain data lets previews and commits shar
 implementation, and lets a commit recompute exactly what was reviewed.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, cast
@@ -29,7 +29,7 @@ from videx_contracts.common import (
     TechnicalMetadata,
     format_timestamp,
 )
-from videx_server.db.models import File, FileOrigin, FileOriginFilename
+from videx_server.db.models import File, FileOrigin, FileOriginFilename, Origin
 from videx_server.errors import ApiError, validation_error
 from videx_server.services import queries as q
 from videx_server.services.origins import add_filename
@@ -84,10 +84,37 @@ class FileState:
         return sorted(self.origins)
 
 
+type _StoredDetails = tuple[dict[int, list[str]], list[tuple[FileOrigin, Origin]], list[str]]
+
+_PREFETCHED_STATES = "videx_prefetched_states"
+
+
+def prefetch_states(session: Session, files: Sequence[File]) -> None:
+    """Load the names and origins of ``files`` in three queries, for ``load_state``.
+
+    Each file's prefetched details serve its first ``load_state`` only: a later load in the
+    same session queries again, so it sees what commands since then changed."""
+    ids = [f.id for f in files]
+    names = q.origin_filenames_of_many(session, ids)
+    origins = q.file_origins_of_many(session, ids)
+    filenames = q.filenames_of_many(session, ids)
+    prefetched: dict[int, _StoredDetails] = session.info.setdefault(_PREFETCHED_STATES, {})
+    for file_id in ids:
+        prefetched[file_id] = (names[file_id], origins[file_id], filenames[file_id])
+
+
 def load_state(session: Session, file: File) -> FileState:
-    names = q.origin_filenames_of(session, file.id)
+    prefetched: dict[int, _StoredDetails] = session.info.get(_PREFETCHED_STATES, {})
+    details = prefetched.pop(file.id, None)
+    if details is None:
+        details = (
+            q.origin_filenames_of(session, file.id),
+            q.file_origins_of(session, file.id),
+            q.filenames_of(session, file.id),
+        )
+    names, rows, filenames = details
     origins: dict[tuple[str, str], OriginDetail] = {}
-    for assoc, origin in q.file_origins_of(session, file.id):
+    for assoc, origin in rows:
         origins[(origin.kind, origin.value)] = OriginDetail(
             origin.kind,
             origin.value,
@@ -109,7 +136,7 @@ def load_state(session: Session, file: File) -> FileState:
         notes=file.notes,
         flaws=file.flaws,
         technical=technical_of(file),
-        filenames=set(q.filenames_of(session, file.id)),
+        filenames=set(filenames),
         origins=origins,
     )
 
