@@ -6,6 +6,7 @@ collector parses it as strictly as a link from the browser.
 
 import getpass
 import re
+import sys
 from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QTimer
@@ -30,6 +31,7 @@ def forward(link: str, name: str | None = None) -> bool:
     socket.connectToServer(name or server_name())
     if not socket.waitForConnected(TIMEOUT_MS):
         return False
+    allow_foreground()
     _ = socket.write(link.encode()[:MAX_LINK_LENGTH] + b"\n")
     _ = socket.flush()
     # A write that already went through leaves nothing to wait for, and waiting would then
@@ -39,6 +41,22 @@ def forward(link: str, name: str | None = None) -> bool:
     if socket.state() != QLocalSocket.LocalSocketState.UnconnectedState:
         _ = socket.waitForDisconnected(TIMEOUT_MS)
     return sent
+
+
+def allow_foreground() -> None:
+    """Let the running collector bring its window to the front for the link it is sent.
+
+    Windows lets a program take the foreground only while the user is working in it, or when
+    started by the one they are: this collector, started by the browser for a click, may; the
+    running one may not. Its window would then not come forward, and its taskbar button would
+    flash instead and stay highlighted until clicked. This collector exits right after sending,
+    and Windows withdraws the permission at the user's next input anyway.
+    """
+    if sys.platform == "win32":
+        import ctypes
+
+        asfw_any = -1  # Any process may set the foreground window.
+        _ = ctypes.windll.user32.AllowSetForegroundWindow(asfw_any)
 
 
 class LinkServer(QObject):

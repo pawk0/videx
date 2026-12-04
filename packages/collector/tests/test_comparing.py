@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QMessageBox
 from qt_helpers import make_window, wait_until
 from videx_collector.cache import CachedFile, HashCache
 from videx_collector.client import ApiError, VidexClient
-from videx_collector.comparing import CompareSettings, compare_argv, launch
+from videx_collector.comparing import CompareSettings, compare_argv, exit_text, launch
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import LocalSnapshot
 from videx_collector.links import (
@@ -116,6 +116,20 @@ def test_a_viewer_that_fails_reports_its_output() -> None:
     wait_until(fine.finished)
     assert fine.failure() is None
     fine.close()
+
+
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [
+        (3, "it exited with code 3"),
+        (0xFFFFFFFF, "it exited with code -1"),  # exit(-1), as Windows reports it
+        (0xC0000005, "it crashed (0xC0000005, an access violation)"),
+        (0xC0000135, "it crashed (0xC0000135)"),
+        (-11, "it was stopped by signal 11"),
+    ],
+)
+def test_exit_codes_are_described(code: int, text: str) -> None:
+    assert exit_text(code) == text
 
 
 def test_a_missing_viewer_raises_os_error(tmp_path: Path) -> None:
@@ -327,9 +341,11 @@ def test_compare_settings_survive_a_restart(tmp_path: Path) -> None:
 @pytest.fixture
 def window(tmp_path: Path) -> Iterator[MainWindow]:
     """A window for tests that start viewers: closing it releases their captured output,
-    which would otherwise be freed (and warned about) during some later test."""
+    which would otherwise be freed (and warned about) during some later test. The test viewers
+    exit by themselves; closing first would warn that their processes still run."""
     window = make_window(tmp_path)
     yield window
+    wait_until(lambda: all(viewer.finished() for viewer, _ in window.viewers))
     _ = window.close()
 
 
@@ -343,6 +359,29 @@ def test_two_listed_files_open_in_the_viewer(tmp_path: Path, window: MainWindow)
     wait_until(out.exists)
     assert out.read_text().splitlines() == [str(a), str(b)]
     assert "Comparing a.mkv (left) with b b.mkv (right)" in window.viewer_status.text()
+
+
+def test_a_viewer_that_fails_later_is_reported(tmp_path: Path, window: MainWindow) -> None:
+    """A viewer can stop with an error long after it opened, not only while opening a file."""
+    window.viewer_timer.setInterval(50)
+    started = tmp_path / "started"
+    script = (
+        "import pathlib, sys, time; pathlib.Path(sys.argv[1]).touch(); time.sleep(0.3); "
+        "print('decoding failed'); sys.exit(3)"
+    )
+    window.save_compare_settings(
+        CompareSettings(sys.executable, f'-c "{script}" "{started}" {{left}} {{right}}', [])
+    )
+    a, b = write(tmp_path / "a.mkv", 1), write(tmp_path / "b.mkv", 1)
+    assert window.compare_paths(a, b)
+    wait_until(started.exists)
+    assert window.viewer_status.text().startswith("Comparing a.mkv (left)")
+    wait_until(lambda: not window.viewers)
+    name = Path(sys.executable).name
+    assert window.viewer_status.text() == (
+        f"{name} stopped while comparing a.mkv with b.mkv: it exited with code 3: decoding failed"
+    )
+    assert not window.viewer_timer.isActive()
 
 
 def test_located_files_are_compared_with_a_note_when_unconfirmed(

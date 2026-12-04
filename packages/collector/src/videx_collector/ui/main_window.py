@@ -123,7 +123,9 @@ ITEM_INDEX_ROLE = Qt.ItemDataRole.UserRole
 STOP_WAIT_MS = 35_000  # Longer than the HTTP timeout, so an in-flight save can finish.
 TRASH_NAME = "Recycle Bin" if sys.platform == "win32" else "Trash"
 CONFIRM_LIST_LIMIT = 15
-VIEWER_CHECK_MS = 3000  # A viewer that fails to open a file usually exits within this time.
+# How often running viewers are checked, so one that stops with an error, even long after it
+# opened, is reported rather than just disappearing.
+VIEWER_WATCH_MS = 1000
 # Results that arrive together (a whole group of saves) are drawn together, at most this often.
 ROW_REDRAW_MS = 100
 
@@ -348,7 +350,11 @@ class MainWindow(QMainWindow):
         # Set to stop the search for a catalog link's files; None when none is running.
         self.lookup: threading.Event | None = None
         self.current_file = ""
-        self.viewers: list[Viewer] = []
+        # Running viewers, each with what to say if it stops with an error.
+        self.viewers: list[tuple[Viewer, str]] = []
+        self.viewer_timer = QTimer(self)
+        self.viewer_timer.setInterval(VIEWER_WATCH_MS)
+        self.viewer_timer.timeout.connect(self._watch_viewers)
         # Items whose rows are out of date; ``_redraw_changed`` draws them in one pass.
         self.changed: list[CollectedFile] = []
         self.redraw_timer = QTimer(self)
@@ -650,7 +656,8 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._drop_lookup()
-        for viewer in self.viewers:
+        self.viewer_timer.stop()
+        for viewer, _ in self.viewers:
             viewer.close()  # The viewers stay open; only their captured output is dropped.
         self.viewers = []
         self.settings.setValue("window/geometry", self.saveGeometry())
@@ -1256,19 +1263,31 @@ class MainWindow(QMainWindow):
                 "Set the viewer program in Settings.",
             )
             return False
-        for old in [v for v in self.viewers if v.finished()]:
-            old.close()
-            self.viewers.remove(old)
-        self.viewers.append(viewer)
         name = Path(program).name
+        stopped = f"{name} stopped while comparing {left.name} with {right.name}"
+        self.viewers.append((viewer, stopped))
+        self.viewer_timer.start()
         message = f"Comparing {left.name} (left) with {right.name} (right) in {name}."
         self._say(" ".join([message, *(notes or [])]))
-        QTimer.singleShot(VIEWER_CHECK_MS, self, lambda: self._check_viewer(viewer, name))
         return True
 
-    def _check_viewer(self, viewer: Viewer, name: str) -> None:
-        if (failure := viewer.failure()) is not None:
-            self._say(f"{name} stopped: {failure}")
+    def _watch_viewers(self) -> None:
+        """Report each viewer that stopped with an error, then drop its captured output.
+
+        A viewer can fail at any time, not only on opening (a file that cannot be decoded
+        further on, or a crash): without this, its window would just close with no reason given.
+        """
+        running: list[tuple[Viewer, str]] = []
+        for viewer, stopped in self.viewers:
+            if not viewer.finished():
+                running.append((viewer, stopped))
+                continue
+            if (failure := viewer.failure()) is not None:
+                self._say(f"{stopped}: {failure}")
+            viewer.close()
+        self.viewers = running
+        if not running:
+            self.viewer_timer.stop()
 
     # ------------------------------------------------------------ playing
 
