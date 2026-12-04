@@ -1,10 +1,11 @@
 """Operation receipts and the retry-safe mutation sequence (docs/API.md section 3)."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from pydantic import BaseModel, JsonValue
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from videx_contracts.wire import canonical_value
@@ -60,6 +61,42 @@ def find_replay(
     return None if receipt is None else _replay(receipt, kind, digest)
 
 
+def receipts_for(session: Session, operation_ids: Iterable[str]) -> dict[str, OperationReceipt]:
+    """The stored receipts among ``operation_ids``, in one query."""
+    ids = sorted(set(operation_ids))
+    if not ids:
+        return {}
+    rows = session.scalars(select(OperationReceipt).where(OperationReceipt.operation_id.in_(ids)))
+    return {r.operation_id: r for r in rows}
+
+
+def apply_mutation(
+    session: Session,
+    receipt: OperationReceipt | None,
+    *,
+    operation_id: str,
+    kind: str,
+    digest: str,
+    apply: Callable[[Session], BaseModel],
+) -> MutationOutcome:
+    """Inside an open write transaction: replay ``receipt``, the one stored for
+    ``operation_id`` as read in this transaction, or apply the command and add its receipt.
+    Several commands can share one transaction (``Services.mutate_many``)."""
+    if receipt is not None:
+        return _replay(receipt, kind, digest)
+    result: JsonValue = apply(session).model_dump(mode="json")
+    session.add(
+        OperationReceipt(
+            operation_id=operation_id,
+            operation_kind=kind,
+            request_digest=digest,
+            result_json=json.dumps(result, separators=(",", ":"), sort_keys=True),
+        )
+    )
+    session.flush()
+    return MutationOutcome(_acknowledgment(operation_id, kind, result), replayed=False)
+
+
 def run_mutation(
     database: Database,
     *,
@@ -78,17 +115,11 @@ def run_mutation(
     if before_write is not None:
         before_write()
     with database.write() as session:
-        replay = find_replay(session, operation_id, kind, digest)
-        if replay is not None:
-            return replay
-        result: JsonValue = apply(session).model_dump(mode="json")
-        session.add(
-            OperationReceipt(
-                operation_id=operation_id,
-                operation_kind=kind,
-                request_digest=digest,
-                result_json=json.dumps(result, separators=(",", ":"), sort_keys=True),
-            )
+        return apply_mutation(
+            session,
+            session.get(OperationReceipt, operation_id),
+            operation_id=operation_id,
+            kind=kind,
+            digest=digest,
+            apply=apply,
         )
-        session.flush()
-    return MutationOutcome(_acknowledgment(operation_id, kind, result), replayed=False)
