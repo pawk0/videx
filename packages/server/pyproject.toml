@@ -1,6 +1,6 @@
 [project]
 name = "videx-server"
-version = "0.9.2"
+version = "0.10.0"
 description = "Videx catalog server: JSON API, browser catalog, and database."
 requires-python = ">=3.15"
 dependencies = [
