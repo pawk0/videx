@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -83,6 +84,7 @@ from videx_collector.renaming import RenameItem
 from videx_collector.trashing import RejectedCheck, Trash, find_rejected, move_to_trash
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
+from videx_collector.viewer_windows import Rect, ViewerWindows, window_system
 from videx_contracts.api.previews import CollectionOrigin, Resolution
 from videx_contracts.api.resources import Suggestion
 from videx_contracts.common import OriginInput
@@ -124,6 +126,8 @@ STOP_WAIT_MS = 35_000  # Longer than the HTTP timeout, so an in-flight save can 
 TRASH_NAME = "Recycle Bin" if sys.platform == "win32" else "Trash"
 CONFIRM_LIST_LIMIT = 15
 VIEWER_CHECK_MS = 3000  # A viewer that fails to open a file usually exits within this time.
+VIEWER_PLACE_MS = 50  # How often to look for a new viewer's window, so it moves at once.
+VIEWER_FOLLOW_MS = 500  # How often to note where a viewer's window is.
 # Results that arrive together (a whole group of saves) are drawn together, at most this often.
 ROW_REDRAW_MS = 100
 
@@ -349,6 +353,13 @@ class MainWindow(QMainWindow):
         self.lookup: threading.Event | None = None
         self.current_file = ""
         self.viewers: list[Viewer] = []
+        self.viewer_windows = ViewerWindows(
+            window_system(),
+            Rect.parse(self._setting_str("compare/window")),
+            lambda rect: self.settings.setValue("compare/window", rect.text()),
+        )
+        self.viewer_timer = QTimer(self)
+        self.viewer_timer.timeout.connect(self._follow_viewers)
         # Items whose rows are out of date; ``_redraw_changed`` draws them in one pass.
         self.changed: list[CollectedFile] = []
         self.redraw_timer = QTimer(self)
@@ -650,6 +661,8 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._drop_lookup()
+        self.viewer_timer.stop()
+        self.viewer_windows.stop()
         for viewer in self.viewers:
             viewer.close()  # The viewers stay open; only their captured output is dropped.
         self.viewers = []
@@ -1260,6 +1273,8 @@ class MainWindow(QMainWindow):
             old.close()
             self.viewers.remove(old)
         self.viewers.append(viewer)
+        self.viewer_windows.watch(viewer.process.pid, viewer.finished, time.monotonic())
+        self._follow_viewers()
         name = Path(program).name
         message = f"Comparing {left.name} (left) with {right.name} (right) in {name}."
         self._say(" ".join([message, *(notes or [])]))
@@ -1269,6 +1284,14 @@ class MainWindow(QMainWindow):
     def _check_viewer(self, viewer: Viewer, name: str) -> None:
         if (failure := viewer.failure()) is not None:
             self._say(f"{name} stopped: {failure}")
+
+    def _follow_viewers(self) -> None:
+        """Move a new viewer's window to where the last one was, and note where it goes."""
+        if not self.viewer_windows.tick(time.monotonic()):
+            self.viewer_timer.stop()
+            return
+        placing = self.viewer_windows.placing()
+        self.viewer_timer.start(VIEWER_PLACE_MS if placing else VIEWER_FOLLOW_MS)
 
     # ------------------------------------------------------------ playing
 
