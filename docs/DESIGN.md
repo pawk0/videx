@@ -290,7 +290,7 @@ A batch shows progress and a result for each file. A failure on one file does no
 2. Extract or enter metadata and obtain a fingerprint where possible.
 3. Use any identity tag to look up a candidate record.
 4. Verify exact file identity against the complete fingerprint defined under [File and fingerprint](#file-and-fingerprint).
-5. If there is no exact match, show possible matches for manual review.
+5. If there is no exact match, show possible matches for manual review in the browser catalog, on the file's page.
 6. Assign the file to an existing video or create a video, or save it unidentified for later review. Record its assessment and origin as available.
 
 Filename tags and technical similarity are hints, not proof. A changed file may retain its old tag and even its size. A conflicting tag must be flagged rather than trusted.
@@ -308,6 +308,8 @@ Collection failure and metadata update rules:
 - If the file changes during collection, discard the collected result and require a retry rather than combining a hash and metadata from different versions. Do not alter an existing catalog record using that discarded result.
 - Fill empty technical metadata fields automatically when extraction supplies values. When extracted values conflict with existing metadata, show the differences for review before replacement.
 - Extraction never overwrites notes, flaws, statuses, or relationships.
+
+The collector reports for each file only what the catalog knows exactly: the file record with the same complete fingerprint (its video and assessment) and what an identity tag in its filename points to. It does not show possible matches; a file without a video is opened in the catalog to review them and assign it. Identification then stays fast for large batches, since possible matches are scored for one file at a time.
 
 Possible matches use filename/title similarity and duration to suggest videos. Codec, resolution, and size provide supporting context; differences do not exclude another encode of the same video. Exact ranking and thresholds remain implementation details to refine using real filenames and metadata.
 

@@ -609,10 +609,8 @@ def test_refresh_identifies_targets_in_one_request(
     items = [c.item for c in run_job(client, CollectJob(paths, [4096, 4096], None, []))]
     targets = []
     for item in items:
-        assert item.hashed is not None and item.inspection is not None
-        targets.append(
-            RefreshTarget(item, item.hashed.fingerprint, item.path.name, item.inspection.technical)
-        )
+        assert item.hashed is not None
+        targets.append(RefreshTarget(item, item.hashed.fingerprint, item.path.name))
     recorder.paths.clear()
     events: list[object] = []
     refreshed = refresh(client, targets, events.append, lambda: False)

@@ -36,7 +36,7 @@ def batch(api: Api, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------- identification
 
 
-def test_identification_batch_matches_single_requests_and_loads_the_index_once(
+def test_identification_batch_matches_single_requests_without_scoring_matches(
     api: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     video_id = api.mutate("POST", "/videos", name="Show S01E04")["video_id"]
@@ -53,21 +53,18 @@ def test_identification_batch_matches_single_requests_and_loads_the_index_once(
         {"fingerprint": fingerprint(HASH_B), "filename": "Show S01E04 1080p.mkv"},
         {"fingerprint": fingerprint(HASH_C), "filename": "Unrelated.mkv"},
     ]
+
+    def no_matching(session: Any) -> matching.Index:
+        raise AssertionError("identification must not score possible matches")
+
+    # Possible matches are the browser's: identifying never loads the matching index.
+    monkeypatch.setattr(matching, "load_index", no_matching)
     singles = [api.ok("POST", "/identifications", r) for r in requests]
-
-    loads: list[int] = []
-    load_index = matching.load_index
-
-    def counting(session: Any) -> matching.Index:
-        loads.append(1)
-        return load_index(session)
-
-    monkeypatch.setattr(matching, "load_index", counting)
     result = api.ok("POST", "/identification-batches", {"items": requests})
     assert result["items"] == singles
-    assert len(loads) == 1
     assert singles[0]["exact_match"]["video_id"] == video_id
-    assert singles[1]["suggestions"][0]["id"] == video_id
+    assert [s["exact_match"] for s in singles[1:]] == [None, None]
+    assert all(set(s) == {"exact_match", "identity_hint", "warnings"} for s in singles)
 
 
 def test_identification_batch_validates_its_size(api: Api) -> None:

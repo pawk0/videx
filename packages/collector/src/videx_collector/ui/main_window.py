@@ -86,7 +86,6 @@ from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
 from videx_collector.viewer_windows import Placement, ViewerWindows, window_system
 from videx_contracts.api.previews import CollectionOrigin, Resolution
-from videx_contracts.api.resources import Suggestion
 from videx_contracts.common import OriginInput
 
 STATE_LABELS: dict[CollectState, str] = {
@@ -188,20 +187,6 @@ TAG_NOTES: dict[str, tuple[str, str]] = {
 }
 
 
-def suggestion_name(suggestion: Suggestion) -> str:
-    kind = "v" if suggestion.kind == "video" else "provisional file #"
-    return f"{kind}{suggestion.id} ({round(suggestion.score * 100)}%)"
-
-
-def suggestions_tooltip(suggestions: list[Suggestion]) -> str:
-    lines = [
-        f"Possibly {suggestion_name(s)}: " + ", ".join(r.replace("_", " ") for r in s.reasons)
-        for s in suggestions
-    ]
-    lines.append("Use Open in catalog to review and assign.")
-    return "\n".join(lines)
-
-
 def identification_cell(item: CollectedFile) -> tuple[str, str]:
     """The Identification column's text and tooltip; empty before the catalog was asked."""
     ident = item.identification
@@ -219,15 +204,19 @@ def identification_cell(item: CollectedFile) -> tuple[str, str]:
             f"The catalog has this exact file as #{match.id}"
             + (f", assigned to video v{match.video_id}." if match.video_id else ", unassigned.")
         )
-    elif ident.suggestions:
-        best, *others = ident.suggestions
-        parts.append(f"possibly {suggestion_name(best)}")
-        if others:
-            parts[-1] += f" · {len(others)} more"
-        tips.append(suggestions_tooltip(ident.suggestions))
+    elif item.result is not None and item.result.created:
+        # Asked before the save: a new file is unassigned and unreviewed.
+        parts.append("unidentified · unreviewed")
+        tips.append(
+            f"New in the catalog as #{item.result.file_id}, not assigned to a video yet. "
+            "Use Open in catalog to see possible matches and assign it."
+        )
+    elif item.result is not None:
+        parts.append("in the catalog")
+        tips.append("Saved; use Refresh status to see its video and assessment.")
     else:
-        parts.append("no match")
-        tips.append("The catalog has no video that looks like this file.")
+        parts.append("not in the catalog")
+        tips.append("The catalog has no file with these exact bytes.")
     if (note := TAG_NOTES.get(ident.identity_hint.status)) is not None:
         parts.append(note[0])
         tips.append(note[1])

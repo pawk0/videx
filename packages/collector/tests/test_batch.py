@@ -146,7 +146,6 @@ def test_batch_rename_and_trash_inputs_use_saved_files_only(tmp_path: Path) -> N
 def test_batch_refresh_targets_and_results(tmp_path: Path) -> None:
     batch = Batch()
     item = saved_item(tmp_path / "a.mkv")
-    item.inspection = collecting.UNKNOWN
     batch.items.extend([item, CollectedFile(tmp_path / "b.mkv")])
     [target] = batch.refresh_targets()
     assert target.item is item and target.filename == "a.mkv"
@@ -154,7 +153,6 @@ def test_batch_refresh_targets_and_results(tmp_path: Path) -> None:
         {
             "exact_match": None,
             "identity_hint": {"status": "absent", "candidate_file_ids": []},
-            "suggestions": [],
             "warnings": [],
         },
         strict=False,

@@ -1,5 +1,5 @@
-"""Possible matches for files without an exact fingerprint match (docs/DESIGN.md "Collection
-and identification").
+"""Possible matches for a catalog file not assigned to a video, shown on its page in the browser
+(docs/DESIGN.md "Identification workflow"). The API's identification does not include them.
 
 Suggestions are hints for manual review, never proof: nothing here assigns, merges, or links
 records. A candidate is a video (compared through its title and its files' encountered names,
@@ -45,7 +45,6 @@ from rapidfuzz import fuzz
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from videx_contracts.api import resources as r
 from videx_server.db.models import File, FileFilename, Video
 from videx_server.naming.engine import split_extension
 
@@ -67,7 +66,28 @@ YEAR_CONFLICT = 0.6
 FINGERPRINT_CONFLICT = 0.5
 
 type Kind = Literal["video", "provisional_file"]
-type Reason = r.SuggestionReason
+type Reason = Literal[
+    "filename_similarity",
+    "title_similarity",
+    "duration_match",
+    "duration_similarity",
+    "duration_mismatch",
+    "technical_similarity",
+    "partial_hash_match",
+    "size_match",
+    "fingerprint_conflict",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Suggestion:
+    """A possible match, best first; ``score`` (0 to 1) is a hint's strength, not proof."""
+
+    kind: Kind
+    id: int
+    score: float
+    reasons: list[Reason]
+
 
 # ---------------------------------------------------------------- name normalization
 
@@ -438,14 +458,9 @@ class Scored:
     id: int
     reasons: list[Reason]
 
-    def suggestion(self) -> r.Suggestion:
+    def suggestion(self) -> Suggestion:
         score = round(min(max(self.rank, 0.0), 1.0), 3)
-        return r.Suggestion.model_construct(
-            kind=self.kind,
-            id=self.id,
-            score=score,
-            reasons=self.reasons,
-        )
+        return Suggestion(self.kind, self.id, score, self.reasons)
 
 
 class Index:
@@ -478,7 +493,7 @@ class Index:
                 positions |= self._postings[word]
         return [self.candidates[i] for i in sorted(positions)]
 
-    def suggest(self, query: Query, limit: int = 20) -> list[r.Suggestion]:
+    def suggest(self, query: Query, limit: int = 20) -> list[Suggestion]:
         forms = (form for filename in query.filenames for form in name_forms(filename))
         names = list({n.text: n for n in forms if n.text}.values())
         scored = [s for c in self._related(names) if (s := self._score(query, names, c))]

@@ -6,7 +6,6 @@ from pydantic import Field
 
 from videx_contracts.common import (
     MAX_BATCH_ITEMS,
-    UNKNOWN_TECHNICAL,
     ApiWarning,
     Assessment,
     Basename,
@@ -88,9 +87,12 @@ class IdentityHintsResponse(Contract):
 
 
 class IdentificationRequest(Contract):
+    """What the catalog knows about one local file: its exact record and its identity tag.
+
+    Possible matches are not part of identification; the browser shows them on a file's page."""
+
     fingerprint: Fingerprint
     filename: Basename
-    technical: TechnicalMetadata = UNKNOWN_TECHNICAL
 
 
 type IdentityHintStatus = Literal[
@@ -103,31 +105,9 @@ class IdentityHint(Contract):
     candidate_file_ids: list[Id]
 
 
-type SuggestionReason = Literal[
-    "filename_similarity",
-    "title_similarity",
-    "duration_match",
-    "duration_similarity",
-    "duration_mismatch",
-    "technical_similarity",
-    "partial_hash_match",
-    "size_match",
-    "fingerprint_conflict",
-]
-
-
-class Suggestion(Contract):
-    kind: Literal["video", "provisional_file"]
-    id: Id
-    score: Annotated[float, Field(ge=0, le=1)]
-    """Provisional ranking strength; results are already ordered, ties broken by ID."""
-    reasons: list[SuggestionReason]
-
-
 class IdentificationResult(Contract):
     exact_match: FileSummary | None
     identity_hint: IdentityHint
-    suggestions: list[Suggestion]
     warnings: list[ApiWarning]
 
 

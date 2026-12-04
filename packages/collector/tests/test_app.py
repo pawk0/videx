@@ -36,7 +36,7 @@ from videx_collector.ui.main_window import (
     identification_cell,
 )
 from videx_contracts.api.previews import CollectionResult, Conflict
-from videx_contracts.api.resources import FileSummary, IdentificationResult, Suggestion
+from videx_contracts.api.resources import FileSummary, IdentificationResult
 from videx_contracts.common import UNKNOWN_TECHNICAL, Fingerprint
 
 pytestmark = pytest.mark.usefixtures("qapp")
@@ -458,22 +458,11 @@ def summary(file_id: int, video_id: int | None, assessment: str) -> FileSummary:
     )
 
 
-def suggestion(kind: str, suggestion_id: int, score: float, reason: str) -> Suggestion:
-    return Suggestion.model_validate(
-        {"kind": kind, "id": suggestion_id, "score": score, "reasons": [reason]}
-    )
-
-
-def identification(
-    exact: FileSummary | None = None,
-    suggestions: tuple[Suggestion, ...] = (),
-    tag: str = "absent",
-) -> IdentificationResult:
+def identification(exact: FileSummary | None = None, tag: str = "absent") -> IdentificationResult:
     return IdentificationResult.model_validate(
         {
             "exact_match": None if exact is None else exact.model_dump(mode="json"),
             "identity_hint": {"status": tag, "candidate_file_ids": []},
-            "suggestions": [s.model_dump(mode="json") for s in suggestions],
             "warnings": [],
         },
         strict=False,
@@ -483,14 +472,21 @@ def identification(
 def test_identification_cell_names_the_match_and_explains_tags(tmp_path: Path) -> None:
     item = CollectedFile(tmp_path / "a.mkv")
     assert identification_cell(item) == ("", "")  # Not asked yet.
-    item.identification = identification()
-    assert identification_cell(item)[0] == "no match"
-    video = suggestion("video", 7, 0.82, "duration_match")
-    provisional = suggestion("provisional_file", 40, 0.41, "size_match")
-    item.identification = identification(suggestions=(video, provisional), tag="conflicting")
+    item.identification = identification(tag="conflicting")
     text, tip = identification_cell(item)
-    assert text == "possibly v7 (82%) · 1 more · Videx tag out of date"
-    assert "provisional file #40 (41%): size match" in tip and "Renaming replaces it" in tip
+    assert text == "not in the catalog · Videx tag out of date"
+    assert "Renaming replaces it" in tip
+    # Asked before the save: a file the save added is new, unassigned and unreviewed.
+    item.result = CollectionResult.model_validate(
+        {"file_id": 22, "created": True, "revision": 1}, strict=False
+    )
+    text, tip = identification_cell(item)
+    assert text == "unidentified · unreviewed · Videx tag out of date"
+    assert "#22" in tip and "Open in catalog to see possible matches" in tip
+    item.result = CollectionResult.model_validate(
+        {"file_id": 22, "created": False, "revision": 1}, strict=False
+    )
+    assert identification_cell(item)[0] == "in the catalog · Videx tag out of date"
     item.identification = identification(summary(22, None, "rejected"))
     assert identification_cell(item)[0] == "unidentified · rejected"
 

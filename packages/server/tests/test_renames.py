@@ -146,6 +146,8 @@ def test_identification_hints(api: Api) -> None:
     ).json()
     assert other["exact_match"] is None
     assert other["identity_hint"]["status"] == "conflicting"
-    assert any(s["kind"] == "video" for s in other["suggestions"])
+    assert "suggestions" not in other
+    with_metadata = {"fingerprint": fingerprint(), "filename": tagged, "technical": technical()}
+    assert error_code(api.send("POST", "/identifications", with_metadata)) == "validation_error"
     hints = api.get("/identity-hints", hash_prefix=HASH_A[:8]).json()
     assert hints["verified"] is False and hints["candidates"][0]["id"] == file_id
