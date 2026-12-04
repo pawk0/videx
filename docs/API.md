@@ -113,7 +113,7 @@ Ordinary edits require `expected_revision` on the owner. An actual change to fie
 | `GET /files/{file_id}/rename-events` | `limit`, `cursor` | Page of `RenameEvent` |
 | `GET /files/{file_id}/restorable-filenames` | `limit`, `cursor` | Page of `{filename}` |
 | `GET /identity-hints` | `hash_prefix` (8–64 lowercase hex characters); optional `video_id` | `{candidates: FileSummary[], verified: false}` |
-| `POST /identifications` | `fingerprint: Fingerprint`, `filename`, optional `technical: TechnicalMetadata` | Identification result below; read-only, no receipt |
+| `POST /identifications` | `fingerprint: Fingerprint`, `filename` | Identification result below; read-only, no receipt |
 | `POST /identification-batches` | `items`: 1–100 `/identifications` bodies | `{items}`: one identification result per item, in order; read-only, no receipt |
 
 All routes in this and subsequent tables have the `/api/v1` prefix. Boolean filters accept `true`/`false`; incompatible filters, such as `video_id` together with `unassigned=true`, return 422. `source_missing=true` means clips without a source, not every video with a null source. `q` searches video names for videos and encountered names for files; it never means an exact byte match.
@@ -128,7 +128,7 @@ Resource shapes:
 - `FileSummary`: `id`, `revision`, `video_id`, `fingerprint: PartialFingerprint`, `is_provisional`, `assessment`, `derivation_type`, `technical`, `flaws`.
 - `File`: all summary fields plus `notes`, `parent_file_ids: integer[]`, `filenames: string[]`, `origins: OriginAssociation[]`. Rename history and children are separate reads. Parent details/origins remain explicitly those of the parent.
 
-A batch identification answers each item exactly as `POST /identifications` would, from one read of the catalog; the server loads its matching data once for the whole batch. An invalid item rejects the whole request with 422.
+A batch identification answers each item exactly as `POST /identifications` would, from one read of the catalog; the server looks up the exact matches of the whole batch together. An invalid item rejects the whole request with 422.
 
 Identification returns:
 
@@ -139,14 +139,13 @@ Identification returns:
     "status": "absent",
     "candidate_file_ids": []
   },
-  "suggestions": [],
   "warnings": []
 }
 ```
 
 `exact_match` is `FileSummary|null`, found only by the complete fingerprint. `identity_hint.status` is `absent | consistent | conflicting | ambiguous | malformed | unresolved`; the candidate IDs are hints parsed from the submitted basename. A well-formed tag pointing to no candidate is unresolved. Consistency requires the exact match and correct video assignment. Ambiguous/malformed tags do not prevent catalog collection but block normal renaming.
 
-Each suggestion is `{kind: "video"|"provisional_file", id, score, reasons: string[]}`; initially return at most 20, best ranked first with ID as tie-breaker. `score` is a number from 0 to 1 showing the strength of the hint; the server already orders by it (a provisional record matched by hash can outrank a 1.0 name match), and it is not comparable across catalogs or server versions. Reasons can include `filename_similarity`, `title_similarity`, `duration_match` (equal to the millisecond), `duration_similarity`, `duration_mismatch`, `technical_similarity` (same resolution and codec), `partial_hash_match`, `size_match`, and `fingerprint_conflict` (a provisional record whose known hash or size contradicts the submitted fingerprint; it is listed so a mistaken entry can be found, but it cannot be completed with this file). Ranking is provisional and is never authoritative. Identification does not assign videos, complete records, change assessments, or create ancestry. The collector may use hints while hashing, but must finish hashing before identification or saving.
+Identification does not return possible matches: scoring every video for every file made identifying a large batch slow, and possible matches are reviewed where a file is assigned, on its page in the browser catalog (DESIGN.md, [Identification workflow](DESIGN.md#identification-workflow)). Identification does not assign videos, complete records, change assessments, or create ancestry. The collector may use hints while hashing, but must finish hashing before identification or saving.
 
 ## 5. Ordinary catalog commands
 

@@ -10,7 +10,7 @@ from sqlalchemy import Select, exists, or_, select
 from sqlalchemy.orm import Session
 
 from videx_contracts.api import resources as r
-from videx_contracts.common import ApiWarning, Fingerprint, TechnicalMetadata
+from videx_contracts.common import ApiWarning, Fingerprint
 from videx_contracts.tags import parse_identity_tag
 from videx_server.db.models import (
     File,
@@ -319,14 +319,11 @@ def identity_hints(session: Session, prefix: str) -> r.IdentityHintsResponse:
 _TAG_RE = re.compile(r"\[[^\[\]]*\]")
 
 
-def identify(
-    session: Session,
-    fingerprint: Fingerprint,
-    filename: str,
-    technical: TechnicalMetadata,
-    index: matching.Index | None = None,
-) -> r.IdentificationResult:
-    """Exact match, identity tag, and suggestions; pass ``index`` to reuse one catalog load."""
+def identify(session: Session, fingerprint: Fingerprint, filename: str) -> r.IdentificationResult:
+    """The file's exact record, if any, and what its identity tag points to.
+
+    Possible matches are left to the browser's file page (``suggest_for_file``): scoring every
+    video for every file made identifying a large batch slow, and the collector cannot assign."""
     exact = q.file_by_fingerprint(
         session, fingerprint.hash_algorithm, fingerprint.full_hash, fingerprint.byte_size
     )
@@ -362,23 +359,11 @@ def identify(
                 )
             )
 
-    video = technical.primary_video
-    query = matching.Query(
-        filenames=[filename],
-        duration_us=technical.duration_us,
-        technical=matching.Technical(video.width, video.height, video.video_codec),
-        hash_algorithm=fingerprint.hash_algorithm,
-        full_hash=fingerprint.full_hash,
-        byte_size=fingerprint.byte_size,
-        exclude_video_id=None if exact is None else exact.video_id,
-    )
-    suggestions = (index or matching.load_index(session)).suggest(query)
     return r.IdentificationResult.model_construct(
         exact_match=None if exact is None else s.file_summary(exact),
         identity_hint=r.IdentityHint.model_construct(
             status=status, candidate_file_ids=candidate_ids
         ),
-        suggestions=suggestions,
         warnings=warnings,
     )
 
@@ -386,17 +371,20 @@ def identify(
 def identify_many(
     session: Session, requests: list[r.IdentificationRequest]
 ) -> r.IdentificationBatchResult:
-    """Identify each request against one matching index, loaded once for the whole batch."""
-    index = matching.load_index(session)
-    return r.IdentificationBatchResult.model_construct(
-        items=[
-            identify(session, req.fingerprint, req.filename, req.technical, index)
+    """Identify each request; the exact matches are loaded in one query for the whole batch."""
+    q.prefetch_files_by_fingerprint(
+        session,
+        (
+            (req.fingerprint.hash_algorithm, req.fingerprint.full_hash, req.fingerprint.byte_size)
             for req in requests
-        ]
+        ),
+    )
+    return r.IdentificationBatchResult.model_construct(
+        items=[identify(session, req.fingerprint, req.filename) for req in requests]
     )
 
 
-def suggest_for_file(session: Session, file: File, limit: int = 20) -> list[r.Suggestion]:
+def suggest_for_file(session: Session, file: File, limit: int = 20) -> list[matching.Suggestion]:
     """Possible matches for a catalog file from all its encountered names; never itself."""
     return matching.load_index(session).suggest(matching.query_for_file(session, file), limit)
 

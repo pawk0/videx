@@ -294,13 +294,9 @@ def submit_many(
 def _identify(client: VidexClient, items: list[CollectedFile]) -> None:
     requests: list[IdentificationRequest] = []
     for item in items:
-        assert item.hashed is not None and item.inspection is not None
+        assert item.hashed is not None
         requests.append(
-            IdentificationRequest(
-                fingerprint=item.hashed.fingerprint,
-                filename=item.path.name,
-                technical=item.inspection.technical,
-            )
+            IdentificationRequest(fingerprint=item.hashed.fingerprint, filename=item.path.name)
         )
     try:
         results = client.identify_many(requests)

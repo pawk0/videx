@@ -29,7 +29,7 @@ from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import RenameItem
 from videx_contracts.api.previews import CollectionOrigin, Resolution
 from videx_contracts.api.resources import IdentificationRequest, IdentificationResult
-from videx_contracts.common import MAX_BATCH_ITEMS, Fingerprint, TechnicalMetadata
+from videx_contracts.common import MAX_BATCH_ITEMS, Fingerprint
 
 type Emit = Callable[[object], None]
 type Cancelled = Callable[[], bool]
@@ -152,7 +152,6 @@ class RefreshTarget:
     item: CollectedFile
     fingerprint: Fingerprint
     filename: str
-    technical: TechnicalMetadata
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,10 +172,7 @@ def refresh(
             break
         chunk = targets[start : start + MAX_BATCH_ITEMS]
         requests = [
-            IdentificationRequest(
-                fingerprint=t.fingerprint, filename=t.filename, technical=t.technical
-            )
-            for t in chunk
+            IdentificationRequest(fingerprint=t.fingerprint, filename=t.filename) for t in chunk
         ]
         try:
             answers = client.identify_many(requests)
@@ -277,9 +273,9 @@ class Batch:
 
     def refresh_targets(self) -> list[RefreshTarget]:
         return [
-            RefreshTarget(i, i.hashed.fingerprint, i.path.name, i.inspection.technical)
+            RefreshTarget(i, i.hashed.fingerprint, i.path.name)
             for i in self.items
-            if i.hashed is not None and i.inspection is not None
+            if i.hashed is not None
         ]
 
     def rename_items(

@@ -207,13 +207,7 @@ def identity_hints(
 def identifications(body: RawBody, services: ServicesDep) -> JSONResponse:
     request = parse_body(body, IdentificationRequest)
     with services.database.read() as session:
-        result = reads.identify(
-            session,
-            request.fingerprint,
-            request.filename,
-            request.technical,
-        )
-        return json_response(result)
+        return json_response(reads.identify(session, request.fingerprint, request.filename))
 
 
 @router.post("/identification-batches")

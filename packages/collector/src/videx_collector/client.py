@@ -41,7 +41,7 @@ from videx_contracts.api.resources import (
     ServerInfo,
     Video,
 )
-from videx_contracts.common import Fingerprint, TechnicalMetadata
+from videx_contracts.common import Fingerprint
 from videx_contracts.errors import ErrorEnvelope
 from videx_contracts.wire import to_wire
 
@@ -176,12 +176,8 @@ class VidexClient:
                 return names
             cursor = page.next_cursor
 
-    def identify(
-        self, fingerprint: Fingerprint, filename: str, technical: TechnicalMetadata
-    ) -> IdentificationResult:
-        request = IdentificationRequest(
-            fingerprint=fingerprint, filename=filename, technical=technical
-        )
+    def identify(self, fingerprint: Fingerprint, filename: str) -> IdentificationResult:
+        request = IdentificationRequest(fingerprint=fingerprint, filename=filename)
         return self._parse(
             IdentificationResult, self._json("POST", "/identifications", to_wire(request))
         )
@@ -202,7 +198,7 @@ class VidexClient:
                 self.batches = False
             else:
                 return self._parse(IdentificationBatchResult, data).items
-        return [self.identify(r.fingerprint, r.filename, r.technical) for r in requests]
+        return [self.identify(r.fingerprint, r.filename) for r in requests]
 
     # ------------------------------------------------------------ collection
 

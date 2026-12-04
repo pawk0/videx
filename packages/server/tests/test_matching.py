@@ -1,4 +1,4 @@
-"""Possible-match scoring (services/matching.py) and how identification exposes it."""
+"""Possible-match scoring (services/matching.py) and how the file page exposes it."""
 
 import json
 from pathlib import Path
@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 from server_helpers import HASH_A, HASH_B, Api, fingerprint, technical
 from test_web import sign_in
 from videx_server.services import matching as m
+from videx_server.services import queries, reads
+from videx_server.services.context import Services
 
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "filenames" / "matching.json"
 CASES: dict[str, Any] = json.loads(FIXTURES.read_text(encoding="utf-8"))
@@ -239,7 +241,7 @@ def test_exclusions_and_limit() -> None:
 # ---------------------------------------------------------------- through the API and pages
 
 
-def test_identification_returns_scores_best_first(api: Api) -> None:
+def test_file_suggestions_return_scores_best_first(api: Api, services: Services) -> None:
     episode = {}
     for number in (3, 4, 5):
         episode[number] = api.mutate("POST", "/videos", name=f"Show S01E0{number}")["video_id"]
@@ -251,19 +253,19 @@ def test_identification_returns_scores_best_first(api: Api) -> None:
             filenames=[f"Show.S01E0{number}.720p.mkv"],
             video_id=episode[number],
         )
-    result = api.ok(
+    file_id = api.mutate(
         "POST",
-        "/identifications",
-        {
-            "fingerprint": fingerprint("ee" * 32),
-            "filename": "Show S01E04 1080p WEB-DL.mkv",
-            "technical": technical(duration=20 * MINUTE),
-        },
-    )
-    [best] = result["suggestions"]  # Neighbouring episodes conflict and drop out.
-    assert best["kind"] == "video" and best["id"] == episode[4]
-    assert best["score"] == 1.0
-    assert best["reasons"] == [
+        "/files",
+        fingerprint=fingerprint("ee" * 32),
+        technical=technical(duration=20 * MINUTE),
+        filenames=["Show S01E04 1080p WEB-DL.mkv"],
+    )["file_id"]
+    with services.database.read() as session:
+        file = queries.get_file(session, file_id)
+        [best] = reads.suggest_for_file(session, file)  # Neighbouring episodes drop out.
+    assert best.kind == "video" and best.id == episode[4]
+    assert best.score == 1.0
+    assert best.reasons == [
         "title_similarity",
         "filename_similarity",
         "duration_match",
