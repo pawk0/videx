@@ -1,4 +1,5 @@
 import gc
+import threading
 import weakref
 from pathlib import Path
 from typing import cast
@@ -78,6 +79,28 @@ def test_background_task_results_reach_the_ui_after_garbage_collection() -> None
     _ = gc.collect()
     wait_until(lambda: len(delivered) == 20)
     assert sorted(delivered, key=str) == sorted(range(20), key=str)
+
+
+def test_garbage_is_collected_on_the_ui_thread_only() -> None:
+    # Automatic collection would run on whichever thread allocates when one is due, and a
+    # Qt object freed by a worker thread crashes the UI thread later.
+    freed: list[str] = []
+
+    class Cycle:
+        def __init__(self) -> None:
+            self.cycle = [self]
+
+        def __del__(self) -> None:
+            freed.append(threading.current_thread().name)
+
+    _ = Cycle()
+    allocations = gc.get_threshold()[0] * 3
+    done: list[object] = []
+    _ = tasks.start(lambda _report: len([[] for _ in range(allocations)]), done.append, done.append)
+    wait_until(lambda: done)
+    _ = gc.collect()
+    assert freed == [threading.main_thread().name]
+    assert not gc.isenabled()
 
 
 def test_batch_origin_is_validated_and_omits_empty_label(tmp_path: Path) -> None:

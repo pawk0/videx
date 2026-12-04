@@ -12,12 +12,14 @@ def main() -> int:
     from videx_collector.links import is_link
     from videx_collector.ui.instance import LinkServer, forward
     from videx_collector.ui.main_window import MainWindow
+    from videx_collector.ui.tasks import collect_garbage_on_ui_thread
 
     # A catalog link (docs/DESIGN.md "Comparing local copies") goes to a running collector.
     link = next((arg for arg in sys.argv[1:] if is_link(arg)), None)
     app = QApplication(sys.argv)
     app.setApplicationName("Videx Collector")
     app.setOrganizationName("Videx")
+    collect_garbage_on_ui_thread(app)
     if link is not None and forward(link):
         return 0
     data = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)

@@ -12,13 +12,17 @@ from PySide6.QtWidgets import QApplication
 from videx_collector.cache import HashCache
 from videx_collector.credentials import KeyStore
 from videx_collector.ui.main_window import MainWindow
+from videx_collector.ui.tasks import collect_garbage_on_ui_thread
 
 
 def qt_app() -> QApplication:
-    """The process's QApplication, created on first use (Qt allows only one)."""
+    """The process's QApplication, created on first use (Qt allows only one), collecting
+    garbage on the UI thread as the collector does."""
     app = QApplication.instance()
     if app is None:
-        return QApplication([])
+        app = QApplication([])
+        collect_garbage_on_ui_thread(app)
+        return app
     assert isinstance(app, QApplication)
     return app
 

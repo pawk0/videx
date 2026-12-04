@@ -1,9 +1,10 @@
 """Run blocking work (hashing, inspection, HTTP) off the UI thread."""
 
+import gc
 from collections.abc import Callable
 from typing import cast, override
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
 
 # Sends one progress value from the worker to ``on_progress`` on the UI thread.
 type Report = Callable[[object], None]
@@ -67,3 +68,30 @@ def start[T](
     _running.add(task)
     QThreadPool.globalInstance().start(task)
     return task
+
+
+# How often the UI thread checks whether a garbage collection is due.
+COLLECT_INTERVAL_MS = 500
+
+
+def collect_garbage_on_ui_thread(parent: QObject) -> None:
+    """From now on, run Python's cyclic garbage collection only on the UI thread.
+
+    Left automatic, a collection runs on whichever thread is allocating when it is due, often
+    a worker running a task. A Qt object it frees there, such as a closed window or dialog kept
+    alive only by its own signal connections, is destroyed on the wrong thread: the UI thread
+    then crashes on the timers and events that object left behind.
+    """
+    gc.disable()
+    timer = QTimer(parent)  # Qt keeps the timer alive with its parent.
+    _ = timer.timeout.connect(collect_if_due)
+    timer.start(COLLECT_INTERVAL_MS)
+
+
+def collect_if_due() -> None:
+    """Collect the oldest generation that automatic collection would have collected by now."""
+    counts, thresholds = gc.get_count(), gc.get_threshold()
+    for generation in (2, 1, 0):
+        if 0 < thresholds[generation] < counts[generation]:
+            _ = gc.collect(generation)
+            return
