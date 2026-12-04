@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from pydantic import TypeAdapter
+from pydantic import JsonValue, TypeAdapter
 
 from videx_collector.cache import CachedFile, CacheError, HashCache
 from videx_collector.client import (
@@ -60,8 +60,9 @@ type CollectState = Literal["queued", "saved", "review", "merge_required", "unce
 _SAVE_OUTCOMES: frozenset[CollectState] = frozenset(
     {"saved", "review", "merge_required", "uncertain", "failed"}
 )
-# The only state changes an item makes in place. A failed item is collected again as a new
-# item (from "queued"); "saved" and "merge_required" are final for this session.
+# The only state changes an item makes in place. A failed or merge_required item is collected
+# again as a new item (from "queued"), so a merge done in the catalog meanwhile is picked up;
+# "saved" is final for this session.
 TRANSITIONS: dict[CollectState, frozenset[CollectState]] = {
     "queued": _SAVE_OUTCOMES | frozenset[CollectState]({"queued"}),
     "uncertain": _SAVE_OUTCOMES,
@@ -70,7 +71,7 @@ TRANSITIONS: dict[CollectState, frozenset[CollectState]] = {
     "saved": frozenset(),
     "merge_required": frozenset(),
 }
-COLLECTABLE: frozenset[CollectState] = frozenset({"queued", "failed"})
+COLLECTABLE: frozenset[CollectState] = frozenset({"queued", "failed", "merge_required"})
 RETRYABLE: frozenset[CollectState] = frozenset({"review", "uncertain"})
 
 
@@ -317,13 +318,23 @@ def _apply_save(item: CollectedFile, outcome: SaveOutcome) -> None:
             item.conflicts = _CONFLICTS.validate_python(outcome.details.get("conflicts", []))
             item.move_to("review", "Collected values differ from the catalog; review them.")
         elif outcome.code == "merge_required":
-            item.move_to("merge_required", "Matches a provisional record; merge it in the catalog.")
+            item.move_to("merge_required", _merge_message(outcome.details))
         else:
             item.move_to("failed", outcome.message)
         return
     result, _ = outcome
     item.result = result
     item.move_to("saved", f"{'New' if result.created else 'Known'} file #{result.file_id}")
+
+
+def _merge_message(details: dict[str, JsonValue]) -> str:
+    survivor, provisional = details.get("file_id"), details.get("provisional_file_id")
+    records = (
+        f"file #{survivor} and provisional record #{provisional}"
+        if isinstance(survivor, int) and isinstance(provisional, int)
+        else "two records"
+    )
+    return f"The catalog must merge {records} first; after merging them, Collect again."
 
 
 def resolve_review(client: VidexClient, item: CollectedFile, resolutions: list[Resolution]) -> None:

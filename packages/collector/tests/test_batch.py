@@ -5,7 +5,7 @@ import pytest
 
 from videx_collector import collecting
 from videx_collector.batch import Batch, Refreshed, retry
-from videx_collector.client import VidexClient
+from videx_collector.client import ApiError, VidexClient
 from videx_collector.collecting import CollectedFile
 from videx_collector.hashing import HashResult, LocalSnapshot
 from videx_collector.lifecycle import InvalidTransition
@@ -161,3 +161,17 @@ def test_batch_refresh_targets_and_results(tmp_path: Path) -> None:
     )
     batch.apply_refresh(Refreshed([(item, result)], []))
     assert item.identification is result
+
+
+def test_merge_required_names_both_records_and_can_be_collected_again(tmp_path: Path) -> None:
+    item = CollectedFile(tmp_path / "a.mkv")
+    error = ApiError(409, "merge_required", "m", {"file_id": 3, "provisional_file_id": 9}, False)
+    collecting._apply_save(item, error)
+    assert item.state == "merge_required"
+    assert "file #3 and provisional record #9" in item.message and "Collect again" in item.message
+    # After the merge in the catalog, Collect sends the file again as a new item.
+    assert item.collectable and not item.retryable
+    batch = Batch()
+    batch.items = [item]
+    targets, _ = batch.collect_job(None, [])
+    assert targets == [item]

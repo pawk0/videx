@@ -286,7 +286,3 @@ class Batch:
         for item in self.items:
             counts[item.state] = counts.get(item.state, 0) + 1
         return counts
-
-    @property
-    def unconfirmed(self) -> int:
-        return sum(1 for i in self.items if i.state == "uncertain")

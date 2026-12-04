@@ -6,18 +6,25 @@ import pytest
 from keyring.backends.fail import Keyring
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QLineEdit, QMessageBox
+from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QMessageBox, QTableWidget
 
 from qt_helpers import make_window, wait_until
 from videx_collector import app
+from videx_collector.batch import CollectJob
 from videx_collector.client import UncertainOutcome, VidexClient
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import HashResult, LocalSnapshot
 from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import RenameItem
 from videx_collector.trashing import RejectedCheck
-from videx_collector.ui import tasks
-from videx_collector.ui.dialogs import RenameDialog, SettingsDialog
+from videx_collector.ui import main_window, tasks
+from videx_collector.ui.dialogs import (
+    RenameDialog,
+    ReviewDialog,
+    SettingsDialog,
+    field_label,
+    format_value,
+)
 from videx_collector.ui.main_window import (
     VIDEO_FILE_FILTER,
     MainWindow,
@@ -25,6 +32,7 @@ from videx_collector.ui.main_window import (
     format_bytes,
     format_duration,
 )
+from videx_contracts.api.previews import Conflict
 from videx_contracts.common import Fingerprint
 
 pytestmark = pytest.mark.usefixtures("qapp")
@@ -262,3 +270,143 @@ def test_background_work_frees_the_window_and_closes_its_client(
         assert results == [] and window.status.text() == "Work stopped: RuntimeError: boom"
     else:
         assert results == [42]
+
+
+@pytest.mark.parametrize("action", ["clear", "remove"])
+def test_dropping_unconfirmed_saves_from_the_list_asks_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    for name in ("a.mkv", "b.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    asked: list[str] = []
+    answers = [QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes]
+
+    def answer(*args: object) -> QMessageBox.StandardButton:
+        asked.append(str(args[2]))
+        return answers[len(asked) - 1]
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+
+    def drop() -> None:
+        if action == "clear":
+            window.clear()
+        else:
+            window.table.selectAll()
+            window.remove_selected()
+
+    window.items[0].state = "uncertain"
+    drop()  # Declined: nothing is dropped.
+    assert len(window.items) == 2 and "1 file(s)" in asked[0]
+    drop()
+    assert window.items == [] and len(asked) == 2
+
+
+def test_dropping_files_without_unconfirmed_saves_does_not_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a.mkv", "b.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    window.items[0].state = "uncertain"
+
+    def fail(*_args: object) -> QMessageBox.StandardButton:
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(QMessageBox, "question", fail)
+    window.table.selectRow([i.path.name for i in window.items].index("b.mkv"))
+    window.remove_selected()  # Only the unconfirmed row would need a question.
+    assert [i.path.name for i in window.items] == ["a.mkv"]
+    window.items[0].state = "queued"
+    window.clear()
+    assert window.items == []
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_the_origin_is_cleared_after_its_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    window.origin_value.setText("example.org")
+    window.origin_label.setText("Forum")
+    sent: list[str] = []
+
+    def collect_batch(_client: object, job: CollectJob, *_args: object) -> None:
+        sent.extend(o.origin.value for o in job.origins)
+        if cancel:
+            window.cancel_event.set()
+
+    monkeypatch.setattr(main_window, "collect_batch", collect_batch)
+    monkeypatch.setattr(window, "client", ClosingClient)
+    window.collect()
+    wait_until(lambda: not window.running)
+    assert sent == ["example.org"]
+    if cancel:  # The files left queued still belong to this origin.
+        assert window.origin_value.text() == "example.org"
+        assert window.origin_label.text() == "Forum"
+    else:
+        assert window.origin_value.text() == "" and window.origin_label.text() == ""
+        assert "example.org" in window.status.text() and "cleared" in window.status.text()
+        assert window.recent_origins.stringList() == ["example.org"]
+
+
+def conflict(key: str, current: object, incoming: object, choices: list[str]) -> Conflict:
+    return Conflict.model_validate(
+        {"key": key, "current": current, "incoming": incoming, "choices": choices}
+    )
+
+
+def test_review_dialog_shows_readable_values_and_needs_every_choice() -> None:
+    video = {"video_codec": "h264", "width": 1920, "height": 1080, "scan_type": "progressive"}
+    conflicts = [
+        conflict("/technical/duration_us", 734_000_000, 734_000_120, ["current", "incoming"]),
+        conflict("/technical/primary_video", video, {**video, "video_codec": "hevc"}, ["current"]),
+        conflict("/origin_details/0/label", None, "Forum", ["current", "incoming", "value"]),
+    ]
+    dialog = ReviewDialog(None, "a.mkv", conflicts)
+    ok = dialog.buttons.button(QDialogButtonBox.StandardButton.Ok)
+    found = dialog.findChild(QTableWidget)
+    assert found is not None
+    table: QTableWidget = found
+
+    def row(index: int) -> list[str]:
+        return [cell.text() if (cell := table.item(index, c)) else "" for c in range(3)]
+
+    # Equal at millisecond precision, so the exact microseconds are shown too.
+    assert row(0) == ["Duration", "12:14.000 (734,000,000 µs)", "12:14.000 (734,000,120 µs)"]
+    assert row(1) == [
+        "Video stream (codec differ)",
+        "h264 · 1920x1080 · progressive",
+        "hevc · 1920x1080 · progressive",
+    ]
+    assert row(2) == ["Origin label", "(none)", "Forum"]
+    # Only the choices the server offers, and none preselected.
+    assert [dialog.choices[1].itemData(i) for i in range(dialog.choices[1].count())] == [
+        None,
+        "current",
+    ]
+    assert not ok.isEnabled()
+    dialog._choose_all("incoming")  # pyrefly: ignore[protected-access]
+    assert not ok.isEnabled()  # The video stream cannot take the collected value.
+    dialog.choices[1].setCurrentIndex(1)
+    assert ok.isEnabled()
+    assert [(r.key, r.choice) for r in dialog.resolutions()] == [
+        ("/technical/duration_us", "incoming"),
+        ("/technical/primary_video", "current"),
+        ("/origin_details/0/label", "incoming"),
+    ]
+
+
+def test_review_values_are_formatted_by_field() -> None:
+    assert field_label("/unknown/thing") == "/unknown/thing"
+    assert format_value("/technical/duration_us", 3_723_456_000) == "1:02:03.456"
+    assert format_value("/technical/bitrate_bps", 4_520_000) == "4.52 Mb/s"
+    assert format_value("/technical/container", None) == "unknown"
+    assert format_value("/technical/primary_video", {"width": None}) == (
+        "unknown codec · unknown size · unknown scan type"
+    )
+    assert format_value("/x", [1, 2]) == "[1, 2]"

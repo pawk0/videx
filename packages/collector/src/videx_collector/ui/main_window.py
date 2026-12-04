@@ -297,7 +297,9 @@ class MainWindow(QMainWindow):
         self.origin_filenames.setToolTip(
             "Record each file's current name as a name encountered at this origin."
         )
-        origin_tip = "Attached to every file saved by the next Collect. Leave empty for none."
+        origin_tip = (
+            "Attached to every file saved by the next Collect, then cleared. Leave empty for none."
+        )
         for widget in (self.origin_kind, self.origin_value, self.origin_label):
             widget.setToolTip(origin_tip)
         self.collect_button = QPushButton("Collect")
@@ -539,17 +541,9 @@ class MainWindow(QMainWindow):
             self.cancel_event.set()
             self.status.setText("Stopping…")
             QThreadPool.globalInstance().waitForDone(STOP_WAIT_MS)
-        unconfirmed = self.batch.unconfirmed
-        if unconfirmed and not self.running:
-            answer = QMessageBox.question(
-                self,
-                "Videx",
-                f"{unconfirmed} file(s) have saves the server has not confirmed. Closing "
-                "forgets them, and they may need collecting again. Close anyway?",
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                event.ignore()
-                return
+        if not self.running and not self._may_forget(self.items, "Closing", "Close"):
+            event.ignore()
+            return
         self._drop_lookup()
         for viewer in self.viewers:
             viewer.close()  # The viewers stay open; only their captured output is dropped.
@@ -592,16 +586,32 @@ class MainWindow(QMainWindow):
         self.status.setText(f"{len(self.items)} file(s) selected.")
         self.refresh_table()
 
+    def _may_forget(self, items: list[CollectedFile], doing: str, verb: str) -> bool:
+        """Whether dropping ``items`` from the list is fine: asks first when any has a save
+        the server has not confirmed, since only the list remembers to retry it."""
+        unconfirmed = sum(1 for item in items if item.state == "uncertain")
+        if not unconfirmed:
+            return True
+        answer = QMessageBox.question(
+            self,
+            "Videx",
+            f"{unconfirmed} file(s) have saves the server has not confirmed. {doing} "
+            f"forgets them, and they may need collecting again. {verb} anyway?",
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
     def clear(self) -> None:
-        if not self.running:
-            self.batch.clear()
-            self.refresh_table()
+        if self.running or not self._may_forget(self.items, "Clearing the list", "Clear"):
+            return
+        self.batch.clear()
+        self.status.setText("The list is empty.")
+        self.refresh_table()
 
     def remove_selected(self) -> None:
         if self.running:
             return
         selected = self.selected_items()
-        if not selected:
+        if not selected or not self._may_forget(selected, "Removing them", "Remove"):
             return
         self.batch.remove(selected)
         self.status.setText(f"{len(self.items)} file(s) selected.")
@@ -844,8 +854,20 @@ class MainWindow(QMainWindow):
                 self.refresh_table()
 
         def done(_: None) -> None:
-            prefix = "Cancelled. " if self.cancel_event.is_set() else ""
-            self.status.setText(prefix + self._summary())
+            if self.cancel_event.is_set():
+                # The origin stays for the files left queued, collected by the next Collect.
+                self.status.setText("Cancelled. " + self._summary())
+                return
+            message = self._summary()
+            if origins:
+                # Belongs to this batch only: the next files may come from somewhere else.
+                self.origin_value.clear()
+                self.origin_label.clear()
+                message += (
+                    f". Origin {origins[0].origin.value} was attached to this batch and is "
+                    "now cleared; recent origins are suggested as you type."
+                )
+            self.status.setText(message)
 
         self._run(client, work, done, "Collection stopped", progress=progress, cancellable=True)
 
