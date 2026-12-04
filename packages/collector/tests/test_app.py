@@ -353,7 +353,10 @@ def test_the_origin_is_cleared_after_its_batch(
         assert window.origin_label.text() == "Forum"
     else:
         assert window.origin_value.text() == "" and window.origin_label.text() == ""
-        assert "example.org" in window.status.text() and "cleared" in window.status.text()
+        assert window.status.text() == (
+            "Queued: 1. Origin example.org was attached to this batch and is now cleared; "
+            "recent origins are suggested as you type."
+        )
         assert window.recent_origins.stringList() == ["example.org"]
 
 
