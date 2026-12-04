@@ -116,6 +116,28 @@ def test_sorted_rows_still_map_to_their_files(tmp_path: Path) -> None:
     assert sorted(i.path.name for i in window.items) == ["b.mkv", "c.mkv"]
 
 
+def test_results_redraw_only_their_rows_together(tmp_path: Path) -> None:
+    for name in ("b.mkv", "a.mkv", "c.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path / "b.mkv", tmp_path / "a.mkv", tmp_path / "c.mkv"])
+    window.table.sortByColumn(0, Qt.SortOrder.AscendingOrder)  # a, b, c
+    untouched = window.table.item(1, 0)
+    for original in (window.items[1], window.items[2]):  # a and c
+        updated = CollectedFile(original.path)
+        updated.move_to("failed", "Hashing failed")
+        window.batch.replace(original, updated)
+        window.redraw_later(updated)
+    status = window.table.item(0, 1)
+    assert status is not None and status.text() == "Queued"  # Not drawn one by one.
+    wait_until(lambda: not window.changed)
+    statuses = [cell.text() for r in range(3) if (cell := window.table.item(r, 1)) is not None]
+    assert statuses == ["Failed", "Queued", "Failed"]
+    assert window.table.item(1, 0) is untouched  # b's row was left as it was.
+    window.table.selectRow(2)
+    assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
+
+
 def test_window_preferences_survive_a_restart(tmp_path: Path) -> None:
     window = make_window(tmp_path)
     window.subfolders.setChecked(True)
