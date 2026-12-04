@@ -11,20 +11,20 @@ jobs:
   probe:
     name: Probe ${{ matrix.name }}
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: full-collector-suite
-            runs: 25
-            args: packages/collector/tests --cov
-          - name: viewer-test-alone
-            runs: 60
-            args: packages/collector/tests/test_viewer_windows.py
           - name: comparing-then-viewer
-            runs: 40
+            runs: 80
             args: packages/collector/tests/test_comparing.py packages/collector/tests/test_viewer_windows.py
+          - name: comparing-without-link-test
+            runs: 120
+            args: packages/collector/tests/test_comparing.py packages/collector/tests/test_viewer_windows.py -k "not test_a_link_reaches_the_running_collector"
+          - name: link-test-then-viewer
+            runs: 120
+            args: packages/collector/tests/test_comparing.py::test_a_link_reaches_the_running_collector packages/collector/tests/test_viewer_windows.py
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
@@ -37,13 +37,14 @@ jobs:
       - name: Loop
         shell: bash
         run: |
+          set +e
           crashes=0
           for i in $(seq 1 ${{ matrix.runs }}); do
             .venv/Scripts/python.exe -m pytest -q -p no:cacheprovider ${{ matrix.args }} > out.txt 2>&1
             code=$?
             summary=$(tail -n 1 out.txt)
             echo "run $i exit=$code $summary"
-            if grep -q "fatal exception" out.txt || { [ $code -ne 0 ] && [ $code -ne 1 ]; }; then
+            if grep -q "fatal exception" out.txt || [ $code -ne 0 ]; then
               crashes=$((crashes + 1))
               echo "::group::run $i output"; cat out.txt; echo "::endgroup::"
             fi
