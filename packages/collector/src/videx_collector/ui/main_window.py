@@ -84,7 +84,7 @@ from videx_collector.renaming import RenameItem
 from videx_collector.trashing import RejectedCheck, Trash, find_rejected, move_to_trash
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
-from videx_collector.viewer_windows import Rect, ViewerWindows, window_system
+from videx_collector.viewer_windows import Placement, ViewerWindows, window_system
 from videx_contracts.api.previews import CollectionOrigin, Resolution
 from videx_contracts.api.resources import Suggestion
 from videx_contracts.common import OriginInput
@@ -355,8 +355,8 @@ class MainWindow(QMainWindow):
         self.viewers: list[Viewer] = []
         self.viewer_windows = ViewerWindows(
             window_system(),
-            Rect.parse(self._setting_str("compare/window")),
-            lambda rect: self.settings.setValue("compare/window", rect.text()),
+            Placement.parse(self._setting_str("compare/window")),
+            lambda placement: self.settings.setValue("compare/window", placement.text()),
         )
         self.viewer_timer = QTimer(self)
         self.viewer_timer.timeout.connect(self._follow_viewers)
