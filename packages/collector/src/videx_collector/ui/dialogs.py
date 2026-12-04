@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import override
 
+from pydantic import JsonValue
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
@@ -253,8 +254,80 @@ class SettingsDialog(QDialog):
         self.accept()
 
 
+# Readable names for the review keys the server sends (docs/API.md section 7), by last part.
+FIELD_LABELS = {
+    "duration_us": "Duration",
+    "container": "Container",
+    "bitrate_bps": "Bitrate",
+    "primary_video": "Video stream",
+    "label": "Origin label",
+    "notes": "Origin notes",
+}
+VIDEO_PARTS = {
+    "video_codec": "codec",
+    "width": "size",
+    "height": "size",
+    "scan_type": "scan type",
+}
+CHOICE_LABELS = {"current": "Keep catalog value", "incoming": "Use collected value"}
+
+
+def field_label(key: str) -> str:
+    """``/technical/duration_us`` becomes ``Duration``; unknown keys are shown as sent."""
+    return FIELD_LABELS.get(key.rsplit("/", 1)[-1], key)
+
+
+def _duration(us: int) -> str:
+    seconds, micro = divmod(us, 1_000_000)
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    clock = f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+    return f"{clock}.{micro // 1000:03d}"
+
+
+def _video(value: dict[str, JsonValue]) -> str:
+    width, height = value.get("width"), value.get("height")
+    parts = [
+        str(value.get("video_codec") or "unknown codec"),
+        f"{width}x{height}" if width is not None and height is not None else "unknown size",
+        str(value.get("scan_type") or "unknown scan type"),
+    ]
+    return " · ".join(parts)
+
+
+def format_value(key: str, value: JsonValue, exact: bool = False) -> str:
+    """A conflict value as a person reads it; ``exact`` adds the raw number where rounding
+    could hide the difference."""
+    name = key.rsplit("/", 1)[-1]
+    if value is None:
+        return "(none)" if name in ("label", "notes") else "unknown"
+    if name == "duration_us" and isinstance(value, int):
+        text = _duration(value)
+        return f"{text} ({value:,} µs)" if exact else text
+    if name == "bitrate_bps" and isinstance(value, int):
+        text = f"{value / 1_000_000:.2f} Mb/s"
+        return f"{text} ({value:,} b/s)" if exact else text
+    if name == "primary_video" and isinstance(value, dict):
+        return _video(value)
+    if isinstance(value, str):
+        return value
+    return json.dumps(value)
+
+
+def differing_parts(current: JsonValue, incoming: JsonValue) -> list[str]:
+    """The video stream parts that differ, for a ``primary_video`` conflict."""
+    if not isinstance(current, dict) or not isinstance(incoming, dict):
+        return []
+    parts: list[str] = []
+    for name, part in VIDEO_PARTS.items():
+        if current.get(name) != incoming.get(name) and part not in parts:
+            parts.append(part)
+    return parts
+
+
 class ReviewDialog(QDialog):
-    """Choose current or incoming values for each collection conflict."""
+    """Choose current or incoming values for each collection conflict. Every row needs an
+    explicit choice (docs/DESIGN.md "Identification workflow"): none is preselected."""
 
     def __init__(self, parent: QWidget | None, filename: str, conflicts: list[Conflict]) -> None:
         super().__init__(parent)
@@ -262,29 +335,81 @@ class ReviewDialog(QDialog):
         self.conflicts = conflicts
         self.choices: list[QComboBox] = []
         layout = QVBoxLayout(self)
-        layout.addWidget(
-            QLabel("These collected values differ from the catalog. Choose what to keep.")
+        intro = QLabel(
+            "These values read from the file differ from the catalog. Choose which to keep "
+            "for each one; nothing is saved until you confirm."
         )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
         table = QTableWidget(len(conflicts), 4)
         table.setHorizontalHeaderLabels(["Field", "Catalog", "Collected", "Keep"])
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        table.verticalHeader().setVisible(False)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        for column in (1, 2):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
         for row, conflict in enumerate(conflicts):
-            table.setItem(row, 0, QTableWidgetItem(conflict.key))
-            table.setItem(row, 1, QTableWidgetItem(json.dumps(conflict.current)))
-            table.setItem(row, 2, QTableWidgetItem(json.dumps(conflict.incoming)))
+            label = field_label(conflict.key)
+            parts = differing_parts(conflict.current, conflict.incoming)
+            if parts:
+                label += f" ({', '.join(parts)} differ)"
+            exact = format_value(conflict.key, conflict.current) == format_value(
+                conflict.key, conflict.incoming
+            )
+            values = [
+                label,
+                format_value(conflict.key, conflict.current, exact),
+                format_value(conflict.key, conflict.incoming, exact),
+            ]
+            for column, text in enumerate(values):
+                cell = QTableWidgetItem(text)
+                cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                cell.setToolTip(conflict.key if column == 0 else text)
+                table.setItem(row, column, cell)
             combo = QComboBox()
-            combo.addItem("Catalog value", "current")
-            combo.addItem("Collected value", "incoming")
+            combo.addItem("Choose…", None)
+            for choice in ("current", "incoming"):
+                if choice in conflict.choices:
+                    combo.addItem(CHOICE_LABELS[choice], choice)
+            combo.currentIndexChanged.connect(self._update)
             table.setCellWidget(row, 3, combo)
             self.choices.append(combo)
         layout.addWidget(table)
-        buttons = QDialogButtonBox(
+        keep_all = QPushButton("Keep all catalog values")
+        # Bound methods, not lambdas: a lambda holding ``self`` keeps the dialog alive until Qt
+        # shuts down, and deleting it after the application crashes on exit.
+        keep_all.clicked.connect(self.keep_all_catalog)
+        use_all = QPushButton("Use all collected values")
+        use_all.clicked.connect(self.use_all_collected)
+        self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self.resize(760, 320)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        row_layout = QHBoxLayout()
+        row_layout.addWidget(keep_all)
+        row_layout.addWidget(use_all)
+        row_layout.addStretch(1)
+        row_layout.addWidget(self.buttons)
+        layout.addLayout(row_layout)
+        self.resize(820, 320)
+        self._update()
+
+    def keep_all_catalog(self) -> None:
+        self._choose_all("current")
+
+    def use_all_collected(self) -> None:
+        self._choose_all("incoming")
+
+    def _choose_all(self, choice: str) -> None:
+        for combo in self.choices:
+            index = combo.findData(choice)
+            if index >= 0:
+                combo.setCurrentIndex(index)
+
+    def _update(self) -> None:
+        ok = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok.setEnabled(all(combo.currentData() is not None for combo in self.choices))
 
     def resolutions(self) -> list[Resolution]:
         out: list[Resolution] = []

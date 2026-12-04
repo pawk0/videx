@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from pydantic import TypeAdapter
+from pydantic import JsonValue, TypeAdapter
 
 from videx_collector.cache import CachedFile, CacheError, HashCache
 from videx_collector.client import (
@@ -60,8 +60,9 @@ type CollectState = Literal["queued", "saved", "review", "merge_required", "unce
 _SAVE_OUTCOMES: frozenset[CollectState] = frozenset(
     {"saved", "review", "merge_required", "uncertain", "failed"}
 )
-# The only state changes an item makes in place. A failed item is collected again as a new
-# item (from "queued"); "saved" and "merge_required" are final for this session.
+# The only state changes an item makes in place. A failed or merge_required item is collected
+# again as a new item (from "queued"), so a merge done in the catalog meanwhile is picked up;
+# "saved" is final for this session.
 TRANSITIONS: dict[CollectState, frozenset[CollectState]] = {
     "queued": _SAVE_OUTCOMES | frozenset[CollectState]({"queued"}),
     "uncertain": _SAVE_OUTCOMES,
@@ -70,7 +71,7 @@ TRANSITIONS: dict[CollectState, frozenset[CollectState]] = {
     "saved": frozenset(),
     "merge_required": frozenset(),
 }
-COLLECTABLE: frozenset[CollectState] = frozenset({"queued", "failed"})
+COLLECTABLE: frozenset[CollectState] = frozenset({"queued", "failed", "merge_required"})
 RETRYABLE: frozenset[CollectState] = frozenset({"review", "uncertain"})
 
 
@@ -122,27 +123,55 @@ class CollectedFile(Lifecycle[CollectState]):
         )
 
 
-def expand_selection(paths: Iterable[Path], include_subfolders: bool) -> list[Path]:
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """What a selection of files and folders comes to, and what was left out of it."""
+
+    files: list[Path]
+    left_out: int = 0  # Files in the folders that are not videos.
+    missing: int = 0  # Selected paths that no longer exist.
+    # Folders with no video directly inside but with subfolders, when those were not searched,
+    # and how many subfolders each has.
+    unsearched: list[tuple[Path, int]] = field(default_factory=list[tuple[Path, int]])
+
+
+def select(paths: Iterable[Path], include_subfolders: bool) -> Selection:
     """Explicit files always; folders contribute video files (recursively only if asked)."""
     seen: set[Path] = set()
     out: list[Path] = []
+    left_out = missing = 0
+    unsearched: list[tuple[Path, int]] = []
     for path in paths:
         candidates: list[Path]
         if path.is_dir():
             walker = path.rglob("*") if include_subfolders else path.iterdir()
-            candidates = sorted(
-                p for p in walker if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
-            )
+            files: list[Path] = []
+            subfolders = 0
+            for entry in walker:
+                if entry.is_file():
+                    files.append(entry)
+                elif entry.is_dir():
+                    subfolders += 1
+            candidates = sorted(p for p in files if p.suffix.lower() in VIDEO_EXTENSIONS)
+            left_out += len(files) - len(candidates)
+            if not candidates and subfolders and not include_subfolders:
+                unsearched.append((path, subfolders))
         elif path.is_file():
             candidates = [path]
         else:
+            missing += 1
             continue
         for candidate in candidates:
             key = candidate.resolve()
             if key not in seen:
                 seen.add(key)
                 out.append(candidate)
-    return out
+    return Selection(out, left_out, missing, unsearched)
+
+
+def expand_selection(paths: Iterable[Path], include_subfolders: bool) -> list[Path]:
+    """The files of ``select``, without what was left out."""
+    return select(paths, include_subfolders).files
 
 
 def collect_one(
@@ -317,13 +346,24 @@ def _apply_save(item: CollectedFile, outcome: SaveOutcome) -> None:
             item.conflicts = _CONFLICTS.validate_python(outcome.details.get("conflicts", []))
             item.move_to("review", "Collected values differ from the catalog; review them.")
         elif outcome.code == "merge_required":
-            item.move_to("merge_required", "Matches a provisional record; merge it in the catalog.")
+            item.move_to("merge_required", _merge_message(outcome.details))
         else:
             item.move_to("failed", outcome.message)
         return
     result, _ = outcome
     item.result = result
-    item.move_to("saved", f"{'New' if result.created else 'Known'} file #{result.file_id}")
+    # The Catalog column shows the file number.
+    item.move_to("saved", "Added to the catalog" if result.created else "Already in the catalog")
+
+
+def _merge_message(details: dict[str, JsonValue]) -> str:
+    survivor, provisional = details.get("file_id"), details.get("provisional_file_id")
+    records = (
+        f"file #{survivor} and provisional record #{provisional}"
+        if isinstance(survivor, int) and isinstance(provisional, int)
+        else "two records"
+    )
+    return f"The catalog must merge {records} first; after merging them, Collect again."
 
 
 def resolve_review(client: VidexClient, item: CollectedFile, resolutions: list[Resolution]) -> None:

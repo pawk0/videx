@@ -1,4 +1,5 @@
 import gc
+import weakref
 from pathlib import Path
 from typing import cast
 
@@ -6,26 +7,37 @@ import pytest
 from keyring.backends.fail import Keyring
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QLineEdit, QMessageBox
+from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QMessageBox, QTableWidget
 
 from qt_helpers import make_window, wait_until
 from videx_collector import app
+from videx_collector.batch import CollectJob
 from videx_collector.client import UncertainOutcome, VidexClient
+from videx_collector.collecting import CollectedFile
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import HashResult, LocalSnapshot
 from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import RenameItem
 from videx_collector.trashing import RejectedCheck
-from videx_collector.ui import tasks
-from videx_collector.ui.dialogs import RenameDialog, SettingsDialog
+from videx_collector.ui import main_window, tasks
+from videx_collector.ui.dialogs import (
+    RenameDialog,
+    ReviewDialog,
+    SettingsDialog,
+    field_label,
+    format_value,
+)
 from videx_collector.ui.main_window import (
     VIDEO_FILE_FILTER,
     MainWindow,
     first_few,
     format_bytes,
     format_duration,
+    identification_cell,
 )
-from videx_contracts.common import Fingerprint
+from videx_contracts.api.previews import CollectionResult, Conflict
+from videx_contracts.api.resources import FileSummary, IdentificationResult, Suggestion
+from videx_contracts.common import UNKNOWN_TECHNICAL, Fingerprint
 
 pytestmark = pytest.mark.usefixtures("qapp")
 
@@ -262,3 +274,259 @@ def test_background_work_frees_the_window_and_closes_its_client(
         assert results == [] and window.status.text() == "Work stopped: RuntimeError: boom"
     else:
         assert results == [42]
+
+
+@pytest.mark.parametrize("action", ["clear", "remove"])
+def test_dropping_unconfirmed_saves_from_the_list_asks_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    for name in ("a.mkv", "b.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    asked: list[str] = []
+    answers = [QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes]
+
+    def answer(*args: object) -> QMessageBox.StandardButton:
+        asked.append(str(args[2]))
+        return answers[len(asked) - 1]
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+
+    def drop() -> None:
+        if action == "clear":
+            window.clear()
+        else:
+            window.table.selectAll()
+            window.remove_selected()
+
+    window.items[0].state = "uncertain"
+    drop()  # Declined: nothing is dropped.
+    assert len(window.items) == 2 and "1 file(s)" in asked[0]
+    drop()
+    assert window.items == [] and len(asked) == 2
+
+
+def test_dropping_files_without_unconfirmed_saves_does_not_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a.mkv", "b.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    window.items[0].state = "uncertain"
+
+    def fail(*_args: object) -> QMessageBox.StandardButton:
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(QMessageBox, "question", fail)
+    window.table.selectRow([i.path.name for i in window.items].index("b.mkv"))
+    window.remove_selected()  # Only the unconfirmed row would need a question.
+    assert [i.path.name for i in window.items] == ["a.mkv"]
+    window.items[0].state = "queued"
+    window.clear()
+    assert window.items == []
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_the_origin_is_cleared_after_its_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    window.origin_value.setText("example.org")
+    window.origin_label.setText("Forum")
+    sent: list[str] = []
+
+    def collect_batch(_client: object, job: CollectJob, *_args: object) -> None:
+        sent.extend(o.origin.value for o in job.origins)
+        if cancel:
+            window.cancel_event.set()
+
+    monkeypatch.setattr(main_window, "collect_batch", collect_batch)
+    monkeypatch.setattr(window, "client", ClosingClient)
+    window.collect()
+    wait_until(lambda: not window.running)
+    assert sent == ["example.org"]
+    if cancel:  # The files left queued still belong to this origin.
+        assert window.origin_value.text() == "example.org"
+        assert window.origin_label.text() == "Forum"
+    else:
+        assert window.origin_value.text() == "" and window.origin_label.text() == ""
+        assert window.status.text() == (
+            "Queued: 1. Origin example.org was attached to this batch and is now cleared; "
+            "recent origins are suggested as you type."
+        )
+        assert window.recent_origins.stringList() == ["example.org"]
+
+
+def conflict(key: str, current: object, incoming: object, choices: list[str]) -> Conflict:
+    return Conflict.model_validate(
+        {"key": key, "current": current, "incoming": incoming, "choices": choices}
+    )
+
+
+def test_review_dialog_shows_readable_values_and_needs_every_choice() -> None:
+    video = {"video_codec": "h264", "width": 1920, "height": 1080, "scan_type": "progressive"}
+    conflicts = [
+        conflict("/technical/duration_us", 734_000_000, 734_000_120, ["current", "incoming"]),
+        conflict("/technical/primary_video", video, {**video, "video_codec": "hevc"}, ["current"]),
+        conflict("/origin_details/0/label", None, "Forum", ["current", "incoming", "value"]),
+    ]
+    dialog = ReviewDialog(None, "a.mkv", conflicts)
+    ok = dialog.buttons.button(QDialogButtonBox.StandardButton.Ok)
+    found = dialog.findChild(QTableWidget)
+    assert found is not None
+    table: QTableWidget = found
+
+    def row(index: int) -> list[str]:
+        return [cell.text() if (cell := table.item(index, c)) else "" for c in range(3)]
+
+    # Equal at millisecond precision, so the exact microseconds are shown too.
+    assert row(0) == ["Duration", "12:14.000 (734,000,000 µs)", "12:14.000 (734,000,120 µs)"]
+    assert row(1) == [
+        "Video stream (codec differ)",
+        "h264 · 1920x1080 · progressive",
+        "hevc · 1920x1080 · progressive",
+    ]
+    assert row(2) == ["Origin label", "(none)", "Forum"]
+    # Only the choices the server offers, and none preselected.
+    assert [dialog.choices[1].itemData(i) for i in range(dialog.choices[1].count())] == [
+        None,
+        "current",
+    ]
+    assert not ok.isEnabled()
+    dialog.use_all_collected()
+    assert not ok.isEnabled()  # The video stream cannot take the collected value.
+    dialog.choices[1].setCurrentIndex(1)
+    assert ok.isEnabled()
+    assert [(r.key, r.choice) for r in dialog.resolutions()] == [
+        ("/technical/duration_us", "incoming"),
+        ("/technical/primary_video", "current"),
+        ("/origin_details/0/label", "incoming"),
+    ]
+
+
+def test_review_values_are_formatted_by_field() -> None:
+    assert field_label("/unknown/thing") == "/unknown/thing"
+    assert format_value("/technical/duration_us", 3_723_456_000) == "1:02:03.456"
+    assert format_value("/technical/bitrate_bps", 4_520_000) == "4.52 Mb/s"
+    assert format_value("/technical/container", None) == "unknown"
+    assert format_value("/technical/primary_video", {"width": None}) == (
+        "unknown codec · unknown size · unknown scan type"
+    )
+    assert format_value("/x", [1, 2]) == "[1, 2]"
+
+
+def summary(file_id: int, video_id: int | None, assessment: str) -> FileSummary:
+    return FileSummary.model_validate(
+        {
+            "id": file_id,
+            "revision": 1,
+            "video_id": video_id,
+            "fingerprint": {"hash_algorithm": "blake3", "full_hash": "a" * 64, "byte_size": 1},
+            "is_provisional": False,
+            "assessment": assessment,
+            "derivation_type": None,
+            "technical": UNKNOWN_TECHNICAL.model_dump(mode="json"),
+            "flaws": None,
+        },
+        strict=False,
+    )
+
+
+def suggestion(kind: str, suggestion_id: int, score: float, reason: str) -> Suggestion:
+    return Suggestion.model_validate(
+        {"kind": kind, "id": suggestion_id, "score": score, "reasons": [reason]}
+    )
+
+
+def identification(
+    exact: FileSummary | None = None,
+    suggestions: tuple[Suggestion, ...] = (),
+    tag: str = "absent",
+) -> IdentificationResult:
+    return IdentificationResult.model_validate(
+        {
+            "exact_match": None if exact is None else exact.model_dump(mode="json"),
+            "identity_hint": {"status": tag, "candidate_file_ids": []},
+            "suggestions": [s.model_dump(mode="json") for s in suggestions],
+            "warnings": [],
+        },
+        strict=False,
+    )
+
+
+def test_identification_cell_names_the_match_and_explains_tags(tmp_path: Path) -> None:
+    item = CollectedFile(tmp_path / "a.mkv")
+    assert identification_cell(item) == ("", "")  # Not asked yet.
+    item.identification = identification()
+    assert identification_cell(item)[0] == "no match"
+    video = suggestion("video", 7, 0.82, "duration_match")
+    provisional = suggestion("provisional_file", 40, 0.41, "size_match")
+    item.identification = identification(suggestions=(video, provisional), tag="conflicting")
+    text, tip = identification_cell(item)
+    assert text == "possibly v7 (82%) · 1 more · Videx tag out of date"
+    assert "provisional file #40 (41%): size match" in tip and "Renaming replaces it" in tip
+    item.identification = identification(summary(22, None, "rejected"))
+    assert identification_cell(item)[0] == "unidentified · rejected"
+
+
+def test_catalog_column_shows_an_exact_match_before_it_is_saved(tmp_path: Path) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    [item] = window.items
+    item.identification = identification(summary(22, 3, "kept"))
+    item.state = "review"
+    window.refresh_table()
+    cell = window.table.item(0, 2)
+    assert cell is not None and cell.text() == "#22" and cell.font().italic()
+    assert "not saved yet" in cell.toolTip()
+    item.result = CollectionResult.model_validate(
+        {"file_id": 22, "created": False, "revision": 1}, strict=False
+    )
+    item.state = "saved"
+    window.refresh_table()
+    cell = window.table.item(0, 2)
+    assert cell is not None and cell.text() == "#22" and not cell.font().italic()
+
+
+def test_adding_says_what_was_added_and_left_out(tmp_path: Path) -> None:
+    folder = tmp_path / "Show"
+    (folder / "Season 1").mkdir(parents=True)
+    (folder / "notes.txt").write_bytes(b"1")
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    assert not window.placeholder.isHidden()
+    window.add_paths([tmp_path / "a.mkv", folder])
+    assert window.placeholder.isHidden()
+    text = window.status.text()
+    assert text.startswith("Added 1 file(s); 1 file(s) in the list.")
+    assert "Left out 1 file(s) that are not videos." in text
+    assert "Show has no videos directly inside; tick Include subfolders" in text
+    window.add_paths([tmp_path / "a.mkv"])
+    assert window.status.text() == "Added 0 file(s); 1 file(s) in the list. 1 already listed."
+    window.clear()
+    assert not window.placeholder.isHidden()
+
+
+def test_files_dropped_while_work_runs_are_added_for_the_next_collect(tmp_path: Path) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    window._busy(True)  # pyrefly: ignore[protected-access]
+    assert window.add_files_button.isEnabled() and not window.clear_button.isEnabled()
+    window.add_paths([tmp_path / "a.mkv"])
+    assert [i.state for i in window.items] == ["queued"]
+    assert "next Collect" in window.status.text()
+
+
+def test_review_dialog_is_freed_when_unreferenced() -> None:
+    # A dialog kept alive by its own signal connections is deleted only after the
+    # QApplication at interpreter exit, which crashes the process on Windows.
+    dialog = ReviewDialog(None, "a.mkv", [conflict("/technical/container", "a", "b", ["current"])])
+    ref = weakref.ref(dialog)
+    del dialog
+    _ = gc.collect()
+    assert ref() is None

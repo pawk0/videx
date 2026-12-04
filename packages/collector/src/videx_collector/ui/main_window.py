@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 from videx_collector.batch import (
+    Added,
     Batch,
     BatchProgress,
     Collected,
@@ -156,14 +157,75 @@ def system_trash(path: Path) -> bool:
     return bool(result)
 
 
+# What an identity tag's status means, short for the cell and in full for its tooltip
+# (docs/API.md section 4); "absent" and "consistent" need no note.
+TAG_NOTES: dict[str, tuple[str, str]] = {
+    "conflicting": (
+        "Videx tag out of date",
+        "The [vx-…] tag in the filename does not match this file's catalog record. "
+        "Renaming replaces it.",
+    ),
+    "ambiguous": (
+        "Videx tag unclear",
+        "The filename has several [vx-…] tags, or its tag matches several catalog files. "
+        "Renaming waits until the filename is fixed.",
+    ),
+    "malformed": (
+        "Videx tag unreadable",
+        "The filename has a [vx-…] tag that cannot be read. "
+        "Renaming waits until the filename is fixed.",
+    ),
+    "unresolved": (
+        "Videx tag unknown",
+        "The [vx-…] tag in the filename matches no file in the catalog.",
+    ),
+}
+
+
+def suggestion_name(suggestion: Suggestion) -> str:
+    kind = "v" if suggestion.kind == "video" else "provisional file #"
+    return f"{kind}{suggestion.id} ({round(suggestion.score * 100)}%)"
+
+
 def suggestions_tooltip(suggestions: list[Suggestion]) -> str:
     lines = [
-        f"{'Video v' if s.kind == 'video' else 'Provisional file #'}{s.id} "
-        f"({round(s.score * 100)}%): " + ", ".join(r.replace("_", " ") for r in s.reasons)
+        f"Possibly {suggestion_name(s)}: " + ", ".join(r.replace("_", " ") for r in s.reasons)
         for s in suggestions
     ]
     lines.append("Use Open in catalog to review and assign.")
     return "\n".join(lines)
+
+
+def identification_cell(item: CollectedFile) -> tuple[str, str]:
+    """The Identification column's text and tooltip; empty before the catalog was asked."""
+    ident = item.identification
+    if ident is None:
+        return "", ""
+    parts: list[str] = []
+    tips: list[str] = []
+    if (match := ident.exact_match) is not None:
+        parts.append(
+            f"v{match.video_id} · {match.assessment}"
+            if match.video_id
+            else f"unidentified · {match.assessment}"
+        )
+        tips.append(
+            f"The catalog has this exact file as #{match.id}"
+            + (f", assigned to video v{match.video_id}." if match.video_id else ", unassigned.")
+        )
+    elif ident.suggestions:
+        best, *others = ident.suggestions
+        parts.append(f"possibly {suggestion_name(best)}")
+        if others:
+            parts[-1] += f" · {len(others)} more"
+        tips.append(suggestions_tooltip(ident.suggestions))
+    else:
+        parts.append("no match")
+        tips.append("The catalog has no video that looks like this file.")
+    if (note := TAG_NOTES.get(ident.identity_hint.status)) is not None:
+        parts.append(note[0])
+        tips.append(note[1])
+    return " · ".join(parts), "\n\n".join(tips)
 
 
 def format_bytes(value: float) -> str:
@@ -191,6 +253,28 @@ def first_few(messages: list[str], limit: int = 3) -> str:
     if len(messages) > limit:
         text += f" (and {len(messages) - limit} more)"
     return text
+
+
+def list_size(count: int) -> str:
+    return "the list is empty" if count == 0 else f"{count} file(s) in the list"
+
+
+def adding_message(added: Added, listed: int) -> str:
+    """What adding files did, including what was left out and why."""
+    selection = added.selection
+    parts = [f"Added {added.added} file(s); {list_size(listed)}."]
+    if added.already_listed:
+        parts.append(f"{added.already_listed} already listed.")
+    if selection.left_out:
+        parts.append(f"Left out {selection.left_out} file(s) that are not videos.")
+    if selection.missing:
+        parts.append(f"{selection.missing} selected item(s) no longer exist.")
+    for folder, subfolders in selection.unsearched[:2]:
+        parts.append(
+            f"{folder.name} has no videos directly inside; tick Include subfolders to look in "
+            f"its {subfolders} subfolder(s)."
+        )
+    return " ".join(parts)
 
 
 def catalog_file_id(item: CollectedFile) -> int | None:
@@ -297,7 +381,9 @@ class MainWindow(QMainWindow):
         self.origin_filenames.setToolTip(
             "Record each file's current name as a name encountered at this origin."
         )
-        origin_tip = "Attached to every file saved by the next Collect. Leave empty for none."
+        origin_tip = (
+            "Attached to every file saved by the next Collect, then cleared. Leave empty for none."
+        )
         for widget in (self.origin_kind, self.origin_value, self.origin_label):
             widget.setToolTip(origin_tip)
         self.collect_button = QPushButton("Collect")
@@ -356,10 +442,23 @@ class MainWindow(QMainWindow):
         header_state = self.settings.value("window/table_header")
         if isinstance(header_state, QByteArray) and header.restoreState(header_state):
             self.auto_size_columns = False
+        # Shown over the empty list, so a new window says how to start.
+        self.placeholder = QLabel(
+            "Drop video files or folders here, or use Add files… or Add folder… above.\n\n"
+            "A folder adds the videos directly inside it; tick Include subfolders "
+            "to add those in its subfolders too."
+        )
+        self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.placeholder.setWordWrap(True)
+        self.placeholder.setEnabled(False)  # Drawn in the theme's muted text color.
+        self.placeholder.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        placeholder_layout = QVBoxLayout(self.table.viewport())
+        placeholder_layout.setContentsMargins(40, 20, 40, 20)
+        placeholder_layout.addWidget(self.placeholder)
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
         self.progress.setVisible(False)
-        self.status = QLabel("Drop files or folders here, or use Add files / Add folder.")
+        self.status = QLabel()
         self.status.setWordWrap(True)
         # Comparing and playing report here, so collection progress does not overwrite them.
         self.viewer_status = QLabel()
@@ -539,17 +638,9 @@ class MainWindow(QMainWindow):
             self.cancel_event.set()
             self.status.setText("Stopping…")
             QThreadPool.globalInstance().waitForDone(STOP_WAIT_MS)
-        unconfirmed = self.batch.unconfirmed
-        if unconfirmed and not self.running:
-            answer = QMessageBox.question(
-                self,
-                "Videx",
-                f"{unconfirmed} file(s) have saves the server has not confirmed. Closing "
-                "forgets them, and they may need collecting again. Close anyway?",
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                event.ignore()
-                return
+        if not self.running and not self._may_forget(self.items, "Closing", "Close"):
+            event.ignore()
+            return
         self._drop_lookup()
         for viewer in self.viewers:
             viewer.close()  # The viewers stay open; only their captured output is dropped.
@@ -586,25 +677,45 @@ class MainWindow(QMainWindow):
             self.add_paths([Path(name)])
 
     def add_paths(self, paths: list[Path]) -> None:
-        if self.running:
+        """Add files to the list, also while work runs: they wait for the next Collect."""
+        if not paths:
             return
-        self.batch.add(paths, self.subfolders.isChecked())
-        self.status.setText(f"{len(self.items)} file(s) selected.")
+        added = self.batch.add(paths, self.subfolders.isChecked())
         self.refresh_table()
+        message = adding_message(added, len(self.items))
+        if self.running:
+            message += " They are collected by the next Collect."
+        self.status.setText(message)
+
+    def _may_forget(self, items: list[CollectedFile], doing: str, verb: str) -> bool:
+        """Whether dropping ``items`` from the list is fine: asks first when any has a save
+        the server has not confirmed, since only the list remembers to retry it."""
+        unconfirmed = sum(1 for item in items if item.state == "uncertain")
+        if not unconfirmed:
+            return True
+        answer = QMessageBox.question(
+            self,
+            "Videx",
+            f"{unconfirmed} file(s) have saves the server has not confirmed. {doing} "
+            f"forgets them, and they may need collecting again. {verb} anyway?",
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def clear(self) -> None:
-        if not self.running:
-            self.batch.clear()
-            self.refresh_table()
+        if self.running or not self._may_forget(self.items, "Clearing the list", "Clear"):
+            return
+        self.batch.clear()
+        self.status.setText("The list is empty.")
+        self.refresh_table()
 
     def remove_selected(self) -> None:
         if self.running:
             return
         selected = self.selected_items()
-        if not selected:
+        if not selected or not self._may_forget(selected, "Removing them", "Remove"):
             return
         self.batch.remove(selected)
-        self.status.setText(f"{len(self.items)} file(s) selected.")
+        self.status.setText(f"Removed {len(selected)}; {list_size(len(self.items))}.")
         self.refresh_table()
 
     # ------------------------------------------------------------ table
@@ -613,27 +724,19 @@ class MainWindow(QMainWindow):
         self.table.setSortingEnabled(False)  # Rows would move while they are filled.
         self.table.setRowCount(len(self.items))
         for row, item in enumerate(self.items):
-            catalog = ""
-            catalog_key = sys.maxsize
+            file_id = catalog_file_id(item)
+            catalog = "" if file_id is None else f"#{file_id}"
+            catalog_key = sys.maxsize if file_id is None else file_id
             if item.result is not None:
-                catalog = f"#{item.result.file_id}"
-                catalog_key = item.result.file_id
-            hint = ""
-            hint_tip = ""
-            if item.identification is not None:
-                ident = item.identification
-                if ident.exact_match is not None:
-                    match = ident.exact_match
-                    hint = (
-                        f"v{match.video_id} · {match.assessment}"
-                        if match.video_id
-                        else f"unidentified · {match.assessment}"
-                    )
-                elif ident.suggestions:
-                    hint = f"{len(ident.suggestions)} possible match(es)"
-                    hint_tip = suggestions_tooltip(ident.suggestions)
-                if ident.identity_hint.status not in ("absent", "consistent"):
-                    hint += f" · tag {ident.identity_hint.status}"
+                catalog_tip = f"Saved as catalog file {catalog}. Double-click to open it."
+            elif file_id is not None:
+                catalog_tip = (
+                    f"The same bytes are catalog file {catalog}, but this encounter is not "
+                    "saved yet. Double-click to open it."
+                )
+            else:
+                catalog_tip = ""
+            hint, hint_tip = identification_cell(item)
             details = "; ".join([m for m in [item.message, *item.warnings] if m])
             cells = [
                 SortItem(item.path.name, (0, item.path.name.casefold())),
@@ -645,8 +748,12 @@ class MainWindow(QMainWindow):
             cells[0].setData(ITEM_INDEX_ROLE, row)
             cells[0].setToolTip(str(item.path))
             cells[1].setToolTip(cells[1].text())
-            cells[2].setToolTip(catalog)
-            cells[3].setToolTip(hint_tip or hint)
+            cells[2].setToolTip(catalog_tip)
+            if item.result is None and file_id is not None:
+                font = cells[2].font()
+                font.setItalic(True)  # Known, but this encounter is not saved.
+                cells[2].setFont(font)
+            cells[3].setToolTip(hint_tip)
             cells[4].setToolTip(details)
             if color := STATE_COLORS.get(item.state):
                 cells[1].setBackground(QColor(color))
@@ -654,6 +761,7 @@ class MainWindow(QMainWindow):
             for col, cell in enumerate(cells):
                 self.table.setItem(row, col, cell)
         self.table.setSortingEnabled(True)  # Re-applies the current sort, if any.
+        self.placeholder.setVisible(not self.items)
         if self.auto_size_columns:
             self.table.resizeColumnsToContents()
 
@@ -728,8 +836,6 @@ class MainWindow(QMainWindow):
     def _busy(self, busy: bool, cancellable: bool = False) -> None:
         self.running = busy
         for widget in (
-            self.add_files_button,
-            self.add_folder_button,
             self.clear_button,
             self.collect_button,
             self.reread,
@@ -844,8 +950,20 @@ class MainWindow(QMainWindow):
                 self.refresh_table()
 
         def done(_: None) -> None:
-            prefix = "Cancelled. " if self.cancel_event.is_set() else ""
-            self.status.setText(prefix + self._summary())
+            if self.cancel_event.is_set():
+                # The origin stays for the files left queued, collected by the next Collect.
+                self.status.setText("Cancelled. " + self._summary())
+                return
+            message = self._summary()
+            if origins:
+                # Belongs to this batch only: the next files may come from somewhere else.
+                self.origin_value.clear()
+                self.origin_label.clear()
+                message += (
+                    f". Origin {origins[0].origin.value} was attached to this batch and is "
+                    "now cleared; recent origins are suggested as you type."
+                )
+            self.status.setText(message)
 
         self._run(client, work, done, "Collection stopped", progress=progress, cancellable=True)
 
