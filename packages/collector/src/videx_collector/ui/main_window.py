@@ -124,6 +124,8 @@ STOP_WAIT_MS = 35_000  # Longer than the HTTP timeout, so an in-flight save can 
 TRASH_NAME = "Recycle Bin" if sys.platform == "win32" else "Trash"
 CONFIRM_LIST_LIMIT = 15
 VIEWER_CHECK_MS = 3000  # A viewer that fails to open a file usually exits within this time.
+# Results that arrive together (a whole group of saves) are drawn together, at most this often.
+ROW_REDRAW_MS = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,6 +349,12 @@ class MainWindow(QMainWindow):
         self.lookup: threading.Event | None = None
         self.current_file = ""
         self.viewers: list[Viewer] = []
+        # Items whose rows are out of date; ``_redraw_changed`` draws them in one pass.
+        self.changed: list[CollectedFile] = []
+        self.redraw_timer = QTimer(self)
+        self.redraw_timer.setSingleShot(True)
+        self.redraw_timer.setInterval(ROW_REDRAW_MS)
+        self.redraw_timer.timeout.connect(self._redraw_changed)
 
         self.server_label = QLabel()
         settings_button = QPushButton("Settings…")
@@ -721,49 +729,84 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ table
 
     def refresh_table(self) -> None:
+        self.changed.clear()  # Every row is drawn again.
+        self.redraw_timer.stop()
         self.table.setSortingEnabled(False)  # Rows would move while they are filled.
         self.table.setRowCount(len(self.items))
         for row, item in enumerate(self.items):
-            file_id = catalog_file_id(item)
-            catalog = "" if file_id is None else f"#{file_id}"
-            catalog_key = sys.maxsize if file_id is None else file_id
-            if item.result is not None:
-                catalog_tip = f"Saved as catalog file {catalog}. Double-click to open it."
-            elif file_id is not None:
-                catalog_tip = (
-                    f"The same bytes are catalog file {catalog}, but this encounter is not "
-                    "saved yet. Double-click to open it."
-                )
-            else:
-                catalog_tip = ""
-            hint, hint_tip = identification_cell(item)
-            details = "; ".join([m for m in [item.message, *item.warnings] if m])
-            cells = [
-                SortItem(item.path.name, (0, item.path.name.casefold())),
-                SortItem(STATE_LABELS[item.state], (STATE_ORDER[item.state], "")),
-                SortItem(catalog, (catalog_key, "")),
-                SortItem(hint, (0 if hint else 1, hint.casefold())),
-                SortItem(details, (0 if details else 1, details.casefold())),
-            ]
-            cells[0].setData(ITEM_INDEX_ROLE, row)
-            cells[0].setToolTip(str(item.path))
-            cells[1].setToolTip(cells[1].text())
-            cells[2].setToolTip(catalog_tip)
-            if item.result is None and file_id is not None:
-                font = cells[2].font()
-                font.setItalic(True)  # Known, but this encounter is not saved.
-                cells[2].setFont(font)
-            cells[3].setToolTip(hint_tip)
-            cells[4].setToolTip(details)
-            if color := STATE_COLORS.get(item.state):
-                cells[1].setBackground(QColor(color))
-                cells[1].setForeground(QColor(STATE_TEXT_COLOR))
-            for col, cell in enumerate(cells):
-                self.table.setItem(row, col, cell)
+            self._fill_row(row, row, item)
         self.table.setSortingEnabled(True)  # Re-applies the current sort, if any.
         self.placeholder.setVisible(not self.items)
         if self.auto_size_columns:
             self.table.resizeColumnsToContents()
+
+    def redraw_later(self, item: CollectedFile) -> None:
+        """Draw ``item``'s row again soon, together with other rows changed meanwhile.
+
+        A group of saves reports up to ``MAX_BATCH_ITEMS`` results at once; drawing the whole
+        table for each of them kept the window from scrolling until all were drawn."""
+        self.changed.append(item)
+        if not self.redraw_timer.isActive():
+            self.redraw_timer.start()
+
+    def _redraw_changed(self) -> None:
+        """Draw the rows of the items given to ``redraw_later`` since the last redraw."""
+        self.redraw_timer.stop()
+        pending = self.changed  # Keeps the items, so the ids below stay theirs.
+        self.changed = []
+        wanted = {id(item) for item in pending}
+        if not wanted:
+            return
+        self.table.setSortingEnabled(False)
+        for row in range(self.table.rowCount()):
+            cell = self.table.item(row, 0)
+            index = None if cell is None else cell.data(ITEM_INDEX_ROLE)
+            if isinstance(index, int) and 0 <= index < len(self.items):
+                item = self.items[index]
+                if id(item) in wanted:
+                    self._fill_row(row, index, item)
+        self.table.setSortingEnabled(True)
+        if self.auto_size_columns:
+            self.table.resizeColumnsToContents()
+
+    def _fill_row(self, row: int, index: int, item: CollectedFile) -> None:
+        """Put ``item`` (``self.items[index]``) in table row ``row``; sorting must be off."""
+        file_id = catalog_file_id(item)
+        catalog = "" if file_id is None else f"#{file_id}"
+        catalog_key = sys.maxsize if file_id is None else file_id
+        if item.result is not None:
+            catalog_tip = f"Saved as catalog file {catalog}. Double-click to open it."
+        elif file_id is not None:
+            catalog_tip = (
+                f"The same bytes are catalog file {catalog}, but this encounter is not "
+                "saved yet. Double-click to open it."
+            )
+        else:
+            catalog_tip = ""
+        hint, hint_tip = identification_cell(item)
+        details = "; ".join([m for m in [item.message, *item.warnings] if m])
+        cells = [
+            SortItem(item.path.name, (0, item.path.name.casefold())),
+            SortItem(STATE_LABELS[item.state], (STATE_ORDER[item.state], "")),
+            SortItem(catalog, (catalog_key, "")),
+            SortItem(hint, (0 if hint else 1, hint.casefold())),
+            SortItem(details, (0 if details else 1, details.casefold())),
+        ]
+        cells[0].setData(ITEM_INDEX_ROLE, index)
+        cells[0].setToolTip(str(item.path))
+        cells[1].setToolTip(cells[1].text())
+        cells[2].setToolTip(catalog_tip)
+        if item.result is None and file_id is not None:
+            font = cells[2].font()
+            font.setItalic(True)  # Known, but this encounter is not saved.
+            cells[2].setFont(font)
+        cells[3].setToolTip(hint_tip)
+        cells[4].setToolTip(details)
+        if color := STATE_COLORS.get(item.state):
+            cells[1].setBackground(QColor(color))
+            cells[1].setForeground(QColor(STATE_TEXT_COLOR))
+        for col, cell in enumerate(cells):
+            self.table.setItem(row, col, cell)
 
     def _item_at(self, row: int) -> CollectedFile | None:
         cell = self.table.item(row, 0)
@@ -947,9 +990,10 @@ class MainWindow(QMainWindow):
                 self._show_progress(value)
             elif isinstance(value, Collected):
                 self.batch.replace(targets[value.index], value.item)
-                self.refresh_table()
+                self.redraw_later(value.item)
 
         def done(_: None) -> None:
+            self._redraw_changed()
             if self.cancel_event.is_set():
                 # The origin stays for the files left queued, collected by the next Collect.
                 self.status.setText("Cancelled. " + self._summary())
