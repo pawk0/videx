@@ -1,4 +1,5 @@
 import gc
+import weakref
 from pathlib import Path
 from typing import cast
 
@@ -396,7 +397,7 @@ def test_review_dialog_shows_readable_values_and_needs_every_choice() -> None:
         "current",
     ]
     assert not ok.isEnabled()
-    dialog._choose_all("incoming")  # pyrefly: ignore[protected-access]
+    dialog.use_all_collected()
     assert not ok.isEnabled()  # The video stream cannot take the collected value.
     dialog.choices[1].setCurrentIndex(1)
     assert ok.isEnabled()
@@ -519,3 +520,13 @@ def test_files_dropped_while_work_runs_are_added_for_the_next_collect(tmp_path: 
     window.add_paths([tmp_path / "a.mkv"])
     assert [i.state for i in window.items] == ["queued"]
     assert "next Collect" in window.status.text()
+
+
+def test_review_dialog_is_freed_when_unreferenced() -> None:
+    # A dialog kept alive by its own signal connections is deleted only after the
+    # QApplication at interpreter exit, which crashes the process on Windows.
+    dialog = ReviewDialog(None, "a.mkv", [conflict("/technical/container", "a", "b", ["current"])])
+    ref = weakref.ref(dialog)
+    del dialog
+    _ = gc.collect()
+    assert ref() is None

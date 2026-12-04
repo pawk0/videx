@@ -376,9 +376,11 @@ class ReviewDialog(QDialog):
             self.choices.append(combo)
         layout.addWidget(table)
         keep_all = QPushButton("Keep all catalog values")
-        keep_all.clicked.connect(lambda: self._choose_all("current"))
+        # Bound methods, not lambdas: a lambda holding ``self`` keeps the dialog alive until Qt
+        # shuts down, and deleting it after the application crashes on exit.
+        keep_all.clicked.connect(self.keep_all_catalog)
         use_all = QPushButton("Use all collected values")
-        use_all.clicked.connect(lambda: self._choose_all("incoming"))
+        use_all.clicked.connect(self.use_all_collected)
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -392,6 +394,12 @@ class ReviewDialog(QDialog):
         layout.addLayout(row_layout)
         self.resize(820, 320)
         self._update()
+
+    def keep_all_catalog(self) -> None:
+        self._choose_all("current")
+
+    def use_all_collected(self) -> None:
+        self._choose_all("incoming")
 
     def _choose_all(self, choice: str) -> None:
         for combo in self.choices:
