@@ -31,11 +31,11 @@
 {% endif %}
 {% if done %}
 <div class="note">
-  ✓ <a href="/files/{{ done.file.id }}">#{{ done.file.id }}</a> assigned to <a href="/videos/{{ done.video.id }}">v{{ done.video.id }} {{ done.video.name }}</a>
+  ✓ <a href="/files/{{ done.file.id }}">#{{ done.file.id }}</a> assigned to <a href="/videos/{{ done.video.id }}">v{{ done.video.id }} {{ done.video.name }}</a>{% if done.file.assessment != "unreviewed" %}, {{ done.file.assessment | replace("_", " ") }}{% endif %}
   <form method="post" action="/videos/{{ done.video.id }}/files/{{ done.file.id }}/unassign" class="inline">
     {{ hidden(user, done.file.revision) }}
     <input type="hidden" name="back" value="{{ query_url('/files/' ~ done.file.id, queue or {}) }}">
-    <button type="submit">Undo</button>
+    <button type="submit"{% if done.file.assessment != "unreviewed" %} title="Unassigns the file; assessments stay as they are"{% endif %}>Undo</button>
   </form>
 </div>
 {% endif %}
@@ -59,11 +59,38 @@
       <td class="nowrap">{% for other in m.watch %}<a class="small" href="videx-collector://compare?left={{ other }}&amp;right={{ file.id }}" title="Opens #{{ other }} (left) and this file, #{{ file.id }} (right), side by side in the Videx Collector on this computer">▶ beside #{{ other }}</a>{% if not loop.last %}<br>{% endif %}{% else %}<span class="muted">—</span>{% endfor %}</td>
       <td>
         {% if m.kind == "video" %}
+        <div class="decide">
         <form method="post" action="/files/{{ file.id }}/assign" class="inline">
           {{ hidden(user, file.revision) }}{{ queue_fields(queue) }}
           <input type="hidden" name="video_id" value="{{ m.id }}">
           <button type="submit">Assign</button>
         </form>
+        {% for old in m.accepted %}
+        <form method="post" action="/files/{{ file.id }}/assign-replace" class="inline">
+          {{ hidden(user, file.revision) }}{{ queue_fields(queue) }}
+          <input type="hidden" name="video_id" value="{{ m.id }}"><input type="hidden" name="old_file_id" value="{{ old }}">
+          <button type="submit" class="small" title="Assigns this file to {{ m.ref }}, then previews keeping it and rejecting #{{ old }} before anything else changes">Assign &amp; keep, reject #{{ old }}…</button>
+        </form>
+        {% endfor %}
+        {% if not m.accepted and m.unreviewed %}
+        <form method="post" action="/files/{{ file.id }}/assign-decide" class="inline">
+          {{ hidden(user, file.revision) }}{{ queue_fields(queue) }}
+          <input type="hidden" name="video_id" value="{{ m.id }}"><input type="hidden" name="assessment" value="kept">
+          {% for u in m.unreviewed %}<input type="hidden" name="reject" value="{{ u }}">{% endfor %}
+          <button type="submit" class="small" title="Assigns this file to {{ m.ref }} as kept and rejects {{ m.ref }}'s unreviewed {{ 'file' if m.unreviewed | length == 1 else 'files' }}">Assign &amp; keep, reject {% if m.unreviewed | length == 1 %}#{{ m.unreviewed[0].split(':')[0] }}{% else %}the others{% endif %}</button>
+        </form>
+        {% endif %}
+        <form method="post" action="/files/{{ file.id }}/assign-decide" class="inline">
+          {{ hidden(user, file.revision) }}{{ queue_fields(queue) }}
+          <input type="hidden" name="video_id" value="{{ m.id }}"><input type="hidden" name="assessment" value="kept">
+          <button type="submit" class="small" title="Assigns this file to {{ m.ref }} as kept{% if m.accepted or m.unreviewed %}, leaving its other files as they are{% endif %}">Assign &amp; keep</button>
+        </form>
+        <form method="post" action="/files/{{ file.id }}/assign-decide" class="inline">
+          {{ hidden(user, file.revision) }}{{ queue_fields(queue) }}
+          <input type="hidden" name="video_id" value="{{ m.id }}"><input type="hidden" name="assessment" value="rejected">
+          <button type="submit" class="small danger" title="Assigns this file to {{ m.ref }} as rejected, leaving its other files as they are">Assign &amp; reject</button>
+        </form>
+        </div>
         {% elif not file.is_provisional and not m.conflict %}
         <form method="post" action="/actions/preview" class="inline">
           {{ hidden(user) }}
@@ -78,6 +105,7 @@
     {% endfor %}
     </tbody>
   </table>
+  <p class="muted small">“Assign &amp; keep, reject …” after watching: an accepted file is replaced through a preview of every status change, which you confirm; unreviewed files are rejected at once. “Assign &amp; keep” and “Assign &amp; reject” leave the video's other files as they are.</p>
   {% else %}<p class="muted">No possible matches found.</p>{% endif %}
   <div class="actions">
     <form method="post" action="/files/{{ file.id }}/assign" class="inline">

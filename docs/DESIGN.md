@@ -2,7 +2,7 @@
 
 Status: agreed high-level design; implementation details remain to be worked out.
 
-Last updated: 2026-12-02
+Last updated: 2026-12-05
 
 ## Purpose
 
@@ -310,6 +310,12 @@ Collection failure and metadata update rules:
 - Extraction never overwrites notes, flaws, statuses, or relationships.
 
 The collector reports for each file only what the catalog knows exactly: the file record with the same complete fingerprint (its video and assessment) and what an identity tag in its filename points to. It does not show possible matches; a file without a video is opened in the catalog to review them and assign it. Identification then stays fast for large batches, since possible matches are scored for one file at a time.
+
+Watching an unidentified file beside a suggested video's files (see [Comparing local copies](#comparing-local-copies)) is often the moment its assessment is decided, so each suggested video offers that decision together with the assignment, besides a plain Assign:
+
+- **Assign & keep, reject #N…** for each of the video's accepted files: assign the file, then preview the [Replace with](#assessment-and-replacement) action that keeps it and rejects #N, with every status change it implies. The assignment is saved first, as a plain one; the replacement waits for confirmation, and cancelling it leaves the file assigned and unreviewed.
+- **Assign & keep, reject the others** when the video has no accepted file but unreviewed ones: assign the file as kept and reject those unreviewed files, in one transaction. A file changed since the page was shown blocks the whole change, the assignment included.
+- **Assign & keep** and **Assign & reject**: assign the file with that assessment in one transaction, leaving the video's other files as they are.
 
 Possible matches use filename/title similarity and duration to suggest videos. Codec, resolution, and size provide supporting context; differences do not exclude another encode of the same video. Exact ranking and thresholds remain implementation details to refine using real filenames and metadata.
 

@@ -458,14 +458,18 @@ class CompareQueue(Queue):
         return browse.compare_queue(session, item_id, self.listing, self.text)
 
 
-async def after_assign(request: Request, form: Form, file_id: int) -> Response:
+async def assigned_target(request: Request, form: Form, file_id: int) -> str:
     """Back to the file, or in the review queue on to the next unidentified file."""
     queue = Queue.parse(form.get)
     if queue is None:
-        return see_other(f"/files/{file_id}")
+        return f"/files/{file_id}"
     position = await read(request, lambda session: queue.position(session, file_id))
     target = position.next_id or file_id
-    return see_other(_query_url(f"/files/{target}", queue.params, done=file_id))
+    return _query_url(f"/files/{target}", queue.params, done=file_id)
+
+
+async def after_assign(request: Request, form: Form, file_id: int) -> Response:
+    return see_other(await assigned_target(request, form, file_id))
 
 
 @router.get("/videos")
@@ -1018,6 +1022,11 @@ async def file_page(request: Request, file_id: int) -> Response:
             # (docs/DESIGN.md "Comparing local copies"): its accepted ones, or its unreviewed
             # ones. Rejected and superseded files are often deleted, so they are never offered.
             watch = q.files_to_watch(session, suggested_videos, actions.ACCEPTED, ["unreviewed"])
+            # The decisions offered beside Assign: replace an accepted file, or, when there is
+            # none, keep this one and reject the unreviewed ones it was watched beside.
+            reviewable = q.files_with_assessments(
+                session, suggested_videos, [*actions.ACCEPTED, "unreviewed"]
+            )
             file_names = q.first_filenames(session, suggested_files)
             for suggestion in suggestions:
                 if suggestion.kind == "video":
@@ -1036,6 +1045,16 @@ async def file_page(request: Request, file_id: int) -> Response:
                         "extra": extra,
                         "score": round(suggestion.score * 100),
                         "watch": watch.get(suggestion.id, []) if suggestion.kind == "video" else [],
+                        "accepted": [
+                            i
+                            for i, a, _ in reviewable.get(suggestion.id, [])
+                            if a in actions.ACCEPTED
+                        ],
+                        "unreviewed": [
+                            f"{i}:{r}"
+                            for i, a, r in reviewable.get(suggestion.id, [])
+                            if a == "unreviewed"
+                        ],
                         "conflict": "fingerprint_conflict" in suggestion.reasons,
                         "reasons": [MATCH_REASONS.get(x, x) for x in suggestion.reasons],
                     }
@@ -1068,17 +1087,7 @@ async def file_page(request: Request, file_id: int) -> Response:
 async def file_assign(request: Request, file_id: int) -> Response:
     """Assign an unidentified file to an existing video (a one-field file edit)."""
     _, form = await checked_form(request)
-    video_id = form.reference("video_id")
-    if video_id is None:
-        raise _field_error("video_id", "is required")
-    command = build(
-        c.FileEdit,
-        {
-            "operation_id": _op(form),
-            "expected_revision": form.integer("expected_revision"),
-            "video_id": video_id,
-        },
-    )
+    command = _assign_command(form)
     await mutate(
         request,
         kinds.FILE_EDIT,
@@ -1087,6 +1096,84 @@ async def file_assign(request: Request, file_id: int) -> Response:
         lambda session: files.edit_file(session, file_id, command),
     )
     return await after_assign(request, form, file_id)
+
+
+def _assign_command(form: Form) -> c.FileEdit:
+    video_id = form.reference("video_id")
+    if video_id is None:
+        raise _field_error("video_id", "is required")
+    return build(
+        c.FileEdit,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "video_id": video_id,
+        },
+    )
+
+
+@router.post("/files/{file_id}/assign-decide")
+async def file_assign_decide(request: Request, file_id: int) -> Response:
+    """Assign a file and keep or reject it at once, after watching it beside the video's files.
+
+    Keeping it can also reject the video's other unreviewed files (none of them accepted).
+    """
+    _, form = await checked_form(request)
+    command = build(
+        bulk.AssignAndDecide,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "video_id": form.reference("video_id"),
+            "assessment": form.get("assessment"),
+            "reject": _bulk_files(form, "reject") if form.all("reject") else [],
+        },
+    )
+    await mutate(
+        request,
+        kinds.WEB_ASSIGN_DECIDE,
+        {"file_id": file_id},
+        command,
+        lambda session: bulk.assign_and_decide(session, file_id, command),
+    )
+    return await after_assign(request, form, file_id)
+
+
+@router.post("/files/{file_id}/assign-replace")
+async def file_assign_replace(request: Request, file_id: int) -> Response:
+    """Assign a file, then preview replacing one of the video's accepted files with it.
+
+    The assignment is saved like a plain one; the replacement waits for confirmation in the
+    preview, as Replace with always does (it may also change the old file's direct source).
+    Cancelling leaves the file assigned and unreviewed.
+    """
+    user, form = await checked_form(request)
+    old_file_id = form.integer("old_file_id")
+    if old_file_id is None:
+        raise _field_error("old_file_id", "is required")
+    command = _assign_command(form)
+    await mutate(
+        request,
+        kinds.FILE_EDIT,
+        {"file_id": file_id},
+        command,
+        lambda session: files.edit_file(session, file_id, command),
+    )
+    queue = Queue.parse(form.get)
+    back = await assigned_target(request, form, file_id)
+    parameters = {"old_file_id": old_file_id, "replacement_file_id": file_id}
+    fields = [("action", "replace"), ("file_id", str(old_file_id))]
+    fields += [("replacement_file_id", str(file_id)), ("back", back)]
+    return await preview_page(
+        request,
+        user,
+        "replace",
+        parameters,
+        [],
+        back=back,
+        cancel=_query_url(f"/files/{file_id}", queue.params if queue else {}),
+        form_fields=fields,
+    )
 
 
 @router.post("/videos/{video_id}/files/{file_id}/unassign")
@@ -1443,13 +1530,21 @@ def _resolutions(form: Form) -> list[dict[str, Any]]:
     return out
 
 
-@router.post("/actions/preview")
-async def action_preview(request: Request) -> Response:
-    user, form = await checked_form(request)
-    action, parameters = _action_parameters(form)
+async def preview_page(
+    request: Request,
+    user: BrowserUser,
+    action: str,
+    parameters: dict[str, Any],
+    resolutions: list[dict[str, Any]],
+    *,
+    back: str,
+    cancel: str,
+    form_fields: list[tuple[str, str]],
+) -> Response:
+    """The review page of a confirmed action; ``form_fields`` rebuild it with chosen values."""
     try:
         body = _ACTION_ADAPTER.validate_python(
-            {"action": action, "parameters": parameters, "resolutions": _resolutions(form)},
+            {"action": action, "parameters": parameters, "resolutions": resolutions},
             strict=False,
         )
     except ValidationError as exc:
@@ -1465,21 +1560,33 @@ async def action_preview(request: Request) -> Response:
         actions.request_parameters(body),
         [canonical_value(r) for r in body.resolutions],
     )
-    back = local_path(form.get("back"), "/files")
     return render(
         request,
         "preview.html",
         user,
-        {
-            "preview": preview,
-            "back": back,
-            "form_fields": [
-                (k, v)
-                for k, v in form_items(form)
-                if k not in ("csrf_token", "operation_id")
-                and not k.startswith(("choice:", "value:", "conflict_key"))
-            ],
-        },
+        {"preview": preview, "back": back, "cancel": cancel, "form_fields": form_fields},
+    )
+
+
+@router.post("/actions/preview")
+async def action_preview(request: Request) -> Response:
+    user, form = await checked_form(request)
+    action, parameters = _action_parameters(form)
+    back = local_path(form.get("back"), "/files")
+    return await preview_page(
+        request,
+        user,
+        action,
+        parameters,
+        _resolutions(form),
+        back=back,
+        cancel=back,
+        form_fields=[
+            (k, v)
+            for k, v in form_items(form)
+            if k not in ("csrf_token", "operation_id")
+            and not k.startswith(("choice:", "value:", "conflict_key"))
+        ],
     )
 
 

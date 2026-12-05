@@ -6,7 +6,7 @@ so every rule (revisions, video existence, relationship safeguards) applies to e
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy.orm import Session
 
 from videx_contracts.api import commands as c
@@ -39,6 +39,22 @@ class BulkFiles(c.Mutation):
     assessment: Assessment | None = None
 
 
+class AssignAndDecide(c.RevisionedMutation):
+    """Assign one file to a video and record its assessment, rejecting any listed unreviewed
+    files of that video, while identifying it (the decision made after watching it beside the
+    video's files)."""
+
+    video_id: Id
+    assessment: Literal["kept", "rejected"]
+    reject: Annotated[list[BulkFile], Field(default_factory=list, max_length=MAX_BULK_FILES)]
+
+    @model_validator(mode="after")
+    def _valid(self) -> AssignAndDecide:
+        if self.reject and self.assessment != "kept":
+            raise ValueError("other files are rejected only when this one is kept")
+        return self
+
+
 class KeepOne(c.Mutation):
     """Keep one unreviewed file of a video and reject the others."""
 
@@ -54,6 +70,13 @@ class AssignNewVideoResult(Contract):
 class BulkFilesResult(Contract):
     file_ids: list[Id]
     video_id: Id | None  # The video assigned or created; None when assessing.
+
+
+class AssignAndDecideResult(Contract):
+    file_id: Id
+    video_id: Id
+    assessment: Assessment
+    rejected_file_ids: list[Id]
 
 
 class KeepOneResult(Contract):
@@ -124,6 +147,35 @@ def change_files(session: Session, command: BulkFiles) -> BulkFilesResult:
     return BulkFilesResult(file_ids=[item.file_id for item in command.files], video_id=video_id)
 
 
+def _require_unreviewed_of(session: Session, video_id: int, file_id: int) -> None:
+    file = q.get_file(session, file_id)
+    if file.video_id != video_id or file.assessment != "unreviewed":
+        raise invalid_state(
+            f"File #{file.id} is no longer an unreviewed file of this video.",
+            {"file_id": file.id},
+        )
+
+
+def assign_and_decide(
+    session: Session, file_id: int, command: AssignAndDecide
+) -> AssignAndDecideResult:
+    """Every file to reject must still be an unreviewed file of the video, or nothing changes."""
+    rejects = [item for item in command.reject if item.file_id != file_id]
+    for item in rejects:
+        _require_unreviewed_of(session, command.video_id, item.file_id)
+    _assign(session, command.operation_id, file_id, command.expected_revision, command.video_id)
+    revision = q.get_file(session, file_id).revision
+    _assess(session, command.operation_id, file_id, revision, command.assessment)
+    for item in rejects:
+        _assess(session, command.operation_id, item.file_id, item.expected_revision, "rejected")
+    return AssignAndDecideResult(
+        file_id=file_id,
+        video_id=command.video_id,
+        assessment=command.assessment,
+        rejected_file_ids=[item.file_id for item in rejects],
+    )
+
+
 def keep_one(session: Session, video_id: int, command: KeepOne) -> KeepOneResult:
     """Every listed file must still be an unreviewed file of the video, or nothing changes."""
     decisions: list[tuple[BulkFile, Assessment]] = [
@@ -131,12 +183,7 @@ def keep_one(session: Session, video_id: int, command: KeepOne) -> KeepOneResult
         *((item, "rejected") for item in command.reject if item.file_id != command.keep.file_id),
     ]
     for item, assessment in decisions:
-        file = q.get_file(session, item.file_id)
-        if file.video_id != video_id or file.assessment != "unreviewed":
-            raise invalid_state(
-                f"File #{file.id} is no longer an unreviewed file of this video.",
-                {"file_id": file.id},
-            )
+        _require_unreviewed_of(session, video_id, item.file_id)
         _assess(session, command.operation_id, item.file_id, item.expected_revision, assessment)
     return KeepOneResult(
         kept_file_id=command.keep.file_id,
