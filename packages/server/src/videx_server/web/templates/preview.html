@@ -100,9 +100,9 @@
   <input type="hidden" name="preview_token" value="{{ preview.preview_token }}">
   <input type="hidden" name="back" value="{{ back }}">
   <button type="submit">Confirm and apply</button>
-  <a href="{{ back }}">Cancel</a>
+  <a href="{{ cancel or back }}">Cancel</a>
 </form>
 {% else %}
-<p><a href="{{ back }}">Back</a></p>
+<p><a href="{{ cancel or back }}">Back</a></p>
 {% endif %}
 {% endblock %}

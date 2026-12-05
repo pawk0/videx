@@ -2,7 +2,7 @@
 
 Status: agreed high-level design; implementation details remain to be worked out.
 
-Last updated: 2026-12-02
+Last updated: 2026-12-05
 
 ## Purpose
 
@@ -311,6 +311,12 @@ Collection failure and metadata update rules:
 
 The collector reports for each file only what the catalog knows exactly: the file record with the same complete fingerprint (its video and assessment) and what an identity tag in its filename points to. It does not show possible matches; a file without a video is opened in the catalog to review them and assign it. Identification then stays fast for large batches, since possible matches are scored for one file at a time.
 
+Watching an unidentified file beside a suggested video's files (see [Comparing local copies](#comparing-local-copies)) is often the moment its assessment is decided, so each suggested video offers that decision together with the assignment, besides a plain Assign:
+
+- **Assign & keep, reject #N…** for each of the video's accepted files: assign the file, then preview the [Replace with](#assessment-and-replacement) action that keeps it and rejects #N, with every status change it implies. The assignment is saved first, as a plain one; the replacement waits for confirmation, and cancelling it leaves the file assigned and unreviewed.
+- **Assign & keep, reject the others** when the video has no accepted file but unreviewed ones: assign the file as kept and reject those unreviewed files, in one transaction. A file changed since the page was shown blocks the whole change, the assignment included.
+- **Assign & keep** and **Assign & reject**: assign the file with that assessment in one transaction, leaving the video's other files as they are.
+
 Possible matches use filename/title similarity and duration to suggest videos. Codec, resolution, and size provide supporting context; differences do not exclude another encode of the same video. Exact ranking and thresholds remain implementation details to refine using real filenames and metadata.
 
 When a collected file appears related to a provisional record, offer to complete that record with user confirmation, supplying the full hash and byte size. A matching manually entered hash without size may suggest a candidate but does not bypass this confirmation. If a hash or size already known on the provisional record contradicts the collected fingerprint, block completion or merge: they describe different bytes. When the manual value was a mistake, correct it on the provisional record first. Never merge records automatically based only on filename or metadata similarity.
@@ -451,6 +457,7 @@ Choosing between versions of a video often means watching them side by side. Vid
 - **Viewer window.** On Windows, the collector notes where the viewer's window is, and whether it is maximized or full screen, while a viewer it started runs. Each new viewer's window is moved to the last such position as soon as it appears, keeping the size the viewer chose and shifting it only as far as needed to stay inside that display's work area, then maximized again, or made full screen again by sending it Alt+Enter, the key video-compare and many players use; a viewer that does not go full screen stays a normal window on that display. Full screen means a window that is not maximized and covers its whole display. For a second after a window is placed, its position is not noted, and a normal window moved meanwhile, as by a change of display scaling, is put back, up to three moves in all. A window the viewer opened maximized or full screen itself is left as it is, and a minimized window keeps its last position. When the display is no longer connected, the window stays where the viewer put it. Only the started process's own visible top-level window is followed, for up to 15 seconds until it appears; a viewer started through a launcher is left alone. The position is kept in the collector's settings on this computer and overrides any display the viewer's own arguments choose. Elsewhere the viewer places its window itself.
 - **From the collector list.** Select exactly two files and choose Compare. The first in list order is shown on the left. The files need not have been collected.
 - **From the catalog.** The Compare panel on a video page offers, for each unreviewed file, a link to watch it beside each accepted file, or beside the other unreviewed files when none is accepted. On an unidentified file's page, each suggested video offers a link to watch the file beside each of that video's accepted files, or beside its unreviewed files when none is accepted, with the video's file on the left. Rejected and superseded files are never offered, since their copies are often deleted; suggested provisional records offer none, since they rarely have a local copy. The link has the form `videx-collector://compare?left=12&right=34`: it carries only catalog file numbers, never paths. On Windows, the collector registers itself as the handler for these links from its settings, for the current user only and without administrator rights. A click reaches the running collector, or starts one.
+- **Duration check.** The Compare panel flags an unreviewed file whose duration differs by more than 2 seconds from every file it is compared with (the accepted files, or the other unreviewed ones when none is accepted), saying how much shorter or longer it is than the closest one. Encodes and remuxes of the same cut agree to well within a second, so a larger difference usually means a truncated download, a different cut, or a frame-rate conversion. This is stricter than the possible-match tolerance, which only asks whether two files show the same video. Files without a known duration are not judged, and the flag decides nothing.
 
 Paths are not stored, so each request from the catalog looks for the two local copies again:
 

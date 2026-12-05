@@ -158,6 +158,24 @@ def files_to_watch(
     return {v: chosen[v] or spare[v] for v in ids}
 
 
+def files_with_assessments(
+    session: Session, video_ids: Iterable[int], assessments: Iterable[str]
+) -> dict[int, list[tuple[int, str, int]]]:
+    """Each video's files with one of ``assessments``, as (ID, assessment, revision), in ID
+    order and in one query; every requested ID is a key."""
+    ids = sorted(set(video_ids))
+    out: dict[int, list[tuple[int, str, int]]] = {v: [] for v in ids}
+    if ids:
+        for video_id, file_id, assessment, revision in session.execute(
+            select(File.video_id, File.id, File.assessment, File.revision)
+            .where(File.video_id.in_(ids), File.assessment.in_(sorted(set(assessments))))
+            .order_by(File.id)
+        ):
+            if video_id is not None:
+                out[video_id].append((file_id, assessment, revision))
+    return out
+
+
 def parent_ids_of(session: Session, file_id: int) -> list[int]:
     return list(
         session.scalars(

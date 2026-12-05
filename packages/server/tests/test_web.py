@@ -1,3 +1,4 @@
+import hashlib
 import re
 import uuid
 from pathlib import Path
@@ -405,6 +406,135 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     assert post(f"/files/{a}/assign", a, video_id=str(video)) == f"/files/{a}"
 
 
+def _reviewable_video(api: Api, name: str, *assessments: str) -> tuple[int, list[int]]:
+    """A video with one file per assessment, and their numbers."""
+    video = api.mutate("POST", "/videos", name=name)["video_id"]
+    ids = [
+        api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(hashlib.sha256(f"{name} {n}".encode()).hexdigest(), 1000 + n),
+            filenames=[f"{name} {n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+        for n, assessment in enumerate(assessments)
+    ]
+    return video, ids
+
+
+def test_identifying_keeps_and_rejects_beside_unreviewed_files(
+    client: TestClient, api: Api
+) -> None:
+    video, (first, second) = _reviewable_video(api, "Quiet Harbor", "unreviewed", "unreviewed")
+    loose, later = (
+        api.mutate("POST", "/files", filenames=[f"quiet harbor {n}.mp4"])["file_id"]
+        for n in ("new", "later")
+    )
+    csrf = sign_in(client)
+
+    page = client.get(f"/files/{loose}?queue=unidentified").text
+    assert f'action="/files/{loose}/assign-decide"' in page
+    assert "Assign &amp; keep, reject the others" in page
+    assert f'name="reject" value="{first}:1"' in page
+    assert f'name="reject" value="{second}:1"' in page
+    assert f'action="/files/{loose}/assign-replace"' not in page  # Nothing accepted to replace.
+
+    def decide(file_id: int, **data: Any) -> Any:
+        body = {
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "expected_revision": str(api.file(file_id)["revision"]),
+            "video_id": str(video),
+            **data,
+        }
+        return client.post(f"/files/{file_id}/assign-decide", data=body, follow_redirects=False)
+
+    # A file changed since the page was shown: nothing changes, not even the assignment.
+    api.mutate("POST", f"/files/{second}/filenames", expected_revision=1, filenames=["x.mkv"])
+    stale = decide(loose, assessment="kept", reject=[f"{first}:1", f"{second}:1"])
+    assert stale.status_code == 409
+    assert api.file(loose)["video_id"] is None
+    assert api.file(first)["assessment"] == "unreviewed"
+
+    # Only a kept file rejects the others.
+    assert decide(loose, assessment="rejected", reject=[f"{first}:1"]).status_code == 422
+
+    revisions = [f"{f}:{api.file(f)['revision']}" for f in (first, second)]
+    kept = decide(loose, assessment="kept", reject=revisions, queue="unidentified")
+    assert kept.status_code == 303, kept.text
+    assert kept.headers["location"] == f"/files/{later}?queue=unidentified&done={loose}"
+    assert (api.file(loose)["video_id"], api.file(loose)["assessment"]) == (video, "kept")
+    assert [api.file(f)["assessment"] for f in (first, second)] == ["rejected", "rejected"]
+    note = client.get(kept.headers["location"]).text
+    assert f"v{video} Quiet Harbor</a>, kept" in note
+
+    # Rejecting while identifying leaves the video's other files alone.
+    rejected = decide(later, assessment="rejected")
+    assert rejected.status_code == 303, rejected.text
+    assert (api.file(later)["video_id"], api.file(later)["assessment"]) == (video, "rejected")
+    assert api.file(loose)["assessment"] == "kept"
+
+
+def test_identifying_replaces_an_accepted_file_through_the_preview(
+    client: TestClient, api: Api
+) -> None:
+    video, (old, _) = _reviewable_video(api, "Night Ferry", "kept", "rejected")
+    loose, later = (
+        api.mutate("POST", "/files", filenames=[f"night ferry {n}.mp4"])["file_id"]
+        for n in ("new", "later")
+    )
+    csrf = sign_in(client)
+
+    page = client.get(f"/files/{loose}?queue=unidentified").text
+    assert f'name="old_file_id" value="{old}"' in page
+    assert f"Assign &amp; keep, reject #{old}…" in page
+    assert "reject the others" not in page
+
+    def assign_replace(file_id: int) -> Any:
+        body = {
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "expected_revision": str(api.file(file_id)["revision"]),
+            "video_id": str(video),
+            "old_file_id": str(old),
+            "queue": "unidentified",
+        }
+        return client.post(f"/files/{file_id}/assign-replace", data=body, follow_redirects=False)
+
+    # The assignment is saved; the replacement waits for confirmation.
+    preview = assign_replace(loose)
+    assert preview.status_code == 200, preview.text
+    assert "Review: replace" in preview.text
+    assert (api.file(loose)["video_id"], api.file(loose)["assessment"]) == (video, "unreviewed")
+    assert api.file(old)["assessment"] == "kept"
+    back = f"/files/{later}?queue=unidentified&amp;done={loose}"
+    assert f'name="back" value="{back}"' in preview.text  # After confirming: the next file.
+    assert f'<a href="/files/{loose}?queue=unidentified">Cancel</a>' in preview.text
+
+    token = re.search(r'name="preview_token" value="([^"]+)"', preview.text)
+    assert token, preview.text
+    committed = client.post(
+        "/actions/commit",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "preview_token": token.group(1),
+            "back": back.replace("&amp;", "&"),
+        },
+        follow_redirects=False,
+    )
+    assert committed.status_code == 303, committed.text
+    assert committed.headers["location"] == f"/files/{later}?queue=unidentified&done={loose}"
+    assert api.file(loose)["assessment"] == "kept"
+    assert api.file(old)["assessment"] == "rejected"
+
+    # The new kept file is now the one a later file would replace.
+    page = client.get(f"/files/{later}").text
+    assert f'name="old_file_id" value="{loose}"' in page
+    assert f'name="old_file_id" value="{old}"' not in page
+
+
 def test_videos_have_no_origins(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="V")["video_id"]
     assert "origins" not in api.video(video)
@@ -593,6 +723,57 @@ def test_video_page_compares_unreviewed_files_with_each_other(client: TestClient
     # Files must still be unreviewed and belong to the video.
     other = add(lone, 5)
     assert keep(other, [first]).status_code == 409
+
+
+def test_compare_panel_flags_durations_unlike_every_file_compared_with(
+    client: TestClient, api: Api
+) -> None:
+    def add(video: int, n: int, seconds: float | None, assessment: str = "unreviewed") -> int:
+        duration = None if seconds is None else int(seconds * 1_000_000)
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            technical=technical(duration=duration),
+            filenames=[f"f{n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    def flags(video: int) -> dict[int, str]:
+        panel = client.get(f"/videos/{video}").text.split('id="compare"', 1)[1]
+        cells = re.findall(r"<th>Duration</th>(.*?)</tr>", panel)[0]
+        ids = [int(i) for i in re.findall(r'<th><a href="/files/(\d+)">', panel)]
+        texts = re.findall(r"<td>(.*?)</td>", cells)
+        return {
+            i: m.group(1)
+            for i, text in zip(ids, texts, strict=True)
+            if (m := re.search(r'class="warn"[^>]*>⚠ ([^<]+)<', text))
+        }
+
+    video = api.mutate("POST", "/videos", name="Durations")["video_id"]
+    kept = add(video, 1, 120, "kept")
+    longer = add(video, 2, 300, "needs_upgrade")  # Accepted files are never flagged.
+    add(video, 3, 121.5)  # Within two seconds of the kept file.
+    add(video, 4, 299)  # Matches one accepted file: enough.
+    add(video, 5, None)  # Unknown: not judged.
+    short = add(video, 6, 115)
+    middle = add(video, 7, 200)  # Closer to the kept file than to the longer one.
+    sign_in(client)
+
+    page = client.get(f"/videos/{video}").text
+    assert "⚠ marks a duration more than 2 seconds away" in page
+    assert flags(video) == {
+        short: f"5 s shorter than #{kept}",
+        middle: f"1:20 longer than #{kept}",
+    }
+    assert longer not in flags(video)
+
+    # With nothing accepted, unreviewed files are compared with each other, so both sides of a
+    # mismatch are flagged.
+    fresh = api.mutate("POST", "/videos", name="Fresh")["video_id"]
+    a, b = add(fresh, 8, 100), add(fresh, 9, 160)
+    assert flags(fresh) == {a: f"1:00 shorter than #{b}", b: f"1:00 longer than #{a}"}
 
 
 def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Api) -> None:
