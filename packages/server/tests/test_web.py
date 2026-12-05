@@ -725,6 +725,57 @@ def test_video_page_compares_unreviewed_files_with_each_other(client: TestClient
     assert keep(other, [first]).status_code == 409
 
 
+def test_compare_panel_flags_durations_unlike_every_file_compared_with(
+    client: TestClient, api: Api
+) -> None:
+    def add(video: int, n: int, seconds: float | None, assessment: str = "unreviewed") -> int:
+        duration = None if seconds is None else int(seconds * 1_000_000)
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            technical=technical(duration=duration),
+            filenames=[f"f{n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    def flags(video: int) -> dict[int, str]:
+        panel = client.get(f"/videos/{video}").text.split('id="compare"', 1)[1]
+        cells = re.findall(r"<th>Duration</th>(.*?)</tr>", panel)[0]
+        ids = [int(i) for i in re.findall(r'<th><a href="/files/(\d+)">', panel)]
+        texts = re.findall(r"<td>(.*?)</td>", cells)
+        return {
+            i: m.group(1)
+            for i, text in zip(ids, texts, strict=True)
+            if (m := re.search(r'class="warn"[^>]*>⚠ ([^<]+)<', text))
+        }
+
+    video = api.mutate("POST", "/videos", name="Durations")["video_id"]
+    kept = add(video, 1, 120, "kept")
+    longer = add(video, 2, 300, "needs_upgrade")  # Accepted files are never flagged.
+    add(video, 3, 121.5)  # Within two seconds of the kept file.
+    add(video, 4, 299)  # Matches one accepted file: enough.
+    add(video, 5, None)  # Unknown: not judged.
+    short = add(video, 6, 115)
+    middle = add(video, 7, 200)  # Closer to the kept file than to the longer one.
+    sign_in(client)
+
+    page = client.get(f"/videos/{video}").text
+    assert "⚠ marks a duration more than 2 seconds away" in page
+    assert flags(video) == {
+        short: f"5 s shorter than #{kept}",
+        middle: f"1:20 longer than #{kept}",
+    }
+    assert longer not in flags(video)
+
+    # With nothing accepted, unreviewed files are compared with each other, so both sides of a
+    # mismatch are flagged.
+    fresh = api.mutate("POST", "/videos", name="Fresh")["video_id"]
+    a, b = add(fresh, 8, 100), add(fresh, 9, 160)
+    assert flags(fresh) == {a: f"1:00 shorter than #{b}", b: f"1:00 longer than #{a}"}
+
+
 def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Api) -> None:
     def add(video: int, n: int, assessment: str = "unreviewed") -> int:
         return api.mutate(

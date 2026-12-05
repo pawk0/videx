@@ -554,6 +554,37 @@ async def video_create(request: Request) -> Response:
 
 # Columns of the comparison panel that are marked where a file has the highest value.
 COMPARED = ("pixels", "bitrate", "size")
+# An unreviewed file whose duration is further than this from every file it is compared with
+# is flagged. Encodes and remuxes of the same cut agree to well within a second, so more
+# usually means a truncated download, a different cut, or a frame-rate conversion. Stricter
+# than the possible-match tolerance, which only asks whether two files are the same video.
+DURATION_MISMATCH_US = 2_000_000
+
+
+def _span(micros: int) -> str:
+    """A duration difference for a sentence: ``5 s`` under a minute, else ``m:ss``."""
+    seconds = round(micros / 1_000_000)
+    return f"{seconds} s" if seconds < 60 else _short_duration(seconds * 1_000_000)
+
+
+def _duration_mismatches(
+    unreviewed: list[Any], watch: dict[int, list[int]], by_id: dict[int, Any]
+) -> dict[int, str]:
+    """For each unreviewed file whose known duration differs by more than
+    ``DURATION_MISMATCH_US`` from every file it is watched beside, how it differs from the
+    closest one. Files without a known duration on either side are not judged."""
+    out: dict[int, str] = {}
+    for f in unreviewed:
+        mine = f.technical.duration_us
+        others = [(g, d) for g in watch[f.id] if (d := by_id[g].technical.duration_us) is not None]
+        if mine is None or not others:
+            continue
+        other, theirs = min(others, key=lambda pair: abs(mine - pair[1]))
+        difference = mine - theirs
+        if abs(difference) > DURATION_MISMATCH_US:
+            way = "shorter" if difference < 0 else "longer"
+            out[f.id] = f"{_span(abs(difference))} {way} than #{other}"
+    return out
 
 
 def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] | None:
@@ -562,7 +593,8 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
     ``None`` unless the video has an unreviewed file and something to compare it with: an
     accepted file, or another unreviewed one. Each file's highest values among those shown are
     listed in ``best``; ties mark every file that shares the value, and a value nobody else has
-    to compare with is not marked.
+    to compare with is not marked. ``mismatch`` says how an unreviewed file's duration differs
+    from the files it is compared with, when it differs from all of them.
     """
     accepted = [f for f in video_files if f.assessment in actions.ACCEPTED]
     unreviewed = [f for f in video_files if f.assessment == "unreviewed"]
@@ -597,6 +629,7 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
         "files": shown,
         "best": best,
         "watch": watch,
+        "mismatch": _duration_mismatches(unreviewed, watch, {f.id: f for f in shown}),
         "names": q.first_filenames(session, (f.id for f in shown)),
     }
 
