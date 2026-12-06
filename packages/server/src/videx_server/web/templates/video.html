@@ -57,7 +57,7 @@
 
 {% set compare_panel %}
 {% if compare %}
-{% set decided = query_url('/videos/' ~ video.id, queue, advance=1) if queue else '/videos/' ~ video.id ~ '#compare' %}
+{% set decided = query_url('/videos/' ~ video.id, queue, advance=1, at=anchor and anchor | string) if queue else '/videos/' ~ video.id ~ '#compare' %}
 <section class="panel compare" id="compare">
   <h2>Compare</h2>
   <p class="muted">{{ "Unreviewed files beside the accepted ones." if compare.accepted else "Unreviewed files, none accepted yet." }} ▲ marks the highest value; higher is not always better, so check before deciding. ⚠ marks a duration more than 2 seconds away from, or a codec unlike, every file it is compared with.</p>

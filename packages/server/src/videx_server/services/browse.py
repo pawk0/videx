@@ -5,6 +5,7 @@ for people browsing the catalog, where jumping back and seeing totals matter mor
 stability under concurrent edits.
 """
 
+import json
 import math
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,6 +20,8 @@ from sqlalchemy import (
     cast,
     exists,
     func,
+    literal,
+    null,
     or_,
     select,
 )
@@ -321,6 +324,47 @@ def unidentified_queue(
     return _position([(i, p) for i, p in ordered], file_id)
 
 
+@dataclass(frozen=True, slots=True)
+class Anchor:
+    """The sort value a video had when the compare queue opened it.
+
+    Deciding on a video's files can change its own sort value (its easy-call score above all),
+    which would move it to another place in the queue while it is being reviewed: "next" would
+    no longer be the video that followed it in the list. The queue places the video by this
+    value instead. It travels in the URL as JSON, which keeps numbers, text and null apart.
+    """
+
+    value: float | int | str | None
+
+    def __str__(self) -> str:
+        return json.dumps(self.value)
+
+    @classmethod
+    def parse(cls, text: str | None) -> Anchor | None:
+        """Lenient parsing: anything but a finite number, a string or null is ignored."""
+        if not text:
+            return None
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return None
+        match value:
+            case None | str():
+                return cls(value)
+            case bool():
+                return None
+            case int() | float() if math.isfinite(value):
+                return cls(value)
+            case _:
+                return None
+
+
+def queue_anchor(session: Session, video_id: int, listing: Listing) -> Anchor:
+    """``video_id``'s current value of the column ``listing`` sorts by."""
+    column = VIDEO_SORTS[listing.sort]
+    return Anchor(session.scalar(select(column).select_from(Video).where(Video.id == video_id)))
+
+
 def compare_queue(
     session: Session,
     video_id: int,
@@ -328,16 +372,22 @@ def compare_queue(
     text: str | None = None,
     clip_classification: str | None = None,
     source_missing: bool | None = None,
+    anchor: Anchor | None = None,
 ) -> QueuePosition:
     """The neighbours of ``video_id`` among videos with files to compare, sorted and filtered.
 
     Takes the same filters as the video list it was opened from, so going through it one by
-    one visits the videos that list showed.
+    one visits the videos that list showed. With an ``anchor``, ``video_id`` sorts by that
+    value rather than its current one.
     """
     stmt = filter_videos(
         select(Video.id, _TO_COMPARE), text, clip_classification, source_missing
     ).where(or_(_TO_COMPARE, Video.id == video_id))
-    ordered = session.execute(_ordered(stmt, listing, VIDEO_SORTS[listing.sort], Video.id))
+    column = VIDEO_SORTS[listing.sort]
+    if anchor is not None:
+        held = null() if anchor.value is None else literal(anchor.value)
+        column = case((Video.id == video_id, held), else_=column)
+    ordered = session.execute(_ordered(stmt, listing, column, Video.id))
     return _position([(i, p) for i, p in ordered], video_id)
 
 

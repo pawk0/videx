@@ -486,7 +486,9 @@ class CompareQueue(Queue):
         }
 
     @override
-    def position(self, session: Session, item_id: int) -> browse.QueuePosition:
+    def position(
+        self, session: Session, item_id: int, anchor: browse.Anchor | None = None
+    ) -> browse.QueuePosition:
         return browse.compare_queue(
             session,
             item_id,
@@ -494,7 +496,14 @@ class CompareQueue(Queue):
             self.text,
             self.clip_classification,
             self.source_missing or None,
+            anchor,
         )
+
+    def anchor(self, session: Session, video_id: int) -> browse.Anchor | None:
+        """Where the video sorts now, to hold its place while deciding (none by number)."""
+        if self.listing.sort == "id":
+            return None
+        return browse.queue_anchor(session, video_id, self.listing)
 
 
 async def assigned_target(request: Request, form: Form, file_id: int) -> str:
@@ -722,9 +731,12 @@ async def video_page(request: Request, video_id: int) -> Response:
     queue = CompareQueue.parse(params.get)
     done_id = _int_param(params.get("done"))
     # Decisions made in the compare queue come back with ``advance``: once this video has no
-    # files left to compare, go on to the next one.
+    # files left to compare, go on to the next one. They also come back with ``at``, the sort
+    # value the video had when the queue opened it, so a decision that changes it (such as its
+    # easy-call score) does not move the video to another place in the queue.
+    anchor = browse.Anchor.parse(params.get("at"))
     if queue is not None and params.get("advance"):
-        position = await read(request, lambda session: queue.position(session, video_id))
+        position = await read(request, lambda session: queue.position(session, video_id, anchor))
         if position.index is None and position.next_id is not None:
             return see_other(_query_url(f"/videos/{position.next_id}", queue.params, done=video_id))
 
@@ -754,7 +766,8 @@ async def video_page(request: Request, video_id: int) -> Response:
             "references": refs.items,
             "ref_names": ref_names,
             "queue": None if queue is None else queue.params,
-            "position": None if queue is None else queue.position(session, video_id),
+            "position": None if queue is None else queue.position(session, video_id, anchor),
+            "anchor": None if queue is None else anchor or queue.anchor(session, video_id),
             "done": None if done_id is None else session.get(Video, done_id),
         }
 
