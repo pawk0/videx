@@ -26,7 +26,10 @@
 </div>
 {% endif %}
 
-<h2>Files</h2>
+{# In the compare queue the Compare panel leads: it already shows the files to decide on, so
+   the full file table and the rest of the video fold away below it. #}
+{% set focused = queue and compare %}
+{% set files_table %}
 <table>
   <thead><tr><th>File</th><th>Assessment</th><th>Resolution</th><th>Bitrate</th><th>Codec</th><th>Duration</th><th>Size</th><th>Flaws</th><th></th></tr></thead>
   <tbody>
@@ -50,7 +53,9 @@
   {% else %}<tr><td colspan="9" class="muted">No files assigned.</td></tr>{% endfor %}
   </tbody>
 </table>
+{% endset %}
 
+{% set compare_panel %}
 {% if compare %}
 {% set decided = query_url('/videos/' ~ video.id, queue, advance=1) if queue else '/videos/' ~ video.id ~ '#compare' %}
 <section class="panel compare" id="compare">
@@ -84,7 +89,7 @@
               {{ hidden(user) }}
               <input type="hidden" name="action" value="replace"><input type="hidden" name="file_id" value="{{ old.id }}">
               <input type="hidden" name="replacement_file_id" value="{{ f.id }}"><input type="hidden" name="back" value="{{ decided }}">
-              <button type="submit" class="small">Keep #{{ f.id }}, reject #{{ old.id }}…</button>
+              <button type="submit" class="small plain">Keep #{{ f.id }}, reject #{{ old.id }}…</button>
             </form>
             {% endfor %}
             {% if not compare.accepted %}
@@ -94,13 +99,13 @@
               <input type="hidden" name="keep" value="{{ f.id }}:{{ f.revision }}">
               {% for o in others %}<input type="hidden" name="reject" value="{{ o.id }}:{{ o.revision }}">{% endfor %}
               <input type="hidden" name="back" value="{{ decided }}">
-              <button type="submit" class="small">Keep #{{ f.id }}, reject {% if others | length == 1 %}#{{ others[0].id }}{% else %}the others{% endif %}</button>
+              <button type="submit" class="small plain">Keep #{{ f.id }}, reject {% if others | length == 1 %}#{{ others[0].id }}{% else %}the others{% endif %}</button>
             </form>
             {% endif %}
             <form method="post" action="/files/{{ f.id }}/assessment" class="inline">
               {{ hidden(user, f.revision) }}
               <input type="hidden" name="assessment" value="rejected"><input type="hidden" name="back" value="{{ decided }}">
-              <button type="submit" class="small danger">Reject #{{ f.id }}</button>
+              <button type="submit" class="small plain">Reject #{{ f.id }}</button>
             </form>
           </div>
           {% endif %}
@@ -117,6 +122,21 @@
   <p class="muted small">“Keep …, reject …” marks one file kept and the other unreviewed files rejected. To keep several, set each file's assessment on its own page.</p>
   {% endif %}
 </section>
+{% endif %}
+{% endset %}
+
+{% if focused %}
+{{ compare_panel }}
+<details class="panel">
+  <summary>All files ({{ files | length }})</summary>
+  {{ files_table }}
+</details>
+<details class="panel">
+  <summary>Components and references</summary>
+{% else %}
+<h2>Files</h2>
+{{ files_table }}
+{{ compare_panel }}
 {% endif %}
 
 <h2>Components</h2>
@@ -155,6 +175,7 @@
 {% endfor %}
 </ul>
 {% endif %}
+{% if focused %}</details>{% endif %}
 
 <details class="panel">
   <summary>Edit video</summary>

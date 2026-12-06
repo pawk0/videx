@@ -72,10 +72,11 @@
 </table>
 {% else %}<p class="muted">No origins recorded.</p>{% endif %}
 {%- endmacro %}
-{% macro sort_th(path, params, listing, key, label) -%}
+{#- ``first`` is the direction of the first click: "desc" for columns read highest first. -#}
+{% macro sort_th(path, params, listing, key, label, first="asc", hint=none) -%}
 {%- set active = listing.sort == key -%}
-{%- set next_dir = "desc" if active and not listing.descending else none -%}
-<th{% if active %} aria-sort="{{ 'descending' if listing.descending else 'ascending' }}"{% endif %}><a class="sort{% if active %} active{% endif %}" href="{{ query_url(path, params, sort=(none if key == 'id' and next_dir is none else key), dir=next_dir, page=none) }}">{{ label }}{% if active %} {{ "▼" if listing.descending else "▲" }}{% endif %}</a></th>
+{%- set next_dir = ("desc" if not listing.descending else none) if active else ("desc" if first == "desc" else none) -%}
+<th{% if active %} aria-sort="{{ 'descending' if listing.descending else 'ascending' }}"{% endif %}{% if hint %} title="{{ hint }}"{% endif %}><a class="sort{% if active %} active{% endif %}" href="{{ query_url(path, params, sort=(none if key == 'id' and next_dir is none else key), dir=next_dir, page=none) }}">{{ label }}{% if active %} {{ "▼" if listing.descending else "▲" }}{% endif %}</a></th>
 {%- endmacro %}
 {% macro pager(path, params, page, noun) -%}
 <nav class="pager" aria-label="Pages">
