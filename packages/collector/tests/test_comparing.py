@@ -221,6 +221,22 @@ def test_a_link_reaches_the_running_collector() -> None:
     assert not forward(link, name)
 
 
+def test_a_link_the_running_collector_takes_is_never_reported_unsent() -> None:
+    # The running collector drops each connection as soon as it has read the link. A collector
+    # that took that for a failure would open the link a second time in its own window.
+    received: list[str] = []
+    name = f"videx-collector-test-takes-{os.getpid()}"
+    server = LinkServer(received.append, name=name)
+    assert server.listen()
+    links = [compare_link(n, n + 1) for n in range(1, 21)]
+    code = f"result = all([forward(link, name) for link in {links!r}])"
+    assert finish(in_another_collector(code, name)) == 0
+    wait_until(lambda: len(received) == len(links))
+    assert received == links
+    wait_until(lambda: not server.pending)
+    server.server.close()
+
+
 # ------------------------------------------------------------ finding local copies
 
 
