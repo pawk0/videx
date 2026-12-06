@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal
 
-from videx_contracts.tags import format_identity_tag, parse_identity_tag
+from videx_contracts.tags import IdentityTag, format_identity_tag, parse_identity_tag
 from videx_server.naming.config import NamingConfig
 
 type Category = Literal["resolution", "codec", "vertical", "clip"]
@@ -178,7 +178,11 @@ def _remove_span(stem: str, start: int, end: int) -> str:
     return before + after
 
 
-def propose(config: NamingConfig, data: NamingInput) -> NamingResult:  # noqa: C901
+type _Edit = tuple[int, int, str]
+"""``(start, end, replacement)`` on the stem; an empty replacement removes the tag."""
+
+
+def propose(config: NamingConfig, data: NamingInput) -> NamingResult:
     result = NamingResult(new_filename=None)
     stem, extension = split_extension(data.filename)
 
@@ -192,65 +196,93 @@ def propose(config: NamingConfig, data: NamingInput) -> NamingResult:  # noqa: C
             Issue("identity_tag_malformed", "A malformed Videx identity tag is present.")
         )
 
+    found = _find_tags(stem, identity.spans, config)
+    wanted = expectations(config, data)
+    edits: list[_Edit] = []
+    appended: list[str] = []
+    for category in APPEND_ORDER:
+        tags = [f for f in found if f.category == category]
+        append = _plan_category(category, wanted[category], tags, edits, result)
+        if append is not None:
+            appended.append(append)
+    if result.blockers:
+        return result
+
+    _warn_missing_metadata(data, result)
+    new_identity = _identity_tag(data, identity.tag, result)
+    # An identity tag inside the name is replaced in place; otherwise it goes last.
+    inside = identity.tag is not None and stem[identity.tag.end :].strip() != ""
+    if identity.tag is not None:
+        start = identity.tag.start
+        edits.append((start, identity.tag.end, new_identity) if inside else (start, len(stem), ""))
+    suffix = "".join(appended) + ("" if inside else new_identity)
+    result.new_filename = _append(_apply_edits(stem, edits), suffix) + extension
+    return result
+
+
+def _find_tags(
+    stem: str, identity_spans: tuple[tuple[int, int], ...], config: NamingConfig
+) -> list[_Found]:
+    """The recognized descriptive tags in the stem, outside identity tags."""
     found: list[_Found] = []
     for match in _BRACKET_RE.finditer(stem):
-        if any(s <= match.start() < e for s, e in identity.spans):
+        if any(s <= match.start() < e for s, e in identity_spans):
             continue
         category = _categorize(match.group(1), config)
         if category is not None:
             found.append(_Found(category, match.group(1), match.start(), match.end()))
+    return found
 
-    wanted = expectations(config, data)
-    # (start, end, replacement) edits on the stem; replacement "" removes the tag.
-    edits: list[tuple[int, int, str]] = []
-    appended: dict[Category, str] = {}
-    for category in APPEND_ORDER:
-        expectation = wanted[category]
-        tags = [f for f in found if f.category == category]
+
+def _plan_category(
+    category: Category,
+    expectation: Expectation,
+    tags: list[_Found],
+    edits: list[_Edit],
+    result: NamingResult,
+) -> str | None:
+    """Plan one category's tags; returns the tag to append, if one is due."""
+    if not expectation.known:
         distinct = {
             t.text.lower() if category != "codec" else CODEC_EQUIVALENTS[t.text.lower()]
             for t in tags
         }
-        if not expectation.known:
-            if len(distinct) > 1:
-                result.blockers.append(
-                    Issue(
-                        "descriptive_tag_conflict",
-                        f"Conflicting {category} tags cannot be resolved: {expectation.reason}.",
-                    )
+        if len(distinct) > 1:
+            result.blockers.append(
+                Issue(
+                    "descriptive_tag_conflict",
+                    f"Conflicting {category} tags cannot be resolved: {expectation.reason}.",
                 )
-            elif tags:
-                result.warnings.append(
-                    Issue(
-                        "uncertain_tag_preserved",
-                        f"Kept [{tags[0].text}] because its correctness cannot be determined "
-                        f"({expectation.reason}).",
-                    )
+            )
+        elif tags:
+            result.warnings.append(
+                Issue(
+                    "uncertain_tag_preserved",
+                    f"Kept [{tags[0].text}] because its correctness cannot be determined "
+                    f"({expectation.reason}).",
                 )
-            continue
-        target = expectation.tag
-        if target is None:
-            for tag in tags:
-                edits.append((tag.start, tag.end, ""))
-                result.tag_changes.append(TagChange(category, f"[{tag.text}]", None))
-            continue
+            )
+        return None
+    target = expectation.tag
+    # The tag that stays: an equivalent one, else the first corrected in place.
+    keeper: _Found | None = None
+    if target is not None:
         keeper = next((t for t in tags if _same_tag(category, t.text, target)), None)
         if keeper is None and tags:
-            first = tags[0]
-            edits.append((first.start, first.end, f"[{target}]"))
-            result.tag_changes.append(TagChange(category, f"[{first.text}]", f"[{target}]"))
-            keeper = first
-        for tag in tags:
-            if tag is not keeper:
-                edits.append((tag.start, tag.end, ""))
-                result.tag_changes.append(TagChange(category, f"[{tag.text}]", None))
-        if not tags:
-            appended[category] = f"[{target}]"
-            result.tag_changes.append(TagChange(category, None, f"[{target}]"))
+            keeper = tags[0]
+            edits.append((keeper.start, keeper.end, f"[{target}]"))
+            result.tag_changes.append(TagChange(category, f"[{keeper.text}]", f"[{target}]"))
+    for tag in tags:
+        if tag is not keeper:
+            edits.append((tag.start, tag.end, ""))
+            result.tag_changes.append(TagChange(category, f"[{tag.text}]", None))
+    if target is None or tags:
+        return None
+    result.tag_changes.append(TagChange(category, None, f"[{target}]"))
+    return f"[{target}]"
 
-    if result.blockers:
-        return result
 
+def _warn_missing_metadata(data: NamingInput, result: NamingResult) -> None:
     if data.scan_type is None and (data.width is not None):
         result.warnings.append(
             Issue("scan_type_unknown", "Scan type is unknown; no resolution tag is generated.")
@@ -263,49 +295,42 @@ def propose(config: NamingConfig, data: NamingInput) -> NamingResult:  # noqa: C
             )
         )
 
-    # Identity tag: keep a valid longer prefix; otherwise use the shortest unique prefix.
+
+def _identity_tag(data: NamingInput, tag: IdentityTag | None, result: NamingResult) -> str:
+    """The identity tag to carry: a valid longer prefix is kept, else the shortest unique one."""
     prefix_length = max(8, data.min_prefix_length)
-    new_identity: str
-    identity_span: tuple[int, int] | None = None
-    if identity.tag is not None:
-        tag = identity.tag
-        identity_span = (tag.start, tag.end)
-        prefix = tag.hash_prefix
-        if not (data.full_hash.startswith(prefix) and len(prefix) >= prefix_length):
-            prefix = data.full_hash[:prefix_length]
-        new_identity = format_identity_tag(data.video_id, prefix)
-        if new_identity != tag.text:
-            result.warnings.append(
-                Issue("identity_tag_stale", f"Replacing stale identity tag {tag.text}.")
-            )
-            result.tag_changes.append(TagChange("identity", tag.text, new_identity))
-    else:
+    if tag is None:
         new_identity = format_identity_tag(data.video_id, data.full_hash[:prefix_length])
         result.tag_changes.append(TagChange("identity", None, new_identity))
+        return new_identity
+    prefix = tag.hash_prefix
+    if not (data.full_hash.startswith(prefix) and len(prefix) >= prefix_length):
+        prefix = data.full_hash[:prefix_length]
+    new_identity = format_identity_tag(data.video_id, prefix)
+    if new_identity != tag.text:
+        result.warnings.append(
+            Issue("identity_tag_stale", f"Replacing stale identity tag {tag.text}.")
+        )
+        result.tag_changes.append(TagChange("identity", tag.text, new_identity))
+    return new_identity
 
-    new_stem = stem
-    identity_at_end = identity_span is not None and stem[identity_span[1] :].strip() == ""
-    all_edits = list(edits)
-    if identity_span is not None and not identity_at_end:
-        all_edits.append((identity_span[0], identity_span[1], new_identity))
-    elif identity_span is not None:
-        all_edits.append((identity_span[0], len(stem), ""))
-    for start, end, replacement in sorted(all_edits, reverse=True):
+
+def _apply_edits(stem: str, edits: list[_Edit]) -> str:
+    for start, end, replacement in sorted(edits, reverse=True):
         if replacement:
-            new_stem = new_stem[:start] + replacement + new_stem[end:]
+            stem = stem[:start] + replacement + stem[end:]
         else:
-            new_stem = _remove_span(new_stem, start, end)
+            stem = _remove_span(stem, start, end)
+    return stem
 
-    suffix = "".join(appended[c] for c in APPEND_ORDER if c in appended)
-    if identity_span is None or identity_at_end:
-        suffix += new_identity
-    if suffix:
-        base = new_stem.rstrip(" ")
-        if base == "":
-            new_stem = suffix
-        elif base.endswith("]"):
-            new_stem = base + suffix
-        else:
-            new_stem = base + " " + suffix
-    result.new_filename = new_stem + extension
-    return result
+
+def _append(stem: str, suffix: str) -> str:
+    """New tags go after one space, or directly after a name that ends in a tag."""
+    if not suffix:
+        return stem
+    base = stem.rstrip(" ")
+    if base == "":
+        return suffix
+    if base.endswith("]"):
+        return base + suffix
+    return base + " " + suffix
