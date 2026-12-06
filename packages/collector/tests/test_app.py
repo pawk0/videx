@@ -1,6 +1,7 @@
 import gc
 import threading
 import weakref
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
@@ -37,7 +38,12 @@ from videx_collector.ui.main_window import (
     format_duration,
     identification_cell,
 )
-from videx_contracts.api.previews import CollectionResult, Conflict
+from videx_contracts.api.previews import (
+    CollectionResult,
+    Conflict,
+    PreviewEnvelope,
+    RenamePreviewRequest,
+)
 from videx_contracts.api.resources import FileSummary, IdentificationResult
 from videx_contracts.common import UNKNOWN_TECHNICAL, Fingerprint
 
@@ -252,7 +258,7 @@ def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
 
 
 class DownClient:
-    def rename_preview(self, _request: object) -> object:
+    def rename_previews(self, _requests: object) -> object:
         raise UncertainOutcome("down")
 
 
@@ -267,6 +273,51 @@ def test_rename_dialog_applies_worker_results_to_its_own_rows(tmp_path: Path) ->
     assert shown is not original and original.state == "new"  # The worker had a copy.
     assert shown.state == "failed" and "down" in shown.message
     assert not dialog.busy
+
+
+class ReadyClient:
+    def rename_previews(self, requests: list[RenamePreviewRequest]) -> list[PreviewEnvelope]:
+        return [self.rename_preview(r) for r in requests]
+
+    def rename_preview(self, request: RenamePreviewRequest) -> PreviewEnvelope:
+        now = datetime(2026, 11, 14, 12, 0, tzinfo=UTC)
+        new = request.current_filename.replace(".mkv", " [vx-v1-aaaaaaaa].mkv")
+        return PreviewEnvelope(
+            action="rename",
+            status="ready",
+            issued_at=now,
+            expires_at=now,
+            preview_token="t",  # noqa: S106 — a placeholder the fake client never checks.
+            proposal={"new_filename": new},
+            conflicts=[],
+            warnings=[],
+        )
+
+
+def test_rename_dialog_fits_columns_once_per_step_not_per_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fitting every column on each row update made previewing a long batch quadratic."""
+    fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
+    items: list[RenameItem] = []
+    for n in range(20):
+        path = tmp_path / f"{n}.mkv"
+        path.write_bytes(b"1")
+        items.append(RenameItem(path, n + 1, HashResult(fingerprint, LocalSnapshot.of(path))))
+    fits: list[None] = []
+    original = QTableWidget.resizeColumnsToContents
+
+    def counting(table: QTableWidget) -> None:
+        fits.append(None)
+        original(table)
+
+    monkeypatch.setattr(QTableWidget, "resizeColumnsToContents", counting)
+    dialog = RenameDialog(None, cast(VidexClient, ReadyClient()), items)
+    wait_until(lambda: not dialog.busy)
+    assert all(i.state == "ready" for i in dialog.items)
+    cell = dialog.table.item(19, 1)
+    assert cell is not None and cell.text() == "19 [vx-v1-aaaaaaaa].mkv"
+    assert len(fits) <= 3  # Opening, starting the step, and finishing it.
 
 
 def test_reread_option_reaches_the_collect_job(tmp_path: Path) -> None:

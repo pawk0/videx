@@ -64,3 +64,18 @@ SQLite's write lock on the server (`server_busy` after 5 s), so keep the pool sm
 `CollectJob.bytes_to_read()` looks up every file in the hash cache to size the progress bar,
 and `collecting.prepare` looks it up again: two `stat` calls and two SQLite queries per file
 where one would do. Pass the first lookup through, rechecking the snapshot before trusting it.
+
+## Index files by hash prefix
+
+Three queries look files up by hash prefix: `renames.min_unique_prefix` (every rename preview
+and rename check), `reads.files_with_prefix` (identity hints), and the file picker
+(`services/pick.py`). No index starts with `full_hash`, so each one reads the whole `files`
+table. `uq_files_fingerprint` is on `(hash_algorithm, full_hash, byte_size)` and cannot serve a
+range on `full_hash` alone. Server work for one rename preview is about 1.3 ms with 5,000 files
+and 4.4 ms with 50,000, almost all of it that scan. This only matters for large catalogs.
+
+Add `Index("ix_files_full_hash", "full_hash")` to `File` and a `0002` migration that creates it.
+The first two queries already use a `>= prefix AND < prefix + "g"` range. The picker uses
+`startswith`, which becomes a `LIKE` that SQLite will not run on the index (`LIKE` ignores case),
+so change it to the same range too. Check each query with `EXPLAIN QUERY PLAN`: it should say
+`SEARCH files USING INDEX ix_files_full_hash` and no longer `SCAN files`.

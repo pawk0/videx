@@ -361,6 +361,13 @@ Restoration requires that the exact target occurs as a previous or new filename 
 
 The server cannot detect a destination collision or a platform-invalid name on the collector's disk. The collector displays these local checks alongside the server preview and skips invalid/occupied destinations without truncation, suffixes, or overwrite.
 
+`POST /rename-preview-batches` takes `{items}`: 1–100 `/rename-previews` bodies. It is read-only and transport only: each item is previewed exactly as `POST /rename-previews` would preview it, from one read of the catalog, and each ready item gets its own preview token, checked and reported one at a time as below. An invalid item rejects the whole request with 422. The 200 response is `{items}`, one entry per item in order:
+
+- `{status: "previewed", preview}`: the envelope a single preview would have returned, whatever its own status (`ready`, `blocked`, or `unchanged`).
+- `{status: "error", http_status, error}`: the error body a single preview would have returned, with its HTTP status (for example `404 not_found` for an unknown file). It does not affect the other items.
+
+A collector talking to a server without this route (404 without an error envelope) falls back to one `POST /rename-previews` per item.
+
 ### Check, rename, report
 
 ```mermaid

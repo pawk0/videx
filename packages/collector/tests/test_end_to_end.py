@@ -24,9 +24,16 @@ from videx_collector.batch import (
 from videx_collector.cache import HashCache
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.collecting import collect_one, resolve_review
+from videx_collector.hashing import HashResult, LocalSnapshot
 from videx_collector.inspection import Inspection
 from videx_collector.lifecycle import SavedFile
-from videx_collector.renaming import RenameItem, preview_item, report_pending, run_batch
+from videx_collector.renaming import (
+    RenameItem,
+    preview_item,
+    preview_items,
+    report_pending,
+    run_batch,
+)
 from videx_collector.trashing import find_rejected, move_to_trash
 from videx_contracts.api.commands import AssessmentSet, VideoCreate
 from videx_contracts.api.previews import CollectionOrigin, CollectionSave, Resolution
@@ -625,3 +632,79 @@ def test_refresh_identifies_targets_in_one_request(
     recorder.lose.add("/identification-batches")
     lost = refresh(client, targets, events.append, lambda: False)
     assert lost.results == [] and [e.split(":")[0] for e in lost.errors] == ["One.mkv", "Two.mkv"]
+
+
+# ---------------------------------------------------------------- batched rename previews
+
+
+def renameable(server: TestClient, tmp_path: Path, names: list[str]) -> list[RenameItem]:
+    """Catalog files assigned to one video, each with a local copy to rename."""
+    video_id = post(
+        server, "/videos", to_wire(VideoCreate(operation_id=str(uuid.uuid4()), name="Show"))
+    )["video_id"]
+    items: list[RenameItem] = []
+    for number, name in enumerate(names):
+        fingerprint = Fingerprint(
+            hash_algorithm="blake3", full_hash=f"{number + 1:02x}" * 32, byte_size=4096
+        )
+        file_id = post(
+            server,
+            "/files",
+            {
+                "operation_id": str(uuid.uuid4()),
+                "fingerprint": to_wire(fingerprint),
+                "technical": to_wire(fake_inspection().technical),
+                "filenames": [name],
+                "video_id": video_id,
+            },
+        )["file_id"]
+        assert isinstance(file_id, int)
+        path = tmp_path / name
+        path.write_bytes(b"\x00" * 4096)
+        items.append(RenameItem(path, file_id, HashResult(fingerprint, LocalSnapshot.of(path))))
+    return items
+
+
+def test_rename_previews_travel_together(tmp_path: Path, server: TestClient) -> None:
+    recorder = Recorder(server)
+    client = recorder.client()
+    one, two = renameable(server, tmp_path, ["One.mkv", "Two.mkv"])
+    gone = RenameItem(tmp_path / "Gone.mkv", 10_000, one.hashed)
+    updated: list[RenameItem] = []
+    preview_items(client, [one, gone, two], updated.append)
+    assert recorder.paths == ["/rename-preview-batches"]
+    assert updated == [one, gone, two]
+    assert (one.state, two.state) == ("ready", "ready"), (one.message, two.message)
+    assert one.new_filename is not None and one.new_filename.startswith("One [1080p][x265][vx-v")
+    assert (gone.state, gone.message) == ("failed", "The file was not found.")
+    run_batch(client, [one, two])
+    assert (one.state, two.state) == ("reported", "reported")
+
+
+def test_rename_previews_fall_back_on_an_older_server(tmp_path: Path, server: TestClient) -> None:
+    recorder = Recorder(server)
+    recorder.missing = {"/rename-preview-batches"}
+    client = recorder.client()
+    items = renameable(server, tmp_path, ["One.mkv", "Two.mkv"])
+    preview_items(client, items)
+    assert [i.state for i in items] == ["ready", "ready"]
+    assert recorder.paths == ["/rename-preview-batches", "/rename-previews", "/rename-previews"]
+    # Only the rename route is missing: the older batch routes are still used.
+    assert not client.rename_preview_batches and client.batches
+    recorder.paths.clear()
+    preview_items(client, items[:1])
+    assert recorder.paths == ["/rename-previews"]
+
+
+def test_a_lost_rename_preview_batch_fails_only_its_items(
+    tmp_path: Path, server: TestClient
+) -> None:
+    recorder = Recorder(server)
+    client = recorder.client()
+    items = renameable(server, tmp_path, ["One.mkv", "Two.mkv"])
+    recorder.lose.add("/rename-preview-batches")
+    preview_items(client, items)
+    assert [i.state for i in items] == ["failed", "failed"]
+    assert "No response from the server" in items[0].message
+    assert client.rename_preview_batches
+    assert client.rename_previews([]) == []

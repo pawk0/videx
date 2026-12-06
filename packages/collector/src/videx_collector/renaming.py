@@ -20,7 +20,7 @@ from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
 
-from videx_collector.client import ApiError, UncertainOutcome, VidexClient
+from videx_collector.client import ApiError, PreviewOutcome, UncertainOutcome, VidexClient
 from videx_collector.hashing import HashResult
 from videx_collector.lifecycle import Lifecycle, SavedFile
 from videx_contracts.api.previews import (
@@ -29,7 +29,7 @@ from videx_contracts.api.previews import (
     RenamePreviewRequest,
     RenameReport,
 )
-from videx_contracts.common import validate_basename
+from videx_contracts.common import MAX_BATCH_ITEMS, validate_basename
 
 WINDOWS_RESERVED = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
@@ -179,16 +179,50 @@ class RenameItem(Lifecycle[RenameState]):
         return value if isinstance(value, str) else None
 
 
-def preview_item(client: VidexClient, item: RenameItem) -> None:
-    """Fetch the server proposal and add local destination checks."""
-    request = RenamePreviewRequest(
+def preview_request(item: RenameItem) -> RenamePreviewRequest:
+    return RenamePreviewRequest(
         mode=item.mode,
         file_id=item.file_id,
         fingerprint=item.hashed.fingerprint,
         current_filename=item.path.name,
         restore_filename=item.restore_filename,
     )
-    item.preview = client.rename_preview(request)
+
+
+def preview_item(client: VidexClient, item: RenameItem) -> None:
+    """Fetch the server proposal and add local destination checks."""
+    apply_preview(item, client.rename_preview(preview_request(item)))
+
+
+def preview_items(
+    client: VidexClient,
+    items: list[RenameItem],
+    on_update: Callable[[RenameItem], None] | None = None,
+) -> None:
+    """Preview the items as ``preview_item`` would, ``MAX_BATCH_ITEMS`` to a request.
+
+    A failure fails only the items it covers: one item's error, or a whole request's."""
+    for start in range(0, len(items), MAX_BATCH_ITEMS):
+        chunk = items[start : start + MAX_BATCH_ITEMS]
+        for item in chunk:
+            item.reset()
+        outcomes: list[PreviewOutcome]
+        try:
+            outcomes = client.rename_previews([preview_request(i) for i in chunk])
+        except (ApiError, UncertainOutcome) as exc:
+            outcomes = [exc] * len(chunk)
+        for item, outcome in zip(chunk, outcomes, strict=True):
+            if isinstance(outcome, PreviewEnvelope):
+                apply_preview(item, outcome)
+            else:
+                item.move_to("failed", str(outcome))
+            if on_update is not None:
+                on_update(item)
+
+
+def apply_preview(item: RenameItem, preview: PreviewEnvelope) -> None:
+    """Take the server proposal and add local destination checks."""
+    item.preview = preview
     item.warnings = [w.message for w in item.preview.warnings]
     status = item.preview.status
     if status == "unchanged":

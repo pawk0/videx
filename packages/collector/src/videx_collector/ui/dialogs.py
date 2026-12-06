@@ -29,13 +29,13 @@ from PySide6.QtWidgets import (
 )
 
 from videx_collector import links
-from videx_collector.client import ApiError, UncertainOutcome, VidexClient, normalize_base_url
+from videx_collector.client import VidexClient, normalize_base_url
 from videx_collector.comparing import DEFAULT_ARGUMENTS, CompareSettings, compare_argv
 from videx_collector.credentials import KeyStore
 from videx_collector.renaming import (
     RenameItem,
     RenameState,
-    preview_item,
+    preview_items,
     report_pending,
     run_batch,
 )
@@ -483,14 +483,22 @@ class RenameDialog(QDialog):
         self._preview()
 
     def _render(self) -> None:
-        for row, item in enumerate(self.items):
-            notes = "; ".join([item.message, *item.warnings]) if item.warnings else item.message
-            values = [item.path.name, item.new_filename or "", STATE_LABELS[item.state], notes]
-            for col, value in enumerate(values):
-                cell = QTableWidgetItem(value)
-                cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                self.table.setItem(row, col, cell)
+        """Redraw every row and fit the columns; see ``_render_row`` for one row."""
+        for row in range(len(self.items)):
+            self._render_row(row)
         self.table.resizeColumnsToContents()
+        self._render_controls()
+
+    def _render_row(self, row: int) -> None:
+        item = self.items[row]
+        notes = "; ".join([item.message, *item.warnings]) if item.warnings else item.message
+        values = [item.path.name, item.new_filename or "", STATE_LABELS[item.state], notes]
+        for col, value in enumerate(values):
+            cell = QTableWidgetItem(value)
+            cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.table.setItem(row, col, cell)
+
+    def _render_controls(self) -> None:
         ready = sum(1 for i in self.items if i.state == "ready")
         pending = any(i.state == "pending_report" for i in self.items)
         self.confirm.setEnabled(ready > 0 and not self.busy and not pending)
@@ -532,9 +540,12 @@ class RenameDialog(QDialog):
             return [RowUpdate(rows[id(c)], c) for c in copies]
 
         def progress(value: object) -> None:
+            # Only the changed row: redrawing and measuring every row on each update made a
+            # long batch quadratic. Columns are fitted once the step ends.
             if isinstance(value, RowUpdate):
                 self._put(value)
-                self._render()
+                self._render_row(value.row)
+                self._render_controls()
 
         def finished(updates: list[RowUpdate]) -> None:
             for update in updates:
@@ -548,13 +559,7 @@ class RenameDialog(QDialog):
 
     def _preview(self) -> None:
         def step(items: list[RenameItem], update: Callable[[RenameItem], None]) -> None:
-            for item in items:
-                item.reset()
-                try:
-                    preview_item(self.client, item)
-                except (ApiError, UncertainOutcome) as exc:
-                    item.move_to("failed", str(exc))
-                update(item)
+            preview_items(self.client, items, update)
 
         indexes = [i for i, item in enumerate(self.items) if item.previewable]
         self._start("Fetching previews…", indexes, step, self._previewed)

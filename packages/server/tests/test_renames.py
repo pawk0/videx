@@ -1,7 +1,11 @@
 import uuid
 from typing import Any
 
-from server_helpers import HASH_A, Api, Clock, error_code, fingerprint, technical
+from sqlalchemy import event
+
+from server_helpers import HASH_A, HASH_B, Api, Clock, error_code, fingerprint, technical
+from videx_contracts.common import MAX_BATCH_ITEMS
+from videx_server.services.context import Services
 
 
 def setup_file(api: Api, assessment: str = "kept") -> int:
@@ -151,3 +155,112 @@ def test_identification_hints(api: Api) -> None:
     assert error_code(api.send("POST", "/identifications", with_metadata)) == "validation_error"
     hints = api.get("/identity-hints", hash_prefix=HASH_A[:8]).json()
     assert hints["verified"] is False and hints["candidates"][0]["id"] == file_id
+
+
+# ---------------------------------------------------------------- preview batches
+
+
+def preview_body(
+    file_id: int, current: str, full_hash: str = HASH_A, restore: str | None = None
+) -> dict[str, Any]:
+    return {
+        "mode": "restore" if restore else "normal",
+        "file_id": file_id,
+        "fingerprint": fingerprint(full_hash),
+        "current_filename": current,
+        "restore_filename": restore,
+    }
+
+
+def add_file(api: Api, video_id: int, full_hash: str, name: str) -> int:
+    file_id: int = api.mutate(
+        "POST",
+        "/files",
+        fingerprint=fingerprint(full_hash),
+        technical=technical(),
+        filenames=[name],
+        video_id=video_id,
+        assessment="kept",
+    )["file_id"]
+    return file_id
+
+
+def test_preview_batch_answers_each_item_as_a_single_preview(api: Api) -> None:
+    ready_id = setup_file(api)
+    video_id = api.file(ready_id)["video_id"]
+    other_id = add_file(api, video_id, HASH_B, "Other.mkv")
+    items = [
+        preview_body(ready_id, "Show.mkv"),
+        preview_body(10_000, "Gone.mkv"),  # No such file: an error in its place.
+        preview_body(ready_id, "x.mkv", restore="Show.mkv"),  # Blocked.
+        preview_body(other_id, "Other.mkv", HASH_B),
+        preview_body(other_id, "Other.mkv"),  # The wrong fingerprint: blocked.
+    ]
+    result = api.ok("POST", "/rename-preview-batches", {"items": items})["items"]
+    assert [item["status"] for item in result] == [
+        "previewed",
+        "error",
+        "previewed",
+        "previewed",
+        "previewed",
+    ]
+    missing = api.send("POST", "/rename-previews", items[1])
+    assert result[1] == {
+        "status": "error",
+        "http_status": missing.status_code,
+        "error": missing.json()["error"],
+    }
+    for item, batched in zip(items, result, strict=True):
+        if batched["status"] != "previewed":
+            continue
+        single = api.ok("POST", "/rename-previews", item)
+        preview = batched["preview"]
+        assert (preview["status"], preview["proposal"], preview["warnings"]) == (
+            single["status"],
+            single["proposal"],
+            single["warnings"],
+        )
+    assert [r["preview"]["status"] for r in (result[0], result[2], result[3], result[4])] == [
+        "ready",
+        "blocked",
+        "ready",
+        "blocked",
+    ]
+    # A batched preview's token is checked like a single one's.
+    for ready in (result[0], result[3]):
+        assert check(api, ready["preview"]["preview_token"]).status_code == 200
+
+
+def test_preview_batch_validates_the_whole_request(api: Api) -> None:
+    file_id = setup_file(api)
+    one = preview_body(file_id, "Show.mkv")
+    send = api.send
+    assert error_code(send("POST", "/rename-preview-batches", {"items": []})) == (
+        "validation_error"
+    )
+    too_many = {"items": [one] * (MAX_BATCH_ITEMS + 1)}
+    assert error_code(send("POST", "/rename-preview-batches", too_many)) == "validation_error"
+    invalid = {"items": [one, dict(one, mode="restore")]}
+    assert error_code(send("POST", "/rename-preview-batches", invalid)) == "validation_error"
+
+
+def test_preview_batch_loads_files_and_videos_together(api: Api, services: Services) -> None:
+    first = setup_file(api)
+    video_id = api.file(first)["video_id"]
+    hashes = [HASH_A, HASH_B, "c3" * 32, "d4" * 32]
+    ids = [first] + [add_file(api, video_id, h, f"{n}.mkv") for n, h in enumerate(hashes[1:])]
+    statements: list[str] = []
+
+    def record(*args: Any) -> None:
+        statements.append(args[2])
+
+    event.listen(services.database.read_engine, "before_cursor_execute", record)
+    counts: list[int] = []
+    for size in (1, 4):
+        statements.clear()
+        items = [preview_body(i, "Show.mkv", h) for i, h in zip(ids[:size], hashes, strict=False)]
+        result = api.ok("POST", "/rename-preview-batches", {"items": items})["items"]
+        assert all(r["preview"]["status"] == "ready" for r in result)
+        counts.append(len(statements))
+    # Each further item costs only its hash-prefix uniqueness query.
+    assert counts[1] - counts[0] == 3

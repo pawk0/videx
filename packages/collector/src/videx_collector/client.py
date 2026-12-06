@@ -25,6 +25,10 @@ from videx_contracts.api.previews import (
     PreviewEnvelope,
     RenameCheckRequest,
     RenameCheckResponse,
+    RenamePreviewBatchFailed,
+    RenamePreviewBatchPreviewed,
+    RenamePreviewBatchRequest,
+    RenamePreviewBatchResult,
     RenamePreviewRequest,
     RenameReport,
     RenameReportResult,
@@ -86,6 +90,7 @@ def new_operation_id() -> str:
 
 
 type SaveOutcome = tuple[CollectionResult, Acknowledgment] | ApiError | UncertainOutcome
+type PreviewOutcome = PreviewEnvelope | ApiError | UncertainOutcome
 
 
 def _route_missing(exc: ApiError) -> bool:
@@ -100,6 +105,8 @@ class VidexClient:
         self._http = http or httpx.Client(timeout=DEFAULT_TIMEOUT)
         # Cleared when the server turns out not to have the batch routes.
         self.batches = True
+        # Likewise for ``/rename-preview-batches``, which came in a later server version.
+        self.rename_preview_batches = True
 
     def close(self) -> None:
         self._http.close()
@@ -253,6 +260,33 @@ class VidexClient:
             PreviewEnvelope, self._json("POST", "/rename-previews", to_wire(request))
         )
 
+    def rename_previews(self, requests: list[RenamePreviewRequest]) -> list[PreviewOutcome]:
+        """Each request's preview or error, in order; at most ``MAX_BATCH_ITEMS`` requests.
+
+        A raised ``UncertainOutcome`` or ``ApiError`` applies to every item. On a server without
+        ``/rename-preview-batches``, the requests are sent one by one, and an error or a lost
+        response becomes that item's outcome."""
+        if not requests:
+            return []
+        if self.rename_preview_batches:
+            body = to_wire(RenamePreviewBatchRequest(items=requests))
+            try:
+                data = self._json("POST", "/rename-preview-batches", body)
+            except ApiError as exc:
+                if not _route_missing(exc):
+                    raise
+                self.rename_preview_batches = False
+            else:
+                result = self._parse(RenamePreviewBatchResult, data)
+                return [_preview_outcome(i) for i in result.items]
+        outcomes: list[PreviewOutcome] = []
+        for request in requests:
+            try:
+                outcomes.append(self.rename_preview(request))
+            except (ApiError, UncertainOutcome) as exc:
+                outcomes.append(exc)
+        return outcomes
+
     def rename_check(self, preview_token: str) -> RenameCheckResponse:
         body = to_wire(RenameCheckRequest(preview_token=preview_token))
         return self._parse(RenameCheckResponse, self._json("POST", "/rename-checks", body))
@@ -280,6 +314,17 @@ def _outcome(item: CollectionBatchSaved | CollectionBatchFailed) -> SaveOutcome:
     if isinstance(item, CollectionBatchSaved):
         ack = item.acknowledgment
         return CollectionResult.model_validate(ack.result, strict=False), ack
+    error = item.error
+    return ApiError(
+        item.http_status, error.code, error.message, dict(error.details), error.retryable
+    )
+
+
+def _preview_outcome(
+    item: RenamePreviewBatchPreviewed | RenamePreviewBatchFailed,
+) -> PreviewOutcome:
+    if isinstance(item, RenamePreviewBatchPreviewed):
+        return item.preview
     error = item.error
     return ApiError(
         item.http_status, error.code, error.message, dict(error.details), error.retryable
