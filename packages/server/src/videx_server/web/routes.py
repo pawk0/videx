@@ -430,7 +430,17 @@ class Queue:
         if get("queue") != cls.NAME:
             return None
         listing = browse.Listing.parse(cls.SORTS, get("sort"), get("dir"), None, None)
-        return cls(listing, get("q") or None)
+        return cls(listing, get("q") or None, **cls.parse_filters(get))
+
+    @classmethod
+    def parse_filters(cls, get: Callable[[str], str | None]) -> dict[str, Any]:
+        """The list's other filters, as keyword arguments for the queue."""
+        return {}
+
+    @property
+    def filters(self) -> dict[str, object]:
+        """The list's other filters, as query parameters."""
+        return {}
 
     @property
     def params(self) -> dict[str, object]:
@@ -438,6 +448,7 @@ class Queue:
         return {
             "queue": self.NAME,
             "q": self.text,
+            **self.filters,
             "sort": None if self.listing.sort == "id" else self.listing.sort,
             "dir": "desc" if self.listing.descending else None,
         }
@@ -452,10 +463,38 @@ class CompareQueue(Queue):
 
     NAME: ClassVar[str] = "compare"
     SORTS: ClassVar[dict[str, SQLColumnExpression[Any]]] = browse.VIDEO_SORTS
+    clip_classification: str | None = None
+    source_missing: bool = False
+
+    @classmethod
+    @override
+    def parse_filters(cls, get: Callable[[str], str | None]) -> dict[str, Any]:
+        classification = get("clip_classification")
+        return {
+            "clip_classification": classification
+            if classification in CLIP_CLASSIFICATIONS
+            else None,
+            "source_missing": get("source_missing") == "true",
+        }
+
+    @property
+    @override
+    def filters(self) -> dict[str, object]:
+        return {
+            "clip_classification": self.clip_classification,
+            "source_missing": "true" if self.source_missing else None,
+        }
 
     @override
     def position(self, session: Session, item_id: int) -> browse.QueuePosition:
-        return browse.compare_queue(session, item_id, self.listing, self.text)
+        return browse.compare_queue(
+            session,
+            item_id,
+            self.listing,
+            self.text,
+            self.clip_classification,
+            self.source_missing or None,
+        )
 
 
 async def assigned_target(request: Request, form: Form, file_id: int) -> str:
@@ -492,7 +531,11 @@ async def videos_page(request: Request) -> Response:
         params.get("per_page"),
     )
 
-    def load(session: Session) -> tuple[browse.BrowsePage[Any], dict[int, dict[str, int]]]:
+    comparing = file_filter == "to_compare"
+
+    def load(
+        session: Session,
+    ) -> tuple[browse.BrowsePage[Any], dict[int, dict[str, int]], dict[int, int]]:
         page = browse.browse_videos(
             session,
             listing,
@@ -501,9 +544,11 @@ async def videos_page(request: Request) -> Response:
             source_missing=missing,
             file_filter=file_filter,
         )
-        return page, browse.assessment_counts(session, [v.id for v in page.items])
+        ids = [v.id for v in page.items]
+        upgrades = browse.upgrade_ranks(session, ids) if comparing else {}
+        return page, browse.assessment_counts(session, ids), upgrades
 
-    result, counts = await read(request, load)
+    result, counts, upgrades = await read(request, load)
     filters: dict[str, object] = {
         "q": text,
         "clip_classification": classification,
@@ -524,7 +569,11 @@ async def videos_page(request: Request) -> Response:
             "source_missing": missing,
             "file_filter": file_filter,
             "file_filters": browse.VIDEO_FILE_FILTERS,
-            "queue": CompareQueue(listing, text).params if file_filter == "to_compare" else None,
+            "upgrades": upgrades,
+            "upgrade_labels": browse.UPGRADE_LABELS,
+            "queue": CompareQueue(listing, text, classification, bool(missing)).params
+            if comparing
+            else None,
         },
     )
 

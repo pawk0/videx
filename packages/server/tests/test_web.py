@@ -867,6 +867,128 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     assert "No more videos to compare" in last.text
 
 
+def _compare_file(
+    api: Api, video: int, n: int, assessment: str = "unreviewed", **measures: int
+) -> int:
+    """A file of ``video`` with the given width, height and bitrate."""
+    width, height = measures.get("width", 1920), measures.get("height", 1080)
+    return api.mutate(
+        "POST",
+        "/files",
+        fingerprint=fingerprint(f"{n:064x}"),
+        technical={
+            **technical(width=width, height=height),
+            "bitrate_bps": measures.get("bitrate", 5_000_000),
+        },
+        filenames=[f"f{n}.mkv"],
+        video_id=video,
+        assessment=assessment,
+    )["file_id"]
+
+
+def test_compare_queue_keeps_the_list_filters(client: TestClient, api: Api) -> None:
+    clip = api.mutate("POST", "/videos", name="Clip", clip_classification="clip")["video_id"]
+    full = api.mutate("POST", "/videos", name="Full", clip_classification="not_clip")["video_id"]
+    other = api.mutate("POST", "/videos", name="Other", clip_classification="not_clip")["video_id"]
+    for n, video in enumerate((clip, full, other)):
+        _compare_file(api, video, 2 * n + 1, "kept")
+        _compare_file(api, video, 2 * n + 2)
+    sign_in(client)
+
+    queue = "queue=compare&amp;clip_classification=not_clip"
+    listing = client.get("/videos?files=to_compare&clip_classification=not_clip").text
+    assert f'href="/videos/{full}?{queue}"' in listing
+    assert f"/videos/{clip}?" not in listing
+
+    page = client.get(f"/videos/{full}?queue=compare&clip_classification=not_clip").text
+    assert "Files to compare · 2 left" in page
+    assert f'href="/videos/{other}?{queue}">Skip' in page
+    assert 'href="/videos?clip_classification=not_clip&amp;files=to_compare">Back to list' in page
+    # Decisions come back to the same filtered queue.
+    assert f'value="/videos/{full}?{queue}&amp;advance=1"' in page
+    # The last video of the filtered list ends the queue, though the clip still waits.
+    last = client.get(f"/videos/{other}?queue=compare&clip_classification=not_clip").text
+    assert "End of the list" in last
+
+    clips = client.get(f"/videos/{clip}?queue=compare&source_missing=true").text
+    assert "Files to compare · 1 left" in clips
+    assert "Back to list" in clips and "source_missing=true" in clips
+    # An unknown classification is ignored rather than matching nothing.
+    assert "· 3 left" in client.get(f"/videos/{clip}?queue=compare&clip_classification=x").text
+
+
+def test_compare_list_ranks_likely_upgrades_first(client: TestClient, api: Api) -> None:
+    def video(name: str) -> int:
+        return api.mutate("POST", "/videos", name=name)["video_id"]
+
+    worse, sharper, richer, fresh, smaller = (
+        video(name) for name in ("Worse", "Sharper", "Richer", "Fresh", "Smaller")
+    )
+    _compare_file(api, worse, 1, "kept")
+    _compare_file(api, worse, 2, width=1280, height=720, bitrate=9_000_000)
+    _compare_file(api, sharper, 3, "needs_upgrade", width=1280, height=720)
+    _compare_file(api, sharper, 4, bitrate=1_000_000)
+    _compare_file(api, richer, 5, "kept")
+    _compare_file(api, richer, 6, bitrate=8_000_000)
+    _compare_file(api, fresh, 7)  # Nothing accepted: nothing to be an upgrade on.
+    _compare_file(api, fresh, 8, width=3840, height=2160)
+    # Judged against the best accepted file, not any one of them.
+    _compare_file(api, smaller, 9, "kept", width=3840, height=2160)
+    _compare_file(api, smaller, 10, "kept", width=1280, height=720)
+    _compare_file(api, smaller, 11, bitrate=9_000_000)
+    sign_in(client)
+
+    listing = client.get("/videos?files=to_compare").text
+    assert 'href="/videos?files=to_compare&amp;sort=upgrade">Likely upgrade</a>' in listing
+    rows = {
+        int(m[0]): m[1]
+        for m in re.findall(
+            r'<td><a href="/videos/(\d+)">v\d+</a></td>(.*?)</tr>', listing, re.DOTALL
+        )
+    }
+    assert "▲ Higher resolution" in rows[sharper]
+    assert "▲ Higher bitrate" in rows[richer]
+    for plain in (worse, fresh, smaller):
+        assert "▲" not in rows[plain]
+    assert "Likely upgrade" not in client.get("/videos").text
+
+    ranked = client.get("/videos?files=to_compare&sort=upgrade").text
+    order = [int(m) for m in re.findall(r'<td><a href="/videos/(\d+)">v', ranked)]
+    assert order == [sharper, richer, worse, fresh, smaller]
+    # Going one by one follows the ranking.
+    assert f'href="/videos/{sharper}?queue=compare&amp;sort=upgrade"' in ranked
+    page = client.get(f"/videos/{sharper}?queue=compare&sort=upgrade").text
+    assert f'href="/videos/{richer}?queue=compare&amp;sort=upgrade">Skip' in page
+
+
+def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="V")["video_id"]
+    _compare_file(api, video, 1, "kept")
+    new = _compare_file(api, video, 2)
+    _compare_file(api, video, 3, "rejected")
+    sign_in(client)
+
+    page = client.get(f"/videos/{video}").text
+    assert "<h2>Files</h2>" in page
+    assert page.index("<h2>Files</h2>") < page.index('id="compare"')
+    assert "<summary>All files" not in page
+
+    queued = client.get(f"/videos/{video}?queue=compare").text
+    assert "<h2>Files</h2>" not in queued
+    compare_at = queued.index('id="compare"')
+    assert compare_at < queued.index("<summary>All files (3)</summary>")
+    assert compare_at < queued.index("<summary>Components and references</summary>")
+    # The full table is still there, folded away, with the rejected file and the detach buttons.
+    assert f"Detach file #{new} from this video" in queued
+    # The choices carry the same weight: nothing suggests which one to make.
+    decide = queued.split("<th>Decide</th>", 1)[1].split("</tr>", 1)[0]
+    assert decide.count('class="small plain"') == 2
+    assert "danger" not in decide
+    # Once nothing is left to compare, the page is laid out as usual.
+    nothing = api.mutate("POST", "/videos", name="Empty")["video_id"]
+    assert "<h2>Files</h2>" in client.get(f"/videos/{nothing}?queue=compare").text
+
+
 def test_a_browser_form_and_the_api_share_one_receipt(client: TestClient, api: Api) -> None:
     """The same command keeps one operation kind, so a retry through either one replays."""
     csrf = sign_in(client)

@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, SQLColumnExpression, and_, exists, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Select, SQLColumnExpression, and_, case, exists, func, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from videx_contracts.api import resources as r
 from videx_contracts.common import ASSESSMENTS
@@ -35,15 +35,61 @@ FILE_SORTS: dict[str, SQLColumnExpression[Any]] = {
 _VIDEO_FILE_COUNT = (
     select(func.count(File.id)).where(File.video_id == Video.id).correlate(Video).scalar_subquery()
 )
+_ACCEPTED = ("kept", "needs_upgrade")
+
+
+def _accepted_max(column: Any) -> Any:
+    """The highest value of ``column`` among the accepted files of the enclosing query's video."""
+    return (
+        select(func.max(column))
+        .where(File.video_id == Video.id, File.assessment.in_(_ACCEPTED))
+        .correlate(Video)
+        .scalar_subquery()
+    )
+
+
+# Whether a video's unreviewed files look like an upgrade on its accepted ones, judged on the
+# catalog's numbers alone: 0 when one has more pixels than every accepted file, 1 when one has
+# as many and a higher bitrate, otherwise null (also when nothing is accepted or a value is
+# unknown). Ascending puts the likeliest upgrades first; listings keep nulls last either way.
+_Unreviewed = aliased(File)
+_ACCEPTED_PIXELS = _accepted_max(File.width * File.height)
+_UNREVIEWED_PIXELS = _Unreviewed.width * _Unreviewed.height
+
+
+def _has_unreviewed(*conditions: Any) -> Any:
+    return exists().where(
+        _Unreviewed.video_id == Video.id, _Unreviewed.assessment == "unreviewed", *conditions
+    )
+
+
+UPGRADE_RANK = case(
+    (_has_unreviewed(_UNREVIEWED_PIXELS > _ACCEPTED_PIXELS), 0),
+    (
+        _has_unreviewed(
+            _UNREVIEWED_PIXELS >= _ACCEPTED_PIXELS,
+            _Unreviewed.bitrate_bps > _accepted_max(File.bitrate_bps),
+        ),
+        1,
+    ),
+)
+# Per rank, a label and what it means.
+UPGRADE_LABELS = {
+    0: ("Higher resolution", "An unreviewed file has more pixels than every accepted file."),
+    1: (
+        "Higher bitrate",
+        "An unreviewed file has as many pixels as the best accepted file and a higher bitrate."
+        " Bitrates are not comparable across codecs.",
+    ),
+}
 VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "id": Video.id,
     "name": func.lower(Video.name),
     "clip": Video.clip_classification,
     "source": Video.source_video_id,
     "files": _VIDEO_FILE_COUNT,
+    "upgrade": UPGRADE_RANK,
 }
-# Filters on a video's files, for the video list: label and the condition it applies.
-_ACCEPTED = ("kept", "needs_upgrade")
 
 
 def _has_file(*conditions: Any) -> Any:
@@ -63,6 +109,7 @@ _TO_COMPARE = and_(
     _has_file(File.assessment == "unreviewed"),
     or_(_has_file(File.assessment.in_(_ACCEPTED)), _UNREVIEWED_COUNT > 1),
 )
+# Filters on a video's files, for the video list, with their labels.
 VIDEO_FILE_FILTERS: dict[str, str] = {
     "none": "Without files",
     "any": "With files",
@@ -249,12 +296,21 @@ def unidentified_queue(
 
 
 def compare_queue(
-    session: Session, video_id: int, listing: Listing, text: str | None = None
+    session: Session,
+    video_id: int,
+    listing: Listing,
+    text: str | None = None,
+    clip_classification: str | None = None,
+    source_missing: bool | None = None,
 ) -> QueuePosition:
-    """The neighbours of ``video_id`` among videos with files to compare, sorted and filtered."""
-    stmt = filter_videos(select(Video.id, _TO_COMPARE), text, None, None).where(
-        or_(_TO_COMPARE, Video.id == video_id)
-    )
+    """The neighbours of ``video_id`` among videos with files to compare, sorted and filtered.
+
+    Takes the same filters as the video list it was opened from, so going through it one by
+    one visits the videos that list showed.
+    """
+    stmt = filter_videos(
+        select(Video.id, _TO_COMPARE), text, clip_classification, source_missing
+    ).where(or_(_TO_COMPARE, Video.id == video_id))
     ordered = session.execute(_ordered(stmt, listing, VIDEO_SORTS[listing.sort], Video.id))
     return _position([(i, p) for i, p in ordered], video_id)
 
@@ -288,6 +344,14 @@ def _filter_video_files[*Ts](stmt: Select[*Ts], file_filter: str | None) -> Sele
             return stmt.where(_TO_COMPARE)
         case _:
             return stmt
+
+
+def upgrade_ranks(session: Session, video_ids: list[int]) -> dict[int, int]:
+    """Per video, its ``UPGRADE_RANK`` when it has one."""
+    if not video_ids:
+        return {}
+    stmt = select(Video.id, UPGRADE_RANK).where(Video.id.in_(video_ids), UPGRADE_RANK.is_not(None))
+    return dict(session.execute(stmt).all())
 
 
 def assessment_counts(session: Session, video_ids: list[int]) -> dict[int, dict[str, int]]:
