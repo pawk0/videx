@@ -1,4 +1,5 @@
 import hashlib
+import html
 import re
 import uuid
 from pathlib import Path
@@ -979,6 +980,65 @@ def test_compare_list_ranks_easy_calls_first(client: TestClient, api: Api) -> No
     assert f'href="/videos/{sharper}?{queue}"' in ranked
     page = client.get(f"/videos/{sharper}?queue=compare&sort=gap&dir=desc").text
     assert f'href="/videos/{big}?{queue}">Skip' in page
+
+
+def test_compare_queue_keeps_its_order_as_decisions_change_the_easy_call(
+    client: TestClient, api: Api
+) -> None:
+    def video(name: str) -> int:
+        return api.mutate("POST", "/videos", name=name)["video_id"]
+
+    first, second, third = video("First"), video("Second"), video("Third")
+    _compare_file(api, first, 1, "kept", bitrate=8_000_000)
+    worst = _compare_file(api, first, 2, bitrate=2_000_000)  # x4.0
+    close = _compare_file(api, first, 3, bitrate=7_000_000)  # Then x1.1 once the worst goes.
+    _compare_file(api, second, 4, "kept", bitrate=6_000_000)
+    _compare_file(api, second, 5, bitrate=2_000_000)  # x3.0
+    _compare_file(api, third, 6, "kept", bitrate=4_000_000)
+    _compare_file(api, third, 7, bitrate=2_000_000)  # x2.0
+    csrf = sign_in(client)
+    queue = "queue=compare&sort=gap&dir=desc"
+
+    def back_of(page: str) -> str:
+        found = re.search(r'name="back" value="([^"]+)"', page)
+        assert found, page
+        return html.unescape(found.group(1))
+
+    def reject(file_id: int, back: str) -> None:
+        response = client.post(
+            f"/files/{file_id}/assessment",
+            data={
+                "csrf_token": csrf,
+                "operation_id": str(uuid.uuid4()),
+                "expected_revision": str(api.file(file_id)["revision"]),
+                "assessment": "rejected",
+                "back": back,
+            },
+            follow_redirects=False,
+        )
+        assert response.status_code == 303, response.text
+
+    # Decisions come back with the score the video had when the queue opened it.
+    back = back_of(client.get(f"/videos/{first}?{queue}").text)
+    assert back == f"/videos/{first}?{queue}&advance=1&at=4.0"
+
+    # Rejecting the worst file drops the score below the others', but the video keeps its
+    # place: the next one is still the second, not the third as before it.
+    reject(worst, back)
+    page = client.get(back, follow_redirects=False)
+    assert page.status_code == 200
+    skip = f'href="/videos/{second}?{html.escape(queue)}">Skip'
+    assert skip in page.text and "Prev" in page.text and "Prev</a>" not in page.text
+    assert back_of(page.text) == back
+
+    # Done, with no score left (which sorts last): on to the second all the same.
+    reject(close, back)
+    moved = client.get(back, follow_redirects=False)
+    assert moved.status_code == 303
+    assert moved.headers["location"] == f"/videos/{second}?{queue}&done={first}"
+    # Without an anchor the video sorts by its live score, and an invalid one is ignored.
+    for live in (f"/videos/{first}?{queue}", f"/videos/{first}?{queue}&at=nope"):
+        assert "End of the list" in client.get(live).text
 
 
 def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -> None:
