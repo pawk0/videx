@@ -514,6 +514,39 @@ def test_identification_cell_names_the_match_and_explains_tags(tmp_path: Path) -
     assert identification_cell(item)[0] == "unidentified · rejected"
 
 
+def test_identification_column_sorts_video_ids_as_numbers(tmp_path: Path) -> None:
+    answers = {
+        "a.mkv": summary(1, 1073, "unreviewed"),
+        "b.mkv": summary(2, 11, "kept"),
+        "c.mkv": None,
+        "d.mkv": summary(3, 107, "kept"),
+        "e.mkv": summary(4, None, "unreviewed"),
+        "f.mkv": summary(5, 9, "kept"),
+        "g.mkv": summary(6, 107, "unreviewed"),
+    }
+    names = [*answers, "h.mkv"]  # h is not asked yet.
+    for name in names:
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path / name for name in names])
+    for item in window.items:
+        if item.path.name in answers:
+            item.identification = identification(answers[item.path.name])
+    window.refresh_table()
+    window.table.sortByColumn(3, Qt.SortOrder.AscendingOrder)
+    texts = [cell.text() for r in range(8) if (cell := window.table.item(r, 3)) is not None]
+    assert texts == [
+        "v9 · kept",
+        "v11 · kept",
+        "v107 · kept",
+        "v107 · unreviewed",
+        "v1073 · unreviewed",
+        "not in the catalog",
+        "unidentified · unreviewed",
+        "",
+    ]
+
+
 def test_catalog_column_shows_an_exact_match_before_it_is_saved(tmp_path: Path) -> None:
     (tmp_path / "a.mkv").write_bytes(b"1")
     window = make_window(tmp_path)
