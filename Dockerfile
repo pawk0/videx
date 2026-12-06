@@ -4,7 +4,7 @@
 
 ARG PYTHON_VERSION=3.15
 
-FROM ghcr.io/astral-sh/uv:0.13.12 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 
 # ---------------------------------------------------------------- build: locked virtualenv
 FROM python:${PYTHON_VERSION}-slim AS build
