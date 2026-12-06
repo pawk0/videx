@@ -18,6 +18,10 @@ dev = [
     "import-linter>=2.3",
     "httpx2",
     "pytest-cov>=7",
+    # Turns each test failure into an annotation on the PR (only active under GitHub Actions).
+    "pytest-github-actions-annotate-failures>=0.4",
+    # Security audit of .github (workflows, composite action, Dependabot config).
+    "zizmor>=1.33",
 ]
 
 [tool.uv]

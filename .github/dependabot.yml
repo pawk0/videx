@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Wait a week before taking a new release, so a compromised or broken one is
+    # usually yanked first. Security updates are not delayed.
+    cooldown:
+      default-days: 7
     groups:
       python-dependencies:
         patterns: ["*"]
@@ -19,6 +23,8 @@ updates:
       - /.github/actions/*
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns: ["*"]
@@ -27,11 +33,13 @@ updates:
 
   # Bumps the uv image in the Dockerfile. The Python base image is templated
   # (python:${PYTHON_VERSION}-slim), which Dependabot does not update; keep it in
-  # step with .python-version by hand.
+  # step with .python-version by hand (CI's Docker job fails when they differ).
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       docker-images:
         patterns: ["*"]
