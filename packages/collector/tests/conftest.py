@@ -16,6 +16,6 @@ def qapp() -> QApplication:
 
     Imported lazily so tests that do not touch Qt also run where Qt's libraries are missing.
     """
-    from qt_helpers import qt_app
+    from qt_helpers import qt_app  # noqa: PLC0415 — see the docstring
 
     return qt_app()

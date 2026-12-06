@@ -505,7 +505,7 @@ class Index:
             (name_similarity(a, b, self.weights) for a in names for b in others), default=0.0
         )
 
-    def _score(self, query: Query, names: list[Name], candidate: Candidate) -> Scored | None:
+    def _score(self, query: Query, names: list[Name], candidate: Candidate) -> Scored | None:  # noqa: C901
         if candidate.kind == "video" and candidate.id == query.exclude_video_id:
             return None
         if candidate.kind == "provisional_file" and candidate.id == query.exclude_file_id:

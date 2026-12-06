@@ -197,7 +197,9 @@ def file_restorable(
 def identity_hints(
     services: ServicesDep,
     hash_prefix: Annotated[str, Query(pattern=r"^[0-9a-f]{8,64}$")],
-    video_id: Annotated[int | None, Query(ge=1)] = None,
+    # Accepted and validated as docs/API.md lists it, but unused: candidates carry their
+    # video_id, so the caller compares assignments itself.
+    video_id: Annotated[int | None, Query(ge=1)] = None,  # noqa: ARG001
 ) -> JSONResponse:
     with services.database.read() as session:
         return json_response(reads.identity_hints(session, hash_prefix))

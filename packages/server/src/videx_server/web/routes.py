@@ -433,7 +433,7 @@ class Queue:
         return cls(listing, get("q") or None, **cls.parse_filters(get))
 
     @classmethod
-    def parse_filters(cls, get: Callable[[str], str | None]) -> dict[str, Any]:
+    def parse_filters(cls, get: Callable[[str], str | None]) -> dict[str, Any]:  # noqa: ARG003 — subclasses read it
         """The list's other filters, as keyword arguments for the queue."""
         return {}
 

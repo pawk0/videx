@@ -57,6 +57,11 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF",
     "ASYNC", # flake8-async — async/await hygiene & event loop blocking checks
     "PERF", # perflint — performance antipatterns & allocation optimizations
     "S", # flake8-bandit — security audit & vulnerability checks
+    "ARG", # flake8-unused-arguments — parameters accepted but never used
+    "ERA001", # eradicate — commented-out code
+    "T20", # flake8-print — stray print/pprint calls
+    "PLC0415", # import-outside-top-level — imports belong at the top unless a noqa says why
+    "C90", # mccabe — function complexity, capped by max-complexity below
 ]
 ignore = [
     "S101", # assert is pytest's idiom and narrows types in source
@@ -65,6 +70,11 @@ ignore = [
     "N818", # some exceptions are signals, not errors (e.g. HashCancelled)
     "PERF401", # loops over query results read better than extend/comprehensions
 ]
+
+[tool.ruff.lint.mccabe]
+# Above the default of 10 so the cap stops growth without forcing splits of working code;
+# the functions already over it carry a noqa until they are next reworked.
+max-complexity = 15
 
 [tool.ruff.lint.per-file-ignores]
 # Pydantic copies mutable field defaults per instance.

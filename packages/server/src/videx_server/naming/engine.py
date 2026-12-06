@@ -178,7 +178,7 @@ def _remove_span(stem: str, start: int, end: int) -> str:
     return before + after
 
 
-def propose(config: NamingConfig, data: NamingInput) -> NamingResult:
+def propose(config: NamingConfig, data: NamingInput) -> NamingResult:  # noqa: C901
     result = NamingResult(new_filename=None)
     stem, extension = split_extension(data.filename)
 

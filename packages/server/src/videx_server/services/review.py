@@ -29,7 +29,7 @@ from videx_contracts.common import (
     TechnicalMetadata,
     format_timestamp,
 )
-from videx_server.db.models import File, FileOrigin, FileOriginFilename, Origin
+from videx_server.db.models import File, FileOrigin, FileOriginFilename, Origin, Video
 from videx_server.errors import ApiError, validation_error
 from videx_server.services import queries as q
 from videx_server.services.origins import add_filename
@@ -527,8 +527,6 @@ def fingerprint_mismatch(state: FileState, full_hash: str, byte_size: int) -> bo
 
 
 def require_video_exists(session: Session, video_id: int | None) -> None:
-    from videx_server.db.models import Video
-
     if video_id is not None and session.get(Video, video_id) is None:
         raise ApiError(
             409,
