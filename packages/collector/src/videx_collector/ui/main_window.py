@@ -223,6 +223,15 @@ def identification_cell(item: CollectedFile) -> tuple[str, str]:
     return " · ".join(parts), "\n\n".join(tips)
 
 
+def identification_sort_key(item: CollectedFile, text: str) -> tuple[int, int, str]:
+    """Rows assigned to a video by video id as a number, so v9 comes before v10; then the
+    other answers by their text; rows not asked yet last."""
+    ident = item.identification
+    if ident is not None and ident.exact_match is not None and ident.exact_match.video_id:
+        return 0, ident.exact_match.video_id, text.casefold()
+    return (1 if text else 2), 0, text.casefold()
+
+
 def format_bytes(value: float) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if value < 1000:
@@ -306,7 +315,7 @@ def open_with_default_app(path: Path) -> bool:
 class SortItem(QTableWidgetItem):
     """A cell that sorts by an explicit key instead of its display text."""
 
-    def __init__(self, text: str, key: tuple[int, str]) -> None:
+    def __init__(self, text: str, key: tuple[int, str] | tuple[int, int, str]) -> None:
         super().__init__(text)
         self.key = key
 
@@ -791,7 +800,7 @@ class MainWindow(QMainWindow):
             SortItem(item.path.name, (0, item.path.name.casefold())),
             SortItem(STATE_LABELS[item.state], (STATE_ORDER[item.state], "")),
             SortItem(catalog, (catalog_key, "")),
-            SortItem(hint, (0 if hint else 1, hint.casefold())),
+            SortItem(hint, identification_sort_key(item, hint)),
             SortItem(details, (0 if details else 1, details.casefold())),
         ]
         cells[0].setData(ITEM_INDEX_ROLE, index)
