@@ -25,7 +25,7 @@
 {{ pager("/videos", params, page, "videos") }}
 
 <table>
-  <thead><tr>{{ sort_th("/videos", params, listing, "id", "No.") }}{{ sort_th("/videos", params, listing, "name", "Name") }}{{ sort_th("/videos", params, listing, "clip", "Clip") }}{{ sort_th("/videos", params, listing, "source", "Source") }}{{ sort_th("/videos", params, listing, "files", "Files") }}<th>Assessments</th>{% if queue %}{{ sort_th("/videos", params, listing, "gap", "Easy call", first="desc", hint="How far the best file is ahead of the worst: pixels times bitrate, the bitrate only between files of the same codec. Blank where neither is ahead on both.") }}{% endif %}</tr></thead>
+  <thead><tr>{{ sort_th("/videos", params, listing, "id", "No.") }}{{ sort_th("/videos", params, listing, "name", "Name") }}{{ sort_th("/videos", params, listing, "clip", "Clip") }}{{ sort_th("/videos", params, listing, "source", "Source") }}{{ sort_th("/videos", params, listing, "files", "Files") }}<th>Assessments</th>{% if queue %}{{ sort_th("/videos", params, listing, "gap", "Easy call", first="desc", hint="How far the best file is ahead of the worst: the larger of its pixel and bitrate ratios, the bitrate only between files of the same codec. Blank where neither is ahead on both.") }}{% endif %}</tr></thead>
   <tbody>
   {% for v in page.items %}
     <tr>

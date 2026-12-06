@@ -930,21 +930,21 @@ def test_compare_list_ranks_easy_calls_first(client: TestClient, api: Api) -> No
     hd = {"width": 1280, "height": 720}
     uhd = {"width": 3840, "height": 2160}
     _compare_file(api, big, 1, "kept", bitrate=8_000_000)
-    _compare_file(api, big, 2, bitrate=2_000_000, **hd)  # 2.25 x 4
+    _compare_file(api, big, 2, bitrate=2_000_000, **hd)  # The larger of 2.25 and 4
     _compare_file(api, close, 3, "kept")
-    _compare_file(api, close, 4, bitrate=4_000_000)  # 1 x 1.25
+    _compare_file(api, close, 4, bitrate=4_000_000)  # 1 and 1.25
     # More pixels but a lower bitrate of the same codec: a trade-off, not an easy call.
     _compare_file(api, trade, 5, "kept", bitrate=3_000_000)
     _compare_file(api, trade, 6, **hd)
     # Bitrates of different codecs are not compared, so only the pixels count.
     _compare_file(api, codecs, 7, "kept", codec="h264", bitrate=8_000_000)
     _compare_file(api, codecs, 8, codec="hevc", bitrate=4_000_000)
-    _compare_file(api, sharper, 9, "needs_upgrade", codec="h264", bitrate=12_000_000)
-    _compare_file(api, sharper, 10, codec="hevc", bitrate=10_000_000, **uhd)  # 4 x -
+    _compare_file(api, sharper, 9, "needs_upgrade", codec="h264", bitrate=12_000_000, **hd)
+    _compare_file(api, sharper, 10, codec="hevc", bitrate=10_000_000, **uhd)  # 9, no bitrate
     # Nothing accepted yet: the unreviewed files against each other.
     _compare_file(api, fresh, 11, bitrate=6_000_000)
     _compare_file(api, fresh, 12, bitrate=3_000_000)
-    _compare_file(api, fresh, 13, bitrate=3_000_000, **hd)  # 2.25 x 2
+    _compare_file(api, fresh, 13, bitrate=3_000_000, **hd)  # The larger of 2.25 and 2
     # Rejected files do not count.
     _compare_file(api, same, 14, "kept")
     _compare_file(api, same, 15)
@@ -960,25 +960,25 @@ def test_compare_list_ranks_easy_calls_first(client: TestClient, api: Api) -> No
             r'<td><a href="/videos/(\d+)">v\d+</a></td>(.*?)</tr>', listing, re.DOTALL
         )
     }
-    assert f">{TIMES}9.0</span>" in rows[big] and "#1 vs #2" in rows[big]
+    assert f">{TIMES}4.0</span>" in rows[big] and "#1 vs #2" in rows[big]
     assert f"2.25{TIMES} the pixels, 4.00{TIMES} the bitrate" in rows[big]
     assert f">{TIMES}1.2</span>" in rows[close]
-    assert f">{TIMES}4.0</span>" in rows[sharper]
+    assert f">{TIMES}9.0</span>" in rows[sharper]
     assert "bitrates not compared" in rows[sharper]
-    assert f">{TIMES}4.5</span>" in rows[fresh] and "#11 vs #13" in rows[fresh]
+    assert f">{TIMES}2.2</span>" in rows[fresh] and "#11 vs #13" in rows[fresh]
     for blank in (trade, codecs, same):
         assert TIMES not in rows[blank]
     assert "Easy call" not in client.get("/videos").text
 
     ranked = client.get("/videos?files=to_compare&sort=gap&dir=desc").text
     order = [int(m) for m in re.findall(r'<td><a href="/videos/(\d+)">v', ranked)]
-    assert order[:4] == [big, fresh, sharper, close]
+    assert order[:4] == [sharper, big, fresh, close]
     assert set(order[4:]) == {trade, codecs, same}
     # Going one by one follows the ranking.
     queue = "queue=compare&amp;sort=gap&amp;dir=desc"
-    assert f'href="/videos/{big}?{queue}"' in ranked
-    page = client.get(f"/videos/{big}?queue=compare&sort=gap&dir=desc").text
-    assert f'href="/videos/{fresh}?{queue}">Skip' in page
+    assert f'href="/videos/{sharper}?{queue}"' in ranked
+    page = client.get(f"/videos/{sharper}?queue=compare&sort=gap&dir=desc").text
+    assert f'href="/videos/{big}?{queue}">Skip' in page
 
 
 def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -> None:

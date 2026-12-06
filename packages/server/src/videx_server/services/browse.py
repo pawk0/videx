@@ -52,9 +52,10 @@ _ACCEPTED = ("kept", "needs_upgrade")
 # How far apart a video's files are, to take the easy decisions first: its best file (most
 # pixels, then highest bitrate) against its worst (fewest, then lowest), among the kept,
 # needs-upgrade and unreviewed files whose resolution and bitrate are known. The gap is the
-# pixel ratio times the bitrate ratio. Bitrates are compared only between files of the same
-# known codec; otherwise only the pixels count. There is a gap only where the best file is
-# ahead: a best file with a lower bitrate of the same codec is a trade-off, not an easy call.
+# larger of the pixel ratio and the bitrate ratio. Bitrates are compared only between files of
+# the same known codec; otherwise only the pixels count. There is a gap only where the best
+# file is ahead: a best file with a lower bitrate of the same codec is a trade-off, not an
+# easy call.
 _CONSIDERED = (*_ACCEPTED, "unreviewed")
 _Best, _Worst = aliased(File), aliased(File)
 
@@ -83,7 +84,8 @@ _PIXEL_RATIO = cast(_Best.width * _Best.height, Float) / (_Worst.width * _Worst.
 _BITRATE_RATIO = case(
     (_Best.video_codec == _Worst.video_codec, cast(_Best.bitrate_bps, Float) / _Worst.bitrate_bps)
 )
-_GAP = _PIXEL_RATIO * func.coalesce(_BITRATE_RATIO, 1.0)
+_BITRATE_GAP = func.coalesce(_BITRATE_RATIO, 1.0)
+_GAP = case((_PIXEL_RATIO >= _BITRATE_GAP, _PIXEL_RATIO), else_=_BITRATE_GAP)
 _HAS_GAP = (or_(_BITRATE_RATIO.is_(None), _BITRATE_RATIO >= 1), _GAP > 1)
 GAP_SCORE = (
     select(_GAP)
