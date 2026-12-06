@@ -776,6 +776,50 @@ def test_compare_panel_flags_durations_unlike_every_file_compared_with(
     assert flags(fresh) == {a: f"1:00 shorter than #{b}", b: f"1:00 longer than #{a}"}
 
 
+def test_compare_panel_flags_codecs_unlike_every_file_compared_with(
+    client: TestClient, api: Api
+) -> None:
+    def add(video: int, n: int, codec: str | None, assessment: str = "unreviewed") -> int:
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            technical=technical(codec=codec),
+            filenames=[f"f{n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    def flags(video: int) -> dict[int, str]:
+        panel = client.get(f"/videos/{video}").text.split('id="compare"', 1)[1]
+        cells = re.findall(r"<th>Codec</th>(.*?)</tr>", panel)[0]
+        ids = [int(i) for i in re.findall(r'<th><a href="/files/(\d+)">', panel)]
+        texts = re.findall(r"<td>(.*?)</td>", cells)
+        return {
+            i: m.group(1)
+            for i, text in zip(ids, texts, strict=True)
+            if (m := re.search(r'class="warn"[^>]*>⚠ ([^<]+)<', text))
+        }
+
+    video = api.mutate("POST", "/videos", name="Codecs")["video_id"]
+    kept = add(video, 1, "h264", "kept")
+    add(video, 2, "H264")  # Same codec, other case.
+    hevc = add(video, 3, "hevc")
+    add(video, 4, None)  # Unknown: not judged.
+    sign_in(client)
+
+    page = client.get(f"/videos/{video}").text
+    assert "⚠ marks a duration more than 2 seconds away from, or a codec unlike," in page
+    assert flags(video) == {hevc: f"#{kept} is h264"}
+
+    # A codec shared with any one of the files compared with is enough.
+    two = api.mutate("POST", "/videos", name="Two kept")["video_id"]
+    old_h264, old_hevc = add(two, 5, "h264", "kept"), add(two, 6, "hevc", "kept")
+    add(two, 7, "hevc")
+    av1 = add(two, 8, "av1")
+    assert flags(two) == {av1: f"#{old_h264} is h264, #{old_hevc} is hevc"}
+
+
 def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Api) -> None:
     def add(video: int, n: int, assessment: str = "unreviewed") -> int:
         return api.mutate(

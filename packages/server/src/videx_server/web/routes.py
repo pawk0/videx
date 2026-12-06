@@ -635,6 +635,29 @@ def _duration_mismatches(
     return out
 
 
+def _codec_mismatches(
+    unreviewed: list[Any], watch: dict[int, list[int]], by_id: dict[int, Any]
+) -> dict[int, str]:
+    """For each unreviewed file whose known video codec differs from that of every file it is
+    watched beside, what those files use instead. Files without a known codec on either side
+    are not judged."""
+
+    def codec(f: Any) -> str | None:
+        name = f.technical.primary_video.video_codec
+        return name.lower() if name else None
+
+    out: dict[int, str] = {}
+    for f in unreviewed:
+        mine = codec(f)
+        others = [(g, c) for g in watch[f.id] if (c := codec(by_id[g])) is not None]
+        if mine is None or not others or any(c == mine for _, c in others):
+            continue
+        out[f.id] = ", ".join(
+            f"#{g} is {by_id[g].technical.primary_video.video_codec}" for g, _ in others
+        )
+    return out
+
+
 def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] | None:
     """Unreviewed files beside the accepted ones, or each other, for deciding which to keep.
 
@@ -642,7 +665,8 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
     accepted file, or another unreviewed one. Each file's highest values among those shown are
     listed in ``best``; ties mark every file that shares the value, and a value nobody else has
     to compare with is not marked. ``mismatch`` says how an unreviewed file's duration differs
-    from the files it is compared with, when it differs from all of them.
+    from the files it is compared with, when it differs from all of them; ``codec_mismatch``
+    says what they use instead when its video codec matches none of theirs.
     """
     accepted = [f for f in video_files if f.assessment in actions.ACCEPTED]
     unreviewed = [f for f in video_files if f.assessment == "unreviewed"]
@@ -671,13 +695,15 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
     # Files each unreviewed one can be watched beside in the collector (docs/DESIGN.md
     # "Comparing local copies"): the accepted ones, or the other unreviewed ones if none is.
     watch = {f.id: [g.id for g in (accepted or unreviewed) if g.id != f.id] for f in unreviewed}
+    by_id = {f.id: f for f in shown}
     return {
         "accepted": accepted,
         "unreviewed": unreviewed,
         "files": shown,
         "best": best,
         "watch": watch,
-        "mismatch": _duration_mismatches(unreviewed, watch, {f.id: f for f in shown}),
+        "mismatch": _duration_mismatches(unreviewed, watch, by_id),
+        "codec_mismatch": _codec_mismatches(unreviewed, watch, by_id),
         "names": q.first_filenames(session, (f.id for f in shown)),
     }
 
