@@ -10,7 +10,18 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, SQLColumnExpression, and_, case, exists, func, or_, select
+from sqlalchemy import (
+    Float,
+    Select,
+    SQLColumnExpression,
+    and_,
+    case,
+    cast,
+    exists,
+    func,
+    or_,
+    select,
+)
 from sqlalchemy.orm import Session, aliased
 
 from videx_contracts.api import resources as r
@@ -38,57 +49,70 @@ _VIDEO_FILE_COUNT = (
 _ACCEPTED = ("kept", "needs_upgrade")
 
 
-def _accepted_max(column: Any) -> Any:
-    """The highest value of ``column`` among the accepted files of the enclosing query's video."""
+# How far apart a video's files are, to take the easy decisions first: its best file (most
+# pixels, then highest bitrate) against its worst (fewest, then lowest), among the kept,
+# needs-upgrade and unreviewed files whose resolution and bitrate are known. The gap is the
+# pixel ratio times the bitrate ratio. Bitrates are compared only between files of the same
+# known codec; otherwise only the pixels count. There is a gap only where the best file is
+# ahead: a best file with a lower bitrate of the same codec is a trade-off, not an easy call.
+_CONSIDERED = (*_ACCEPTED, "unreviewed")
+_Best, _Worst = aliased(File), aliased(File)
+
+
+def _extreme_file(*ordering: Any) -> Any:
+    """The first of the enclosing query's video's comparable files in ``ordering``."""
     return (
-        select(func.max(column))
-        .where(File.video_id == Video.id, File.assessment.in_(_ACCEPTED))
+        select(File.id)
+        .where(
+            File.video_id == Video.id,
+            File.assessment.in_(_CONSIDERED),
+            File.width.is_not(None),
+            File.bitrate_bps.is_not(None),
+        )
+        .order_by(*ordering, File.id)
+        .limit(1)
         .correlate(Video)
         .scalar_subquery()
     )
 
 
-# Whether a video's unreviewed files look like an upgrade on its accepted ones, judged on the
-# catalog's numbers alone: 0 when one has more pixels than every accepted file, 1 when one has
-# as many and a higher bitrate, otherwise null (also when nothing is accepted or a value is
-# unknown). Ascending puts the likeliest upgrades first; listings keep nulls last either way.
-_Unreviewed = aliased(File)
-_ACCEPTED_PIXELS = _accepted_max(File.width * File.height)
-_UNREVIEWED_PIXELS = _Unreviewed.width * _Unreviewed.height
-
-
-def _has_unreviewed(*conditions: Any) -> Any:
-    return exists().where(
-        _Unreviewed.video_id == Video.id, _Unreviewed.assessment == "unreviewed", *conditions
-    )
-
-
-UPGRADE_RANK = case(
-    (_has_unreviewed(_UNREVIEWED_PIXELS > _ACCEPTED_PIXELS), 0),
-    (
-        _has_unreviewed(
-            _UNREVIEWED_PIXELS >= _ACCEPTED_PIXELS,
-            _Unreviewed.bitrate_bps > _accepted_max(File.bitrate_bps),
-        ),
-        1,
-    ),
+_PIXELS = File.width * File.height
+_BEST_FILE = _extreme_file(_PIXELS.desc(), File.bitrate_bps.desc())
+_WORST_FILE = _extreme_file(_PIXELS.asc(), File.bitrate_bps.asc())
+_PIXEL_RATIO = cast(_Best.width * _Best.height, Float) / (_Worst.width * _Worst.height)
+_BITRATE_RATIO = case(
+    (_Best.video_codec == _Worst.video_codec, cast(_Best.bitrate_bps, Float) / _Worst.bitrate_bps)
 )
-# Per rank, a label and what it means.
-UPGRADE_LABELS = {
-    0: ("Higher resolution", "An unreviewed file has more pixels than every accepted file."),
-    1: (
-        "Higher bitrate",
-        "An unreviewed file has as many pixels as the best accepted file and a higher bitrate."
-        " Bitrates are not comparable across codecs.",
-    ),
-}
+_GAP = _PIXEL_RATIO * func.coalesce(_BITRATE_RATIO, 1.0)
+_HAS_GAP = (or_(_BITRATE_RATIO.is_(None), _BITRATE_RATIO >= 1), _GAP > 1)
+GAP_SCORE = (
+    select(_GAP)
+    .select_from(_Best)
+    .join(_Worst, _Worst.id == _WORST_FILE)
+    .where(_Best.id == _BEST_FILE, *_HAS_GAP)
+    .correlate(Video)
+    .scalar_subquery()
+)
+
+
+@dataclass(frozen=True, slots=True)
+class FileGap:
+    """A video's best file against its worst; ``bitrate`` is ``None`` when not compared."""
+
+    best_id: int
+    worst_id: int
+    pixels: float
+    bitrate: float | None
+    score: float
+
+
 VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "id": Video.id,
     "name": func.lower(Video.name),
     "clip": Video.clip_classification,
     "source": Video.source_video_id,
     "files": _VIDEO_FILE_COUNT,
-    "upgrade": UPGRADE_RANK,
+    "gap": GAP_SCORE,
 }
 
 
@@ -346,12 +370,18 @@ def _filter_video_files[*Ts](stmt: Select[*Ts], file_filter: str | None) -> Sele
             return stmt
 
 
-def upgrade_ranks(session: Session, video_ids: list[int]) -> dict[int, int]:
-    """Per video, its ``UPGRADE_RANK`` when it has one."""
+def file_gaps(session: Session, video_ids: list[int]) -> dict[int, FileGap]:
+    """Per video, its best file against its worst, when they are far enough apart to rank."""
     if not video_ids:
         return {}
-    stmt = select(Video.id, UPGRADE_RANK).where(Video.id.in_(video_ids), UPGRADE_RANK.is_not(None))
-    return dict(session.execute(stmt).all())
+    stmt = (
+        select(Video.id, _Best.id, _Worst.id, _PIXEL_RATIO, _BITRATE_RATIO, _GAP)
+        .select_from(Video)
+        .join(_Best, _Best.id == _BEST_FILE)
+        .join(_Worst, _Worst.id == _WORST_FILE)
+        .where(Video.id.in_(video_ids), *_HAS_GAP)
+    )
+    return {row[0]: FileGap(*row[1:]) for row in session.execute(stmt)}
 
 
 def assessment_counts(session: Session, video_ids: list[int]) -> dict[int, dict[str, int]]:

@@ -867,17 +867,20 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     assert "No more videos to compare" in last.text
 
 
+TIMES = chr(0xD7)  # The multiplication sign the gap score is written with.
+
+
 def _compare_file(
-    api: Api, video: int, n: int, assessment: str = "unreviewed", **measures: int
+    api: Api, video: int, n: int, assessment: str = "unreviewed", **measures: Any
 ) -> int:
-    """A file of ``video`` with the given width, height and bitrate."""
+    """A file of ``video`` with the given width, height, bitrate and codec."""
     width, height = measures.get("width", 1920), measures.get("height", 1080)
     return api.mutate(
         "POST",
         "/files",
         fingerprint=fingerprint(f"{n:064x}"),
         technical={
-            **technical(width=width, height=height),
+            **technical(codec=measures.get("codec", "hevc"), width=width, height=height),
             "bitrate_bps": measures.get("bitrate", 5_000_000),
         },
         filenames=[f"f{n}.mkv"],
@@ -917,48 +920,65 @@ def test_compare_queue_keeps_the_list_filters(client: TestClient, api: Api) -> N
     assert "· 3 left" in client.get(f"/videos/{clip}?queue=compare&clip_classification=x").text
 
 
-def test_compare_list_ranks_likely_upgrades_first(client: TestClient, api: Api) -> None:
+def test_compare_list_ranks_easy_calls_first(client: TestClient, api: Api) -> None:
     def video(name: str) -> int:
         return api.mutate("POST", "/videos", name=name)["video_id"]
 
-    worse, sharper, richer, fresh, smaller = (
-        video(name) for name in ("Worse", "Sharper", "Richer", "Fresh", "Smaller")
+    big, close, trade, codecs, sharper, fresh, same = (
+        video(name) for name in ("Big", "Close", "Trade", "Codecs", "Sharper", "Fresh", "Same")
     )
-    _compare_file(api, worse, 1, "kept")
-    _compare_file(api, worse, 2, width=1280, height=720, bitrate=9_000_000)
-    _compare_file(api, sharper, 3, "needs_upgrade", width=1280, height=720)
-    _compare_file(api, sharper, 4, bitrate=1_000_000)
-    _compare_file(api, richer, 5, "kept")
-    _compare_file(api, richer, 6, bitrate=8_000_000)
-    _compare_file(api, fresh, 7)  # Nothing accepted: nothing to be an upgrade on.
-    _compare_file(api, fresh, 8, width=3840, height=2160)
-    # Judged against the best accepted file, not any one of them.
-    _compare_file(api, smaller, 9, "kept", width=3840, height=2160)
-    _compare_file(api, smaller, 10, "kept", width=1280, height=720)
-    _compare_file(api, smaller, 11, bitrate=9_000_000)
+    hd = {"width": 1280, "height": 720}
+    uhd = {"width": 3840, "height": 2160}
+    _compare_file(api, big, 1, "kept", bitrate=8_000_000)
+    _compare_file(api, big, 2, bitrate=2_000_000, **hd)  # 2.25 x 4
+    _compare_file(api, close, 3, "kept")
+    _compare_file(api, close, 4, bitrate=4_000_000)  # 1 x 1.25
+    # More pixels but a lower bitrate of the same codec: a trade-off, not an easy call.
+    _compare_file(api, trade, 5, "kept", bitrate=3_000_000)
+    _compare_file(api, trade, 6, **hd)
+    # Bitrates of different codecs are not compared, so only the pixels count.
+    _compare_file(api, codecs, 7, "kept", codec="h264", bitrate=8_000_000)
+    _compare_file(api, codecs, 8, codec="hevc", bitrate=4_000_000)
+    _compare_file(api, sharper, 9, "needs_upgrade", codec="h264", bitrate=12_000_000)
+    _compare_file(api, sharper, 10, codec="hevc", bitrate=10_000_000, **uhd)  # 4 x -
+    # Nothing accepted yet: the unreviewed files against each other.
+    _compare_file(api, fresh, 11, bitrate=6_000_000)
+    _compare_file(api, fresh, 12, bitrate=3_000_000)
+    _compare_file(api, fresh, 13, bitrate=3_000_000, **hd)  # 2.25 x 2
+    # Rejected files do not count.
+    _compare_file(api, same, 14, "kept")
+    _compare_file(api, same, 15)
+    _compare_file(api, same, 16, "rejected", bitrate=500_000, **hd)
     sign_in(client)
 
     listing = client.get("/videos?files=to_compare").text
-    assert 'href="/videos?files=to_compare&amp;sort=upgrade">Likely upgrade</a>' in listing
+    # The first click puts the biggest gaps first.
+    assert 'href="/videos?files=to_compare&amp;sort=gap&amp;dir=desc">Easy call</a>' in listing
     rows = {
         int(m[0]): m[1]
         for m in re.findall(
             r'<td><a href="/videos/(\d+)">v\d+</a></td>(.*?)</tr>', listing, re.DOTALL
         )
     }
-    assert "▲ Higher resolution" in rows[sharper]
-    assert "▲ Higher bitrate" in rows[richer]
-    for plain in (worse, fresh, smaller):
-        assert "▲" not in rows[plain]
-    assert "Likely upgrade" not in client.get("/videos").text
+    assert f">{TIMES}9.0</span>" in rows[big] and "#1 vs #2" in rows[big]
+    assert f"2.25{TIMES} the pixels, 4.00{TIMES} the bitrate" in rows[big]
+    assert f">{TIMES}1.2</span>" in rows[close]
+    assert f">{TIMES}4.0</span>" in rows[sharper]
+    assert "bitrates not compared" in rows[sharper]
+    assert f">{TIMES}4.5</span>" in rows[fresh] and "#11 vs #13" in rows[fresh]
+    for blank in (trade, codecs, same):
+        assert TIMES not in rows[blank]
+    assert "Easy call" not in client.get("/videos").text
 
-    ranked = client.get("/videos?files=to_compare&sort=upgrade").text
+    ranked = client.get("/videos?files=to_compare&sort=gap&dir=desc").text
     order = [int(m) for m in re.findall(r'<td><a href="/videos/(\d+)">v', ranked)]
-    assert order == [sharper, richer, worse, fresh, smaller]
+    assert order[:4] == [big, fresh, sharper, close]
+    assert set(order[4:]) == {trade, codecs, same}
     # Going one by one follows the ranking.
-    assert f'href="/videos/{sharper}?queue=compare&amp;sort=upgrade"' in ranked
-    page = client.get(f"/videos/{sharper}?queue=compare&sort=upgrade").text
-    assert f'href="/videos/{richer}?queue=compare&amp;sort=upgrade">Skip' in page
+    queue = "queue=compare&amp;sort=gap&amp;dir=desc"
+    assert f'href="/videos/{big}?{queue}"' in ranked
+    page = client.get(f"/videos/{big}?queue=compare&sort=gap&dir=desc").text
+    assert f'href="/videos/{fresh}?{queue}">Skip' in page
 
 
 def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -> None:
