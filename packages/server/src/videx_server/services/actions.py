@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from datetime import datetime
-from typing import cast
+from typing import NamedTuple, cast
 
 from pydantic import JsonValue, TypeAdapter
 from sqlalchemy import delete, update
@@ -318,14 +318,18 @@ def plan_complete(session: Session, params: CompleteFingerprintParams) -> Plan:
 # ---------------------------------------------------------------- merge
 
 
-def plan_merge(  # noqa: C901
-    session: Session,
-    params: MergeParams,
-    resolutions: list[Resolution],
-    now: Callable[[], datetime],
-) -> Plan:
-    provisional = q.get_file(session, params.provisional_file_id)
-    survivor = q.get_file(session, params.survivor_file_id)
+class _ParentSet(NamedTuple):
+    """One record's parents before the merge and as the merge proposes them."""
+
+    child_id: int
+    before: list[int]
+    after: list[int]
+    derivation_type: str | None
+    revision: int
+
+
+def _check_merge_pair(provisional: File, survivor: File, params: MergeParams) -> tuple[str, int]:
+    """Reject records that cannot merge; returns the survivor's complete hash and size."""
     if provisional.id == survivor.id:
         raise invalid_state("Select two different records to merge.")
     if not provisional.is_provisional:
@@ -338,6 +342,107 @@ def plan_merge(  # noqa: C901
         cfp = params.collection.fingerprint
         if (cfp.full_hash, cfp.byte_size) != (survivor.full_hash, survivor.byte_size):
             raise invalid_state("The collected fingerprint must equal the survivor's.")
+    return survivor.full_hash, survivor.byte_size
+
+
+def _proposed_parent_sets(
+    session: Session,
+    provisional: File,
+    survivor: File,
+    children: list[File],
+    derivation: str | None,
+) -> list[_ParentSet]:
+    """The survivor gains the provisional's parents; its children point at the survivor."""
+    pid, sid = provisional.id, survivor.id
+    s_before = q.parent_ids_of(session, sid)
+    s_after = sorted({x if x != pid else sid for x in s_before + q.parent_ids_of(session, pid)})
+    proposed = [_ParentSet(sid, s_before, s_after, derivation, survivor.revision)]
+    for child in children:
+        before = q.parent_ids_of(session, child.id)
+        after = sorted({sid if x == pid else x for x in before})
+        proposed.append(_ParentSet(child.id, before, after, child.derivation_type, child.revision))
+    return proposed
+
+
+def _chosen_parents(proposed: _ParentSet, key: str, resolver: Resolver, pid: int) -> list[int]:
+    """The parent set after the reviewer's resolution: a subset, the current one, or as proposed."""
+    resolution = resolver.claim(key)
+    if resolution is None:
+        return proposed.after
+    if resolution.choice == "value":
+        value = resolution.value
+        if not isinstance(value, list) or not all(
+            type(v) is int and v in proposed.after for v in value
+        ):
+            raise validation_error(key, "must be a subset of the proposed parent set")
+        return sorted({cast(int, v) for v in value})
+    if resolution.choice == "current":
+        return [x for x in proposed.before if x != pid]
+    return proposed.after
+
+
+def _resolve_parent_sets(
+    proposed: list[_ParentSet], resolver: Resolver, pid: int
+) -> tuple[list[JsonValue], dict[int, list[int]], list[Blocker]]:
+    """Each set's proposal entry, the final sets by child, and self-link and limit blockers."""
+    blockers: list[Blocker] = []
+    parent_sets: list[JsonValue] = []
+    final_sets: dict[int, list[int]] = {}
+    for index, entry in enumerate(proposed):
+        key = f"/parent_sets/{index}/proposed_parent_file_ids"
+        chosen = _chosen_parents(entry, key, resolver, pid)
+        final_sets[entry.child_id] = chosen
+        dropped = sorted(set(entry.after) - set(chosen))
+        parent_sets.append(
+            {
+                "key": key,
+                "child_file_id": entry.child_id,
+                "derivation_type": entry.derivation_type,
+                "revision": entry.revision,
+                "before_parent_file_ids": list(entry.before),
+                "proposed_parent_file_ids": list(chosen),
+                "dropped_parent_file_ids": list(dropped),
+            }
+        )
+        details: dict[str, JsonValue] = {"file_id": entry.child_id, "key": key}
+        if entry.child_id in chosen:
+            blockers.append(
+                blocked("cycle_detected", "The merge would link the record to itself.", details)
+            )
+        problem = graph.parent_limit_problem(entry.derivation_type, len(chosen))
+        if problem is not None:
+            blockers.append(blocked("parent_limit_exceeded", problem, dict(details)))
+    return parent_sets, final_sets, blockers
+
+
+def _merged_cycle(
+    session: Session, pid: int, sid: int, final_sets: dict[int, list[int]]
+) -> Blocker | None:
+    """A blocker if the file graph, with the provisional folded into the survivor, has a cycle."""
+    edges = {
+        k: {sid if x == pid else x for x in v}
+        for k, v in graph.file_edges(session).items()
+        if k != pid
+    }
+    for child_id, chosen in final_sets.items():
+        edges[child_id] = set(chosen)
+    cycle = graph.find_cycle(edges)
+    if cycle is None:
+        return None
+    return blocked(
+        "cycle_detected", "The merged graph would contain a cycle.", {"cycle": list(cycle)}
+    )
+
+
+def plan_merge(
+    session: Session,
+    params: MergeParams,
+    resolutions: list[Resolution],
+    now: Callable[[], datetime],
+) -> Plan:
+    provisional = q.get_file(session, params.provisional_file_id)
+    survivor = q.get_file(session, params.survivor_file_id)
+    full_hash, byte_size = _check_merge_pair(provisional, survivor, params)
 
     p_state = load_state(session, provisional)
     s_state = load_state(session, survivor)
@@ -358,7 +463,7 @@ def plan_merge(  # noqa: C901
         "removed_file_id": provisional.id,
         "survivor_file_id": survivor.id,
     }
-    if fingerprint_mismatch(p_state, survivor.full_hash, survivor.byte_size):
+    if fingerprint_mismatch(p_state, full_hash, byte_size):
         return Plan(
             action="merge_provisional",
             status="blocked",
@@ -383,82 +488,15 @@ def plan_merge(  # noqa: C901
     if params.collection is not None:
         apply_collection(final, params.collection, resolver, prefix="/collection")
 
-    # Proposed parent sets: survivor gains the provisional's parents; children of the
-    # provisional point at the survivor instead. Self-links and limits become blockers.
     pid, sid = provisional.id, survivor.id
-    proposed: list[tuple[int, list[int], list[int], str | None, int]] = []
-    s_parents = sorted(
-        {
-            x if x != pid else sid
-            for x in q.parent_ids_of(session, sid) + q.parent_ids_of(session, pid)
-        }
+    proposed = _proposed_parent_sets(
+        session, provisional, survivor, affected_children, final.derivation_type
     )
-    proposed.append(
-        (sid, q.parent_ids_of(session, sid), s_parents, final.derivation_type, survivor.revision)
-    )
-    for child in affected_children:
-        before = q.parent_ids_of(session, child.id)
-        after = sorted({sid if x == pid else x for x in before})
-        proposed.append((child.id, before, after, child.derivation_type, child.revision))
-
-    blockers: list[Blocker] = []
-    parent_sets: list[JsonValue] = []
-    final_sets: dict[int, list[int]] = {}
-    for index, (child_id, before, after, derivation, revision) in enumerate(proposed):
-        key = f"/parent_sets/{index}/proposed_parent_file_ids"
-        resolution = resolver.claim(key)
-        chosen = after
-        if resolution is not None:
-            if resolution.choice == "value":
-                value = resolution.value
-                if not isinstance(value, list) or not all(
-                    type(v) is int and v in after for v in value
-                ):
-                    raise validation_error(key, "must be a subset of the proposed parent set")
-                chosen = sorted({cast(int, v) for v in value})
-            elif resolution.choice == "current":
-                chosen = [x for x in before if x != pid]
-        final_sets[child_id] = chosen
-        dropped = sorted(set(after) - set(chosen))
-        parent_sets.append(
-            {
-                "key": key,
-                "child_file_id": child_id,
-                "derivation_type": derivation,
-                "revision": revision,
-                "before_parent_file_ids": list(before),
-                "proposed_parent_file_ids": list(chosen),
-                "dropped_parent_file_ids": list(dropped),
-            }
-        )
-        if child_id in chosen:
-            blockers.append(
-                blocked(
-                    "cycle_detected",
-                    "The merge would link the record to itself.",
-                    {"file_id": child_id, "key": key},
-                )
-            )
-        problem = graph.parent_limit_problem(derivation, len(chosen))
-        if problem is not None:
-            blockers.append(
-                blocked("parent_limit_exceeded", problem, {"file_id": child_id, "key": key})
-            )
-    edges = {k: set(v) for k, v in graph.file_edges(session).items() if k != pid}
-    for k in list(edges):
-        edges[k] = {sid if x == pid else x for x in edges[k]}
-    for child_id, chosen in final_sets.items():
-        edges[child_id] = set(chosen)
+    parent_sets, final_sets, blockers = _resolve_parent_sets(proposed, resolver, pid)
     if not blockers:
-        cycle = graph.find_cycle(edges)
+        cycle = _merged_cycle(session, pid, sid, final_sets)
         if cycle is not None:
-            blockers.append(
-                blocked(
-                    "cycle_detected",
-                    "The merged graph would contain a cycle.",
-                    {"cycle": list(cycle)},
-                )
-            )
+            blockers.append(cycle)
     resolver.finish()
 
     events = len(q.rename_events_of(session, pid))
@@ -466,8 +504,8 @@ def plan_merge(  # noqa: C901
         **base_proposal,
         "fingerprint": {
             "hash_algorithm": "blake3",
-            "full_hash": survivor.full_hash,
-            "byte_size": survivor.byte_size,
+            "full_hash": full_hash,
+            "byte_size": byte_size,
         },
         "before": {"survivor": state_json(s_state), "provisional": state_json(p_state)},
         "result": state_json(final),
