@@ -861,6 +861,36 @@ def test_compare_panel_flags_scan_types_unlike_every_file_compared_with(
     assert flags(fresh) == {a: f"#{b} is progressive", b: f"#{a} is interlaced"}
 
 
+def test_compare_panel_lists_unreviewed_files_best_first(client: TestClient, api: Api) -> None:
+    def add(
+        video: int, n: int, size: tuple[int, int] | None, bitrate: int | None, assessment: str
+    ) -> int:
+        width, height = size or (None, None)
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            technical={**technical(width=width, height=height), "bitrate_bps": bitrate},
+            filenames=[f"f{n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    video = api.mutate("POST", "/videos", name="Order")["video_id"]
+    kept = add(video, 1, (640, 360), 900_000, "kept")
+    unknown = add(video, 2, None, 5_000_000, "unreviewed")
+    small = add(video, 3, (1280, 720), 9_000_000, "unreviewed")
+    large_low = add(video, 4, (1920, 1080), 2_000_000, "unreviewed")
+    no_bitrate = add(video, 5, (1920, 1080), None, "unreviewed")
+    large_high = add(video, 6, (1920, 1080), 4_000_000, "unreviewed")
+    sign_in(client)
+
+    panel = client.get(f"/videos/{video}").text.split('id="compare"', 1)[1]
+    ids = [int(i) for i in re.findall(r'<th><a href="/files/(\d+)">', panel)]
+    # Accepted files first; then most pixels, then highest bitrate, unknown values last.
+    assert ids == [kept, large_high, large_low, no_bitrate, small, unknown]
+
+
 def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Api) -> None:
     def add(video: int, n: int, assessment: str = "unreviewed") -> int:
         return api.mutate(

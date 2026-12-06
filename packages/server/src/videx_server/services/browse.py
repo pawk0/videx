@@ -100,6 +100,13 @@ GAP_SCORE = (
 )
 
 
+def best_first(pixels: int | None, bitrate: int | None, file_id: int) -> tuple[object, ...]:
+    """A sort key putting files in the order the easy-call score picks its best and worst
+    file from: most pixels, then highest bitrate, then lowest id. An unknown value sorts after
+    every known one, so the order agrees with the score's on every file the score considers."""
+    return (pixels is None, -(pixels or 0), bitrate is None, -(bitrate or 0), file_id)
+
+
 @dataclass(frozen=True, slots=True)
 class FileGap:
     """A video's best file against its worst; ``bitrate`` is ``None`` when not compared."""

@@ -670,18 +670,14 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
     """Unreviewed files beside the accepted ones, or each other, for deciding which to keep.
 
     ``None`` unless the video has an unreviewed file and something to compare it with: an
-    accepted file, or another unreviewed one. Each file's highest values among those shown are
+    accepted file, or another unreviewed one. The unreviewed files come after the accepted ones,
+    best first (``browse.best_first``). Each file's highest values among those shown are
     listed in ``best``; ties mark every file that shares the value, and a value nobody else has
     to compare with is not marked. ``mismatch`` says how an unreviewed file's duration differs
     from the files it is compared with, when it differs from all of them; ``codec_mismatch`` and
     ``scan_mismatch`` say what they have instead when its video codec or scan type matches
     none of theirs.
     """
-    accepted = [f for f in video_files if f.assessment in actions.ACCEPTED]
-    unreviewed = [f for f in video_files if f.assessment == "unreviewed"]
-    if not unreviewed or len(accepted) + len(unreviewed) < 2:
-        return None
-    shown = [*accepted, *unreviewed]
 
     def values(f: Any) -> dict[str, int | None]:
         pv = f.technical.primary_video
@@ -691,7 +687,17 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
             "size": f.fingerprint.byte_size,
         }
 
-    by_file = {f.id: values(f) for f in shown}
+    by_file = {f.id: values(f) for f in video_files}
+    accepted = [f for f in video_files if f.assessment in actions.ACCEPTED]
+    # Best first, in the order the easy-call score ranks files.
+    unreviewed = sorted(
+        (f for f in video_files if f.assessment == "unreviewed"),
+        key=lambda f: browse.best_first(by_file[f.id]["pixels"], by_file[f.id]["bitrate"], f.id),
+    )
+    if not unreviewed or len(accepted) + len(unreviewed) < 2:
+        return None
+    shown = [*accepted, *unreviewed]
+    by_file = {f.id: by_file[f.id] for f in shown}
     best: dict[int, list[str]] = {f.id: [] for f in shown}
     for key in COMPARED:
         known = [x for v in by_file.values() if (x := v[key])]
