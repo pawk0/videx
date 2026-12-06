@@ -30,11 +30,17 @@ def forward(link: str, name: str | None = None) -> bool:
     socket.connectToServer(name or server_name())
     if not socket.waitForConnected(TIMEOUT_MS):
         return False
-    _ = socket.write(link.encode()[:MAX_LINK_LENGTH] + b"\n")
+    data = link.encode()[:MAX_LINK_LENGTH] + b"\n"
+    # Once a collector has answered, the link is its to handle: report it sent, whatever the
+    # waits below say. The running collector closes the connection as soon as it has read the
+    # link, and on Windows the write completes in the background, so waiting for it can report
+    # failure for a link that arrived; this collector would then handle it a second time, in a
+    # window of its own.
+    sent = socket.write(data) == len(data)
     _ = socket.flush()
-    # A write that already went through leaves nothing to wait for, and waiting would then
-    # report failure on some platforms.
-    sent = socket.bytesToWrite() == 0 or socket.waitForBytesWritten(TIMEOUT_MS)
+    # The waits only keep this process alive until the bytes are out.
+    if socket.bytesToWrite() > 0:
+        _ = socket.waitForBytesWritten(TIMEOUT_MS)
     socket.disconnectFromServer()
     if socket.state() != QLocalSocket.LocalSocketState.UnconnectedState:
         _ = socket.waitForDisconnected(TIMEOUT_MS)
