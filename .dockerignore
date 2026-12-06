@@ -1,4 +1,4 @@
-# Only the workspace manifests and the server/contracts packages are needed to build the image.
+# Only the manifests, README and src are needed to build the image.
 **/__pycache__
 **/*.py[cod]
 **/.pytest_cache
@@ -12,12 +12,9 @@
 data
 videx-data
 docs
-fixtures
-packages/*/tests
-packages/collector/src
+tests
 *.sqlite3
 *.log
 .env
 .env.*
-preview-keys.json
 api-key

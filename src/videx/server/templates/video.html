@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}v{{ video.id }} {{ video.name }}{% endblock %}
+{% block content %}
+{% set back = url("/videos/" ~ video.id, queue=1, at=queue.at) if queue else "/videos/" ~ video.id %}
+<h1><span class="muted">v{{ video.id }}</span> {{ video.name }}</h1>
+<p class="muted">{{ video.clip_classification | replace("_", " ") }}
+  {% if links.source %}· clip of <a href="/videos/{{ links.source.id }}">v{{ links.source.id }} {{ links.source.name }}</a>{% endif %}</p>
+{% if video.notes %}<p class="notes">{{ video.notes }}</p>{% endif %}
+
+{% if queue %}
+<nav class="queue panel">
+  <strong>To compare · {{ queue.ids | length }} left</strong>
+  {% if queue.previous %}<a href="{{ url('/videos/' ~ queue.previous, queue=1) }}">‹ Previous</a>{% endif %}
+  {% if queue.next %}<a href="{{ url('/videos/' ~ queue.next, queue=1) }}">Skip ›</a>{% elif not queue.ids %}<span>Nothing left to compare.</span>{% endif %}
+  <a href="/videos?files=to_compare&amp;sort=gap">The list</a>
+</nav>
+{% endif %}
+{% if done %}<p class="note">✓ <a href="/videos/{{ done }}">v{{ done }}</a> has nothing left to compare.</p>{% endif %}
+
+{% if compare %}
+<section class="panel compare" id="compare">
+  <h2>Compare</h2>
+  <p class="muted small">▲ marks the highest value, which is not always the best. ⚠ marks a duration over 2 seconds away from, or a codec or scan type unlike, every file it is compared with.</p>
+  <div class="scroll"><table>
+    <thead><tr><th></th>{% for f in compare.files %}<th><a href="/files/{{ f.id }}">#{{ f.id }}</a> <span class="pill a-{{ f.assessment }}">{{ f.assessment | replace("_", " ") }}</span></th>{% endfor %}</tr></thead>
+    <tbody>
+      <tr><th>Filename</th>{% for f in compare.files %}<td class="wrap"><code>{{ compare.names[f.id] or "—" }}</code></td>{% endfor %}</tr>
+      {% for label, column in [("Resolution", "pixels"), ("Bitrate", "bitrate"), ("Size", "size")] %}
+      <tr><th>{{ label }}</th>{% for f in compare.files %}{% set top = column in compare.best[f.id] %}<td class="{{ 'best' if top }}">
+        {%- if column == "pixels" %}{% if f.width %}{{ f.width }}×{{ f.height }}{% else %}—{% endif %}{% elif column == "bitrate" %}{{ bitrate(f.bitrate_bps) }}{% else %}{{ size(f.byte_size) }}{% endif %}{% if top %} ▲{% endif %}</td>{% endfor %}</tr>
+      {% endfor %}
+      {% for label, key in [("Codec", "codec"), ("Scan", "scan"), ("Duration", "duration")] %}
+      <tr><th>{{ label }}</th>{% for f in compare.files %}{% set flag = compare.flags.get(f.id, {}).get(key) %}<td>
+        {%- if key == "codec" %}{{ f.video_codec or "—" }}{% elif key == "scan" %}{{ f.scan_type or "unknown" }}{% else %}{{ duration(f.duration_us) }}{% endif %}
+        {%- if flag %} <span class="warn">⚠ {{ flag }}</span>{% endif %}</td>{% endfor %}</tr>
+      {% endfor %}
+      <tr><th>Flaws</th>{% for f in compare.files %}<td class="wrap">{{ f.flaws or "—" }}</td>{% endfor %}</tr>
+      <tr><th>Watch</th>{% for f in compare.files %}<td>{% for other in compare.watch.get(f.id, []) %}<a class="small" href="videx-collector://compare?left={{ other }}&amp;right={{ f.id }}">▶ beside #{{ other }}</a><br>{% else %}—{% endfor %}</td>{% endfor %}</tr>
+      <tr><th>Decide</th>{% for f in compare.files %}<td>{% if f.assessment == "unreviewed" %}<div class="decide">
+        {% for old in compare.accepted %}
+        <form method="post" action="/actions/replace"><input type="hidden" name="subject" value="{{ old.id }}"><input type="hidden" name="other" value="{{ f.id }}"><input type="hidden" name="back" value="{{ back }}">
+          <button class="small plain">Keep #{{ f.id }}, reject #{{ old.id }}…</button></form>
+        {% else %}
+        {% set others = compare.unreviewed | rejectattr("id", "equalto", f.id) | list %}
+        <form method="post" action="/files/{{ f.id }}/decide"><input type="hidden" name="video" value="{{ video.id }}"><input type="hidden" name="assessment" value="kept"><input type="hidden" name="back" value="{{ back }}">
+          {% for o in others %}<input type="hidden" name="reject" value="{{ o.id }}">{% endfor %}
+          <button class="small plain">Keep #{{ f.id }}, reject {{ "#%d" % others[0].id if others | length == 1 else "the others" }}</button></form>
+        {% endfor %}
+        <form method="post" action="/files/{{ f.id }}/assessment"><input type="hidden" name="assessment" value="rejected"><input type="hidden" name="back" value="{{ back }}">
+          <button class="small plain">Reject #{{ f.id }}</button></form>
+      </div>{% endif %}</td>{% endfor %}</tr>
+    </tbody>
+  </table></div>
+  <p class="muted small">“Watch” opens both files side by side through the Videx Collector on this computer. “Keep …, reject …” with a kept file shows every status change before saving it.</p>
+</section>
+{% endif %}
+
+<h2>Files</h2>
+<table>
+  <thead><tr><th>File</th><th>Assessment</th><th>Resolution</th><th>Bitrate</th><th>Codec</th><th>Duration</th><th>Size</th><th>Flaws</th><th></th></tr></thead>
+  <tbody>
+  {% for f in files %}
+  <tr class="a-{{ f.assessment }}">
+    <td><a href="/files/{{ f.id }}">#{{ f.id }}</a></td>
+    <td>{{ f.assessment | replace("_", " ") }}</td>
+    <td>{% if f.width %}{{ f.width }}×{{ f.height }}{% endif %}</td>
+    <td class="nowrap">{{ bitrate(f.bitrate_bps) }}</td>
+    <td>{{ f.video_codec or "" }}</td>
+    <td>{{ duration(f.duration_us) }}</td>
+    <td class="nowrap">{{ size(f.byte_size) }}</td>
+    <td class="wrap">{{ f.flaws or "" }}</td>
+    <td><form method="post" action="/files/{{ f.id }}/unassign"><input type="hidden" name="back" value="/videos/{{ video.id }}"><button class="small danger" title="Detach #{{ f.id }} from this video">✕</button></form></td>
+  </tr>
+  {% else %}<tr><td colspan="9" class="muted">No files.</td></tr>{% endfor %}
+  </tbody>
+</table>
+
+<h2>Components</h2>
+<ol>{% for c, v in links.components %}<li><a href="/videos/{{ v.id }}">v{{ v.id }} {{ v.name }}</a>{% if c.notes %} <span class="muted">{{ c.notes }}</span>{% endif %}</li>{% else %}<li class="muted">None.</li>{% endfor %}</ol>
+<details class="panel">
+  <summary>Edit components</summary>
+  <form method="post" action="/videos/{{ video.id }}/components">
+    <textarea name="lines" rows="4" placeholder="v12 optional notes">{% for c, v in links.components %}v{{ v.id }}{% if c.notes %} {{ c.notes }}{% endif %}
+{% endfor %}</textarea>
+    <p class="muted small">One video per line, in order; the same video may appear twice.</p>
+    <button>Save components</button>
+  </form>
+</details>
+{% if links.clips or links.used_in %}
+<h2>Used by</h2>
+<ul>
+  {% for v in links.clips %}<li>Clip <a href="/videos/{{ v.id }}">v{{ v.id }} {{ v.name }}</a></li>{% endfor %}
+  {% for v in links.used_in %}<li>Part of <a href="/videos/{{ v.id }}">v{{ v.id }} {{ v.name }}</a></li>{% endfor %}
+</ul>
+{% endif %}
+
+<details class="panel">
+  <summary>Edit video</summary>
+  <form method="post" action="/videos/{{ video.id }}/edit" class="grid">
+    <label class="full">Name <input name="name" value="{{ video.name }}" required></label>
+    <label>Kind <select name="clip">{% for c in CLIPS %}<option{% if c == video.clip_classification %} selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
+    <label>Source video (clips only) <input name="source" value="{{ 'v%d' % video.source_video_id if video.source_video_id else '' }}" placeholder="v12"></label>
+    <label class="full">Notes <textarea name="notes" rows="3">{{ video.notes or "" }}</textarea></label>
+    <button>Save</button>
+  </form>
+</details>
+<details class="panel">
+  <summary>Merge into another video</summary>
+  <form method="post" action="/actions/merge" class="inline">
+    <input type="hidden" name="subject" value="{{ video.id }}"><input type="hidden" name="back" value="/videos">
+    <label>Surviving video number <input type="number" name="other" min="1" required></label>
+    <button>Preview merge</button>
+  </form>
+</details>
+<details class="panel">
+  <summary>Delete video</summary>
+  <form method="post" action="/videos/{{ video.id }}/delete">
+    <p>Only a video nothing refers to can be deleted. Its number v{{ video.id }} is never reused.</p>
+    <button class="danger">Delete v{{ video.id }}</button>
+  </form>
+</details>
+{% endblock %}

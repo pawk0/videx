@@ -1,1 +1,0 @@
-"""Videx catalog server."""

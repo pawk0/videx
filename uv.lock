@@ -2,28 +2,6 @@ version = 1
 revision = 3
 requires-python = ">=3.15"
 
-[manifest]
-members = [
-    "videx-collector",
-    "videx-contracts",
-    "videx-server",
-    "videx-workspace",
-]
-
-[[package]]
-name = "alembic"
-version = "1.20.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "mako" },
-    { name = "sqlalchemy" },
-    { name = "typing-extensions" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/93/1c/00909e0fbebad2121d916fdcab044cae988146680e9ee4387ba25fef8747/alembic-1.20.1.tar.gz", hash = "sha256:83490def1f723413db5096591f7609ac52544805be93849170088ed04f5a2e0b", size = 2103576, upload-time = "2026-10-22T03:24:35.93Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/11/3c/8740f5b4e1bd57333e4f84265b9b6363da4f7cf70f5622dd1e2fde7a0bd5/alembic-1.20.1-py3-none-any.whl", hash = "sha256:9970712cfb81ea26c8658d378aaa5b8f6ff9146e5bb111d70497c164016cf598", size = 270355, upload-time = "2026-10-22T03:24:37.667Z" },
-]
-
 [[package]]
 name = "annotated-doc"
 version = "0.0.7"
@@ -447,18 +425,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/43/4b/674af6ef2f97d56f0ab5153bf0bfa28ccb6c3ed4d1babf4305449668807b/keyring-25.7.0.tar.gz", hash = "sha256:fe01bd85eb3f8fb3dd0405defdeac9a5b4f6f0439edbb3149577f244a2e8245b", size = 63516, upload-time = "2025-11-16T16:26:09.482Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/81/db/e655086b7f3a705df045bf0933bdd9c2f79bb3c97bfef1384598bb79a217/keyring-25.7.0-py3-none-any.whl", hash = "sha256:be4a0b195f149690c166e850609a477c532ddbfbaed96a404d4e43f8d5e2689f", size = 39160, upload-time = "2025-11-16T16:26:08.402Z" },
-]
-
-[[package]]
-name = "mako"
-version = "1.4.3"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "markupsafe" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/5a/09/e07c4b5579a79f4b16f8d4f29f6c54514ac787c4ad506b8c4f28a0e6b0bf/mako-1.4.3.tar.gz", hash = "sha256:cd6537fe88d5fec315c55c2f8529bc4ce7a9a352ad7db3eeaa6a66e2dd4ec37a", size = 412799, upload-time = "2026-09-22T20:54:31.509Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/6d/a0/053d6af3e8f871e0073b4a36732d9e65be77a72e5434c31b94f6af78a6bb/mako-1.4.3-py3-none-any.whl", hash = "sha256:723296007c870bfd6b3f0c3230dba7198096e5269297ebf5e4eff9e7ffa39d4f", size = 80164, upload-time = "2026-09-22T20:54:33.128Z" },
 ]
 
 [[package]]
@@ -922,72 +888,27 @@ wheels = [
 ]
 
 [[package]]
-name = "videx-collector"
-version = "0.13.0"
-source = { editable = "packages/collector" }
-dependencies = [
-    { name = "blake3" },
-    { name = "httpx" },
-    { name = "keyring" },
-    { name = "pyside6-essentials" },
-    { name = "videx-contracts" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "blake3", specifier = ">=1.0" },
-    { name = "httpx", specifier = ">=0.28" },
-    { name = "keyring", specifier = ">=25" },
-    { name = "pyside6-essentials", specifier = ">=6.12" },
-    { name = "videx-contracts", editable = "packages/contracts" },
-]
-
-[[package]]
-name = "videx-contracts"
-version = "0.13.0"
-source = { editable = "packages/contracts" }
+name = "videx"
+version = "0.14.0"
+source = { editable = "." }
 dependencies = [
     { name = "pydantic" },
 ]
 
-[package.metadata]
-requires-dist = [{ name = "pydantic", specifier = ">=2.11" }]
-
-[[package]]
-name = "videx-server"
-version = "0.13.0"
-source = { editable = "packages/server" }
-dependencies = [
-    { name = "alembic" },
+[package.optional-dependencies]
+collector = [
+    { name = "blake3" },
+    { name = "httpx" },
+    { name = "keyring" },
+    { name = "pyside6-essentials" },
+]
+server = [
     { name = "fastapi" },
     { name = "jinja2" },
     { name = "python-multipart" },
     { name = "rapidfuzz" },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
-    { name = "videx-contracts" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "alembic", specifier = ">=1.16" },
-    { name = "fastapi", specifier = ">=0.120" },
-    { name = "jinja2", specifier = ">=3.1" },
-    { name = "python-multipart", specifier = ">=0.0.20" },
-    { name = "rapidfuzz", specifier = ">=3.9" },
-    { name = "sqlalchemy", specifier = ">=2.0" },
-    { name = "uvicorn", specifier = ">=0.37" },
-    { name = "videx-contracts", editable = "packages/contracts" },
-]
-
-[[package]]
-name = "videx-workspace"
-version = "0.13.0"
-source = { virtual = "." }
-dependencies = [
-    { name = "videx-collector" },
-    { name = "videx-contracts" },
-    { name = "videx-server" },
 ]
 
 [package.dev-dependencies]
@@ -999,15 +920,25 @@ dev = [
     { name = "pytest-cov" },
     { name = "pytest-github-actions-annotate-failures" },
     { name = "ruff" },
+    { name = "videx", extra = ["collector", "server"] },
     { name = "zizmor" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "videx-collector", editable = "packages/collector" },
-    { name = "videx-contracts", editable = "packages/contracts" },
-    { name = "videx-server", editable = "packages/server" },
+    { name = "blake3", marker = "extra == 'collector'", specifier = ">=1.0" },
+    { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.120" },
+    { name = "httpx", marker = "extra == 'collector'", specifier = ">=0.28" },
+    { name = "jinja2", marker = "extra == 'server'", specifier = ">=3.1" },
+    { name = "keyring", marker = "extra == 'collector'", specifier = ">=25" },
+    { name = "pydantic", specifier = ">=2.11" },
+    { name = "pyside6-essentials", marker = "extra == 'collector'", specifier = ">=6.12" },
+    { name = "python-multipart", marker = "extra == 'server'", specifier = ">=0.0.20" },
+    { name = "rapidfuzz", marker = "extra == 'server'", specifier = ">=3.9" },
+    { name = "sqlalchemy", marker = "extra == 'server'", specifier = ">=2.0" },
+    { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.37" },
 ]
+provides-extras = ["server", "collector"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1018,6 +949,7 @@ dev = [
     { name = "pytest-cov", specifier = ">=7" },
     { name = "pytest-github-actions-annotate-failures", specifier = ">=0.4" },
     { name = "ruff", specifier = ">=0.13" },
+    { name = "videx", extras = ["server", "collector"] },
     { name = "zizmor", specifier = ">=1.33" },
 ]
 

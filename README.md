@@ -1,84 +1,62 @@
 # Videx
 
-A personal video catalog: a desktop collector identifies local video files by fingerprint, and a server keeps the catalog, served to the collector over a JSON API and to the browser as HTML pages.
+A personal video catalog: a desktop collector identifies local video files by fingerprint, and a server keeps the catalog, served to the collector over a small JSON API and to the browser as plain HTML pages.
 
 ## Documentation
 
-- [Design](docs/DESIGN.md): agreed product behavior; takes precedence over the other documents.
-- [Database schema](docs/SCHEMA.md)
-- [API contracts](docs/API.md)
-- [Deployment notes](docs/DEPLOYMENT.md)
+- [Design](docs/DESIGN.md): what Videx does and why, including the data, the collector API and the renaming rules.
+- [Deployment notes](docs/DEPLOYMENT.md): configuration, Docker, Caddy, backups.
+- [Backlog](docs/BACKLOG.md): ideas set aside.
 
-## Repository layout
+## Layout
 
-One [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/) with three packages and a single lockfile:
+One package, `videx`, with an extra per application:
 
-| Path | Package | Contents |
-|---|---|---|
-| `packages/contracts` | `videx-contracts` | Pydantic request/response models, enums, error codes, identity-tag parsing. Depends only on Pydantic. |
-| `packages/server` | `videx-server` | FastAPI JSON API, browser catalog (Jinja + HTMX), services, SQLAlchemy models, Alembic migrations, receipts, preview tokens, naming. |
-| `packages/collector` | `videx-collector` | PySide6 desktop app: hashing, media inspection, API client, rename flow, credential storage. |
-| `fixtures/` | — | Language-neutral JSON test cases (canonicalization digests, contract examples, filename parsing) shared by all packages. |
+| Path | Contents |
+|---|---|
+| `src/videx/wire.py`, `tags.py` | The JSON both sides exchange (strict Pydantic models) and identity-tag parsing. |
+| `src/videx/server/` | FastAPI, SQLAlchemy on SQLite, Jinja pages: `catalog` (rules), `actions` (previewed changes), `naming`, `matching`, `views`, routes in `api` and `web*`. Installed with `videx[server]`. |
+| `src/videx/collector/` | PySide6 app: `media` (hashing, ffprobe), `cache`, `client`, `rows` (list states and jobs), `disk`, `links`, `system`, `dialogs`, `window`. Installed with `videx[collector]`. |
+| `tests/` | One test suite; the collector's tests run against a real server on a local port. |
 
-Import boundaries are enforced by `lint-imports`: contracts imports neither application, and the server and collector never import each other. Database models stay inside the server.
+`lint-imports` keeps the server and collector from importing each other, and the shared modules from importing either.
 
 ## Development
 
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.15.
 
 ```sh
-uv sync                # create .venv with all three packages and dev tools
+uv sync                # .venv with both applications and the dev tools
 uv run ruff check
 uv run ruff format --check
-uv run pyrefly check
+uv run pyrefly check   # strict: no implicit Any
 uv run lint-imports
 uv run zizmor .github  # security audit of the CI workflows (CI also runs actionlint)
-uv run pytest
-uv run pytest --cov    # with a branch coverage report
+uv run pytest --cov
 ```
 
-Run the applications with `uv run videx-server` and `uv run videx-collector`.
+The lint configuration is deliberately strict, since much of this code is written with AI agents: small functions (complexity 8, 30 statements, 5 arguments, 8 branches), no `Any` or `cast`, no boolean flag arguments, no unused arguments, commented-out code or prints, and no module over 400 lines (`tests/test_size.py`).
 
 ## Running the server
 
-The server needs an API key (at least 32 characters) and a preview-token signing key file. Generate both once and keep them in backed-up, access-restricted storage:
+The server needs an API key of at least 32 characters:
 
 ```sh
-uv run python -c "import secrets; print(secrets.token_urlsafe(32))"            # API key
-uv run python -c "import base64, json, secrets; print(json.dumps({'k1': base64.b64encode(secrets.token_bytes(32)).decode()}))" > preview-keys.json
+uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
 ```sh
 export VIDEX_API_KEY=...                    # the generated key
-export VIDEX_PREVIEW_ACTIVE_KID=k1
-export VIDEX_PREVIEW_KEYS_FILE=/path/to/preview-keys.json
 export VIDEX_DATABASE=/path/to/videx.sqlite3
-uv run videx-server                         # listens on 127.0.0.1:8000 by default
+uv run --extra server videx-server          # listens on 127.0.0.1:8000 by default
 ```
 
-On Windows, double-click `run-server.bat` for a local server instead: it generates a new API key and preview signing key on every run, prints the key, and keeps the database in `data\` (git-ignored). Because the key changes each run, re-enter it in the collector and sign in to the browser again after a restart.
-
-To run the server in Docker, see [Docker](docs/DEPLOYMENT.md#docker) in the deployment notes (`Dockerfile` and `compose.yaml` at the repository root).
-
-Database migrations run automatically at startup. Open the server URL in a browser and sign in with the API key to use the catalog. All variables are listed in [deployment notes](docs/DEPLOYMENT.md#configuration).
+Open the server's address in a browser and sign in with the key. On Windows, double-click `run-server.bat` for a local server instead: it generates a new key on every run, prints it, and keeps the database in `data\` (git-ignored). For Docker and every setting, see the [deployment notes](docs/DEPLOYMENT.md).
 
 ## Running the collector
 
-`uv run videx-collector` opens the desktop app. Enter the server URL and API key under **Settings**; the key is saved in the system credential store when one is available, otherwise only for the current session. Media inspection uses `ffprobe` from [FFmpeg](https://ffmpeg.org/) (on `PATH`, or set its location in Settings); without it, files are still fingerprinted and saved without technical metadata.
+`uv run --extra collector videx-collector` opens the desktop app. Enter the server address and API key in **Settings**; the key is kept in the system credential store when there is one, otherwise for the current session only. Media inspection uses `ffprobe` from [FFmpeg](https://ffmpeg.org/) (on `PATH`, or set its location in Settings); without it, files are still fingerprinted and saved, without technical metadata.
 
-Files are read in full only the first time they are collected on a computer. The collector remembers each file's fingerprint and inspection in a local cache (`hash-cache.sqlite3` in the app's data folder, such as `%LOCALAPPDATA%\Videx\Videx Collector` on Windows), and later runs reuse them while the file's size and modification time are unchanged. Tick **Re-read known files** next to **Collect** to hash and inspect everything again; deleting the cache file is also safe.
+Add files or folders (drag and drop works), **Collect** to hash, inspect and save them, then identify and assess them in the browser. Back in the collector, **Refresh** catches up with those decisions, **Rename…** previews and applies identity-tag renames, **Restore name…** goes back to an earlier name, and **Trash rejected…** moves files the catalog rejects to the system trash after confirmation. Files are read in full only the first time: a local hash cache remembers unchanged files.
 
-Workflow: add files or folders (drag and drop works), **Collect** to hash, inspect, and save them, assign and assess them in the browser catalog, then select them in the collector and choose **Rename…** to preview and apply identity-tag renames. **Trash rejected…** moves the selected files (or all listed ones) that the catalog marks as rejected to the Recycle Bin, after confirmation; their catalog records stay.
-
-### Comparing two files side by side
-
-The collector opens two files in an external viewer, [video-compare](https://github.com/pixop/video-compare) by default (download its Windows zip and set **Viewer program** under **Settings → Comparing**; any viewer that takes two paths works, with **Arguments** such as `-m hstack {left} {right}`).
-
-On Windows, each new viewer window opens where the last one was, even on another display, and is maximized or made full screen again if the last one was.
-
-- In the collector, select two files, right-click, and choose **Compare side by side**.
-- In the browser catalog, the **Compare** panel of a video has **▶ beside #N** links, and so does each suggested video under **Identify this file** on an unidentified file's page. On Windows, click **Open links here** under **Settings → Comparing** once so these links open in the collector. It finds the files among those already in its list, otherwise in the **Library folders** set there (by identity tag or a known filename, and exact size), and asks when it cannot. Nothing about where files are is saved. Links work while a batch is being collected, too: the result shows on its own line under the progress, and **Stop looking** ends a slow folder search without stopping the batch.
-
-### Playing a file
-
-Select one file in the collector, right-click, and choose **Play**, or click **▶ Play** on a file's page in the browser catalog: the collector finds the file the same way as for comparing and opens it in the system's default video player (VLC, MPC-HC, or whatever plays that file type). Only files with a video extension are opened.
+Right-click files for **Play**, **Compare side by side** (in [video-compare](https://github.com/pixop/video-compare) by default; any viewer taking two paths works), **Open in catalog**, **Show in folder** and more. The catalog's **▶ Play** and **▶ beside #N** links open in the collector too: on Windows, click **Open catalog links with this collector** in Settings once. It finds the files in its list, or in the **Library folders** set in Settings.

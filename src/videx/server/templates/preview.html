@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Check before saving{% endblock %}
+{% block content %}
+<section class="narrow wide">
+  <h1>Check before saving</h1>
+  {% if stale %}<p class="warn">The catalog changed since the last preview; this is the plan now.</p>{% endif %}
+  {% if plan.reasons %}
+  <p>This cannot be done:</p>
+  <ul class="error">{% for r in plan.reasons %}<li>{{ r }}</li>{% endfor %}</ul>
+  <p><a href="{{ form.back }}">Back</a></p>
+  {% elif not plan.changes %}
+  <p>Nothing would change.</p>
+  <p><a href="{{ form.back }}">Back</a></p>
+  {% else %}
+  <ul>{% for line in plan.changes %}<li>{{ line }}</li>{% endfor %}</ul>
+  <form method="post" action="/actions/{{ action }}" class="inline">
+    <input type="hidden" name="subject" value="{{ form.subject }}"><input type="hidden" name="other" value="{{ form.other }}">
+    <input type="hidden" name="back" value="{{ form.back }}"><input type="hidden" name="digest" value="{{ plan.digest }}">
+    <button>Save these changes</button> <a href="{{ form.back }}">Cancel</a>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

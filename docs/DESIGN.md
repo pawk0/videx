@@ -1,498 +1,224 @@
-# Videx — high-level design
+# Videx — design
 
-Status: agreed high-level design; implementation details remain to be worked out.
+Last updated: 2026-12-06
 
-Last updated: 2026-12-05
-
-## Purpose
-
-Videx is a personal video catalog inspired by AniDB's file-identification workflow. It records which video a file represents, its technical properties, where it was found, and whether it is worth keeping. Records remain useful after the corresponding files have been deleted.
-
-The catalog primarily contains independent videos. Related parts can be named as separate videos and referenced as components of a combined video, without a group or series/season/episode hierarchy.
-
-This document records the agreed intended behavior, not an implementation or a finalized database schema. Hosting, configuration, and operational validation are covered in [deployment notes](DEPLOYMENT.md).
-
-The agreed tables, constraints, and transaction rules are in the [database schema](SCHEMA.md).
-
-The agreed endpoints, payloads, errors, retry behavior, and preview/confirmation flows are in the [API contracts](API.md).
+Videx is a personal video catalog. It records which video each file is, the file's technical
+properties, where it came from, and whether it is worth keeping. A record stays useful after the
+file it describes has been deleted. Hosting and configuration are in
+[deployment notes](DEPLOYMENT.md).
 
 ## Glossary
 
-| Term                | Meaning in Videx                                                                                                                                                                                                                                                          |
-|---------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Video               | A logical piece of content, independent of its encoding, filename, or storage location. It may have multiple files or none yet.                                                                                                                                           |
-| File                | A particular byte-level version of content, represented by a catalog record. Byte-identical copies share one file record; a re-encode or remux is a different file. A record is provisional while its full hash or byte size is missing; video assignment is independent. |
-| Local copy          | A physical instance of a file on disk. Multiple local copies can correspond to one catalog file. Videx does not track their locations or continued existence.                                                                                                             |
-| Filename            | The name of a local copy, including its extension but excluding folders. One catalog file can have many encountered filenames.                                                                                                                                            |
-| Fingerprint         | The full hash and its algorithm, accompanied by byte size for exact file identification. It identifies bytes, not the logical video.                                                                                                                                      |
-| Identity tag        | The compact filename marker, such as `[vx-v42-3fa9c1d2]`, referring to a video assignment and a hash prefix. It is a lookup hint, not a full fingerprint.                                                                                                                 |
-| Origin              | A link or website name recording where a file was obtained or content was found. It is distinct from a parent file.                                                                                                                                                       |
-| Parent file         | An exact input file used to derive another file, linked manually. A derived file can have multiple parents.                                                                                                                                                               |
-| Derivation          | Producing a new file from existing input files, for example by re-encoding, extracting a clip, or combining content. Videx records this work and any known exact inputs; the work happens outside Videx.                                                                  |
-| Derivation type     | One classification on the output file describing how it was produced: re-encode, remux, clip extraction, assembly, or other / unknown. It determines the allowed number of known parents.                                                                                 |
-| Assembly            | A derivation operation that combines parts or excerpts into one output file. Known exact input files are recorded as parents.                                                                                                                                             |
-| Compilation         | A video combining multiple pieces of content. It has its own video record and may list component videos in playback order. It can be downloaded or assembled by the user; identifying its components does not establish its exact input files.                            |
-| Clip / source video | A clip is a video representing an excerpt, possibly cropped. Its optional source video identifies the content it came from without claiming an exact parent file.                                                                                                         |
-
-Use **file record** when emphasizing the database entry and **local copy** when discussing operations on disk. Use **origin**, **parent file**, or **source video** rather than the ambiguous word “source” when the distinction matters.
-
-## Application structure
-
-- **Local desktop collector and renamer:** implemented in Python using PySide6 with Qt Widgets. Runs on the same computer as the selected files. Reads metadata, computes hashes, communicates with the server, presents results and rename previews, and performs approved renames locally.
-- **Browser-based catalog:** uses server-rendered Jinja templates with HTMX for interactive updates. Provides browsing, manual entry, editing, review, and lists of videos or files needing attention.
-- **Server:** uses FastAPI and SQLite. The server and database may run on another computer; the database is managed by the server rather than shared directly with collectors.
-
-Use SQLAlchemy directly for database models, relationships, and queries, with Alembic for versioned schema migrations. Define API requests and responses separately using Pydantic; shared API contracts must not require the collector to import database models. Application services coordinate business rules and transactions for browser and collector operations.
-
-A server connection is required for collector operations. An offline queue is not part of the initial design.
-
-The collector sends metadata and filenames, not video contents or folder paths. Local paths are used temporarily to operate on selected files and are not retained in the catalog.
-
-Communication between the collector and server is part of the initial scope. An API for external services and third-party integrations remains out of scope.
-
-### Access and credentials
-
-The application supports direct and reverse-proxied connections without requiring a particular domain. See [deployment notes](DEPLOYMENT.md) for the intended hosting setup and configuration.
-
-- The server's listening port and API key are configurable. The API key must be at least 32 characters.
-- The collector accepts a configurable server base URL using either a domain or an IP address with a port, including the connection scheme (HTTP or HTTPS).
-- Use simple API-key authentication for collector-to-server requests. No multi-user account system is required.
-- Enter the server URL and API key in collector settings. Save the key using the operating system's credential store.
-- The browser catalog has a sign-in page accepting the same API key, then uses a browser session. No separate username or password is required.
-- After sign-in, the browser retains a random session token rather than the API key. Sessions are stored server-side and expire seven days after sign-in, without sliding renewal. Logout revokes the session immediately, and changing the configured API key invalidates existing sessions. Protect browser state-changing requests against cross-site request forgery, including sign-in and logout. These sessions do not replace collector API-key authentication.
-
-Do not assume a usable credential store is available on every installation. If none is available, allow the user to enter the API key for the current collector session only. Keep it in memory without saving it to disk or falling back to a plain-text file; it must be entered again after the collector closes. Clearly indicate when the key is not being saved.
-
-### Atomicity and connection failures
-
-Collection uses per-file atomicity: a file's metadata, hash, encountered filename, and submitted origin are saved together. Either all submitted changes for that file are saved or none are. Files sent to the server together are saved in one database transaction, each in its own savepoint: a file the server refuses, for example because it needs review, saves nothing and does not stop the others, which are committed together. An unexpected server failure rolls back that whole transaction; the server then saves the same files one transaction each, so a fault affecting one file does not prevent saving the others. Previously completed files remain saved when a later file fails.
-
-A failed or uncertain save can be retried without creating duplicate records or associations. A connection timeout can mean that the server committed the save but its response was lost; do not assume that a timeout proves no changes occurred.
-
-For retryable mutations, retain compact server-side operation receipts indefinitely in the initial version, committed atomically with the changes. Receipts record operation identity, a request digest, and a minimal result, not paths, full requests, or encounter timestamps. Keep them after catalog-record deletion so an old retry acknowledges the original operation without recreating deleted data. Gradual receipt-storage growth is accepted; any future expiry policy must define how expired retries are rejected.
-
-An explicit action that deliberately affects several files, such as Replace with, remains one atomic database transaction covering all its status changes, including any eligible parent. Per-file collection does not split those actions into separate updates.
-
-Local renames and remote catalog updates are separate operations and cannot share that database transaction. Use a simple per-file sequence for normal renames and filename restoration:
-
-1. Rename one local copy after the approved preview.
-2. Report the result and record the successful rename using the retention rules under [Origins and filenames](#origins-and-filenames).
-3. Proceed to the next file only after the server confirms recording the result.
-
-If the local rename succeeds but reporting fails, stop the batch and display that the rename succeeded locally but its catalog update is pending. Retain the pending result in memory and allow reporting to be retried while the collector stays open, without renaming the file again or duplicating the history event. Do not automatically undo successful renames because reporting failed. A failure of the local rename itself must not be recorded as a successful rename.
-
-No server-side prepared-rename records or persistent local recovery queue are required. A crash can therefore leave a successful rename missing from catalog history. Selecting the file again recovers its identity and current filename, but may not reconstruct the lost rename event. This limitation is accepted for the initial version; persistent offline collection stays out of scope.
-
-### Preview validity
-
-Replacement, keep-encode, file-merge, video-merge, provisional-completion, reviewed-collection, fingerprint-correction, normal-rename, and filename-restoration previews use server-signed tokens identifying exactly the reviewed operation. Previews expire 30 minutes after issuance. Before starting an operation, recheck the relevant catalog state; a change or expiry requires a refreshed preview and explicit confirmation. A long rename batch pauses before the next local rename if its preview has expired, leaving completed renames intact.
-
-Preview expiry never prevents an authenticated retry from acknowledging an already-completed operation, or prevents reporting a local rename that already succeeded. A successful rename report records completed work rather than authorizing another rename; do not repeat or undo the local rename because its preview expired.
-
-### Backups and restoration
-
-Videx relies on external infrastructure backups, with scheduling and retention managed outside the application. The intended backup setup and required deployment validation are described in [deployment notes](DEPLOYMENT.md#backup-and-restore-validation).
-
-Restoring the server does not undo local file renames performed by collectors. A restored catalog may lack records or rename history created after the backup. Selecting local copies again can recover their fingerprints and encountered filenames, but cannot reconstruct all lost descriptions or relationships.
-
-All application-level backup features are deferred, including a dedicated backup command, browser download button, built-in scheduler, and automatic pre-upgrade database backups.
-
-## Scope and boundaries
-
-- Personal use, without public contributions or moderation.
-- Video information is entered manually, either ahead of time or while identifying a file.
-- Only explicitly selected files or folders are examined. Subfolders are included only when the user enables that option. No background folder watching or automatic library discovery. The one exception is a comparison request, which lists the collector's configured library folders on demand without reading any file (see [Comparing local copies](#comparing-local-copies)).
-- No persistent file paths, disk inventory, or flag recording whether a local copy still exists, in the catalog or on the collector's computer. The collector's library-folder setting names where to search; it is not a record of files.
-- Deleting a file from disk does not remove its catalog record.
-- Encoding and downloading happen outside Videx. Videx records their results and relationships.
-- Automatic metadata imports and external integrations are deferred.
-
-## Catalog concepts
-
-### Video
-
-A **Video** represents one piece of content. Its descriptive information consists of a required name and optional notes. There are no separate subtitle, group, or part-number fields. Descriptive subtitles or part numbers can be included in the name when useful. Clip/source and ordered component relationships remain supported and are optional.
-
-Videos may exist without any files. In particular, a known source of a clip can have a minimal placeholder video record, with more information added later.
-
-Each file can be saved before identification and assigned to one video later. Combined parts and compilations have their own video records, as described below.
-
-#### Merging duplicate videos
-
-When two video records turn out to describe the same content, for example "Video Title" and "Video Title (2024)" created by mistake, the user can explicitly merge the duplicate into a surviving video instead of unlinking and relinking everything by hand. Videx never suggests or performs a video merge automatically.
-
-- The merge moves every file assigned to the duplicate, every clip whose source video is the duplicate, and every component entry referencing the duplicate to the survivor, then deletes the duplicate. Its video number is never reused.
-- The survivor keeps its name. Its empty notes, unknown clip classification, missing source video, and empty component list are filled from the duplicate. When both videos have different values, the merge is blocked until the user edits one so they agree; nothing is discarded silently. Identical values merge without conflict.
-- A link between the two videos (one is the other's source or component) would become a self-link, so it blocks the merge until removed explicitly. The final video graph must remain acyclic.
-- Preview every moved reference and the survivor's resulting values before confirmation. The merge is one database transaction; cancellation or failed validation leaves both videos unchanged.
-- Moved files may carry identity tags naming the removed video. They become stale lookup hints and are updated by the next normal rename.
-
-### File and fingerprint
-
-A **File** represents a particular byte-level version of a video. Different encodes or remuxes are separate files under the same video. A byte-identical download from another source reuses the existing file record.
-
-Use **BLAKE3 with a full 256-bit digest**, computed over the entire file, including container metadata. BLAKE3 is chosen for efficient hashing of large files without compatibility constraints. Start with this one algorithm while retaining its name with every hash. Reference: [BLAKE3 documentation](https://github.com/BLAKE3-team/BLAKE3).
-
-A complete fingerprint consists of the hash algorithm, full hash, and byte size; exact file matching uses all three. A record missing either hash or size remains provisional and cannot establish an exact match or receive a hash-based identity tag. Video assignment and assessment are independent of fingerprint completeness. [Identity tags](#identity-tags) contain only lookup hints, not authoritative fingerprints.
-
-File information includes size, duration, container, video codec, width, height, scan type, overall file bitrate, notes, and the user's assessment. Automatically collected files require a complete fingerprint and encountered filename. Other technical metadata is optional and stored when available; unknown values remain empty. Manual entries may be incomplete as described in the [identification workflow](#identification-workflow). Do not store structured audio or subtitle tracks or their metadata. Relevant observations can be recorded in notes or flaws.
-
-Select one primary video stream automatically for video metadata and filename tags. Exclude cover-art and attached-picture streams. Among the remaining video streams, choose the stream marked as default; if several are marked default, choose the first in container stream order. If none is marked default, choose the first remaining video stream in that order. Codec, width, height, and scan type must all describe that same stream, rather than mixing properties from different streams. If no eligible stream is available, leave those fields empty and warn; fingerprint collection can still succeed. A stream-selection interface and a full track inventory are outside the initial scope.
-
-Store only width and height for dimensions, as positive whole-pixel integers; do not retain separate encoded dimensions, pixel aspect ratio, or rotation fields. Width and height describe the final displayed orientation and proportions. During inspection, apply pixel aspect ratio and rotation from the selected stream before producing width and height; those inputs remain temporary. Round final dimensions once to the nearest whole pixel, with exact halves rounded up, without rounding intermediate calculations. Manual dimension input must be positive integers. If the resulting dimensions cannot be determined reliably or round to a nonpositive value, leave both empty and use the existing uncertain-tag rules. Record scan type as progressive or interlaced when established; leave it empty when unknown or indeterminate. The collector takes it from the stream's declared field order and, when the stream declares none, from the interlaced flags of the first decoded frames, which must all agree. Unknown values must not be silently treated as progressive. Bitrate describes the overall file, including all streams and container overhead, rather than only the selected video stream.
-
-Duration is stored as nonnegative integer microseconds and displayed in a readable time format. Unknown duration remains empty; storage precision does not imply equivalent measurement accuracy.
-
-### Origins and filenames
-
-An origin has one of three kinds: website name, web URL, or magnet link, with a required name or full link as its value. Origins are recorded on files only; videos have no origins. Each file association may have an optional readable label (such as a website or release name), optional notes, and the date it was added. Share the exact origin kind/value while keeping labels, notes, and added dates specific to each association; editing one association must not silently change others. Allow multiple origins for the same file, including a release-page URL and a magnet link as separate origins. This supports recognizing releases already checked, including rejected ones obtained elsewhere. Do not track origin availability or availability dates, and do not check links automatically.
-
-Reuse an existing origin association when the same file is submitted with the same kind and exact value after trimming surrounding whitespace. Comparison is case-sensitive, including website names. Preserve full web URLs and magnet links, including parameter order, casing, query parameters, and trailing slashes. Do not infer that different links represent the same download or torrent; torrent-aware deduplication is outside the initial scope. An origin never establishes the byte-level identity of an individual file. Correcting a value changes only the selected association, with explicit resolution if that file already has the destination origin.
-
-Keep the filenames encountered at each origin when known. The same file can have multiple distinct filenames at one origin and different names at different origins. Associate a filename with an origin only when supplied or confirmed by the user; collecting a local copy alone does not establish where it came from.
-
-Retain filenames without folder paths in two distinct forms:
-
-- **Encountered filenames:** a set of distinct known names for each file, including the initial name, names observed during later collection runs or repeat downloads, manually entered names, and names before and after successful renames or restorations. Exact matches add names to the existing file record. Retention does not depend on rename eligibility, and renaming never discards earlier names. Do not record repeated encounters, encounter counts, or first/last-seen dates.
-- **Rename history:** events for changes Videx actually performed, each recording the file, previous filename, new filename, and completion time. Proposed or failed renames do not create successful rename events; failures appear in collector results. Encountering an existing name again does not create an event, but a new successful rename or restoration does.
-
-Recording and retry behavior follows [Atomicity and connection failures](#atomicity-and-connection-failures).
-
-A shared video assignment never establishes an origin for a file.
-
-### File ancestry
-
-A file's parent links record the exact input files used to produce it. Record one derivation type on the output file, not on each parent link. This describes work done outside Videx, not an encoding or editing feature of the application.
-
-| Derivation type | Known parents allowed | Meaning                                                         |
-|-----------------|-----------------------|-----------------------------------------------------------------|
-| Re-encode       | 0–1                   | Encode an existing file into a new version of the same content. |
-| Remux           | 0–1                   | Change the container or packaging without re-encoding.          |
-| Clip extraction | 0–1                   | Extract an excerpt, optionally cropping or re-encoding it.      |
-| Assembly        | 0–many                | Combine parts or excerpts into one output file.                 |
-| Other / unknown | 0–many                | The operation does not fit the other types or is not known.     |
-
-Zero known parents means the exact inputs are unknown or have not been linked. A file with no recorded derivation may leave the type empty; recording parent links requires a type, using other / unknown when necessary. Never infer a type or parent from technical similarity.
-
-When operations overlap, classify by the content operation: extracting and encoding an excerpt is clip extraction; joining and encoding parts is assembly. Encoding details can be recorded in file notes. Reusing multiple excerpts from one input still creates only one parent link.
-
-Enforce the parent limits when adding links, changing derivation type, or merging records. If a change would exceed a limit, require the user to resolve it explicitly rather than silently dropping links. Changing the type or parent links does not itself change assessments. Only re-encode enables the assessment actions that automatically supersede or reject a parent; those actions require a known direct parent.
-
-- Parent links are always assigned explicitly by the user.
-- Record each actual input file once in the parent list, even if its content is used more than once. Never infer exact parent files from component videos.
-- Suggestions may assist selection but must never create links automatically.
-- The parent's metadata, hashes, and origins remain available after its physical file is deleted.
-- A clip's parent file can belong to a different video from the clip itself.
-- The parent should describe the actual source used, including the unusual case of encoding from an existing encode.
-
-This relationship records derivation, not merely replacement by a better download.
-
-A derived file keeps its own origins separate. Show the parent's origins through the parent link, clearly labeled as belonging to the parent rather than copied or attributed to the child.
-
-Do not automatically inherit flaws. Show the parent's flaws as context and assess the child independently; for example, cropping might remove a watermark.
-
-## Assessment and replacement
-
-The working status set is:
-
-| Status        | Meaning                                                                            |
-|---------------|------------------------------------------------------------------------------------|
-| Unreviewed    | Recorded, but no keep/reject assessment has been made yet.                         |
-| Kept          | An accepted version.                                                               |
-| Needs upgrade | Accepted for now, but a better version is wanted.                                  |
-| Superseded    | A source replaced by an encode made from it.                                       |
-| Rejected      | A version no longer wanted, including one replaced by a better downloaded release. |
-
-These statuses express assessment, not physical presence on disk. New files default to unreviewed. Exact duplicates retain their existing status. Identification and assessment are independent: an identified file can remain unreviewed, and an unidentified file can be rejected while retaining its fingerprint and notes.
-
-Each file has a separate optional free-text flaws field, shown in the needs-upgrade list, without managed flaw labels. Keep flaws after rejection. Videos and files also have optional general notes: video notes describe the content, while file notes describe the particular version, such as encoding settings. There is no separate assessment-reason field; explanations can be written in general notes when useful.
-
-Status changes use explicit actions:
-
-| Action                           | Behavior                                                                                                                                                                      |
-|----------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Add a parent link                | Record ancestry only, without changing statuses.                                                                                                                              |
-| Keep encode and supersede source | Mark an accepted re-encode kept and its direct source superseded. Keeping both is also allowed instead.                                                                       |
-| Reject normally                  | Reject only the selected file, leaving parent statuses unchanged.                                                                                                             |
-| Replace with…                    | Select a different file assigned to the same video, mark that replacement kept, reject the old file, and apply the direct-source rule below when the old file is a re-encode. |
-| Change an assessment later       | Edit statuses explicitly. Restoring an encode to kept does not automatically restore its source.                                                                              |
-
-The replacement action expresses that a better version was acquired, without requiring an assessment-reason field or interpreting notes. Show all proposed status changes before applying the replacement. Retain rejected files' full records so they can be recognized again.
-
-Evaluate replacement using the proposed final statuses: first plan to reject the old file and keep the selected replacement, then determine whether the old file's direct parent is eligible for rejection. These are planning steps, not separate database updates; preview and save all resulting status changes together.
-
-When replacing a re-encode, reject its direct parent only if all of these conditions hold in that proposed state:
-
-- The old file's derivation type is re-encode and the parent is its known direct input.
-- The parent is not the selected replacement. The selected replacement must remain kept.
-- The parent is superseded after accounting for the planned old-file and replacement changes.
-- The parent has no direct children with derivation type re-encode and status kept or needs upgrade after accounting for those changes.
-
-For example, if two encodes share a superseded parent, replacing the kept encode with an unreviewed sibling keeps that sibling and leaves the parent superseded. Selecting the parent itself as the replacement keeps the parent and rejects only the old encode. If relevant statuses or relationships change after the preview, recalculate the proposal and require confirmation of the updated preview before saving.
-
-Do not propagate this change further up the ancestry chain or apply it to parents of files classified as remux, clip extraction, assembly, or other / unknown. For example, in Original → Encode A → Encode B, replacing B may reject A if eligible, but never automatically changes Original. Ordinary rejection, such as rejecting a failed encode, never changes a parent's status.
-
-Parent links remain regardless of status. Assembly alone never changes input statuses, since those files may remain valuable independently. Replacing content across different video records, such as separate parts with a compilation or a clip with a different edit, requires manual assessment changes rather than the Replace with action.
-
-## Clips
-
-A clip is its own video, with its own files and fingerprints.
-
-- Clip identity is explicit and independent of knowing its source.
-- Clip classification has three states: unknown, clip, and not a clip; new videos default to unknown. The interface can present these as Unknown / Yes / No. A filename tag may suggest classification but never sets it automatically. Unknown classification preserves an existing `[clip]` tag with a warning and does not generate a new one; explicit not-a-clip classification removes it in the rename preview.
-- An optional video-level source link records which video the clip comes from without claiming knowledge of the exact source file.
-- A source-video link requires clip classification. Changing to unknown or not a clip requires explicitly removing that link in the same action.
-- A known source not yet cataloged is represented by a placeholder video, rather than only a text note.
-- If the exact source file is known, the file-parent relationship can also be recorded.
-- Cropped clips are supported; dimensions describe the actual file, while any description of the crop or source time range can be added manually.
-- Clip files receive a `[clip]` filename tag even when their source is unknown.
-
-Different encodes or crops of the same excerpt can be files under the same clip video, provided they still represent the same excerpt. A different excerpt or substantial edit is a separate video. Tiny timing differences need not force separation. The user decides these boundaries manually; dimensions or automatic timing thresholds do not determine content identity.
-
-Source time ranges can be recorded as optional free-text notes, without parsing or frame-accurate tracking. Crop descriptions belong in file notes rather than a dedicated field, since files of the same clip may have different crops.
-
-Clips of clips are allowed. Link to the video actually excerpted without automatically inferring an original source.
-
-## Combined parts and compilations
-
-Support both downloaded compilations and combinations assembled by the user. A combined work has its own video record and files. For example, Part 1, Part 2, and Parts 1+2 combined are three videos. The combined file belongs only to the combined video and receives its identity tag; the separate parts retain their own records and tags.
-
-A combined video can have an optional ordered list of component videos, assigned manually:
-
-- List the known parts, clips, or videos in their playback order.
-- The same component video may appear more than once, representing repeated excerpts or uses.
-- The list may be incomplete; unknown components do not require invented records.
-- Optional notes describe excerpts or edits without requiring timestamps or an editing timeline.
-- Component video pages show which combined videos include them.
-- Composition alone does not reject or supersede component files, establish exact file ancestry, or change assessments.
-
-Component relationships describe content, not which exact files were used. This works even when only the source videos of a downloaded compilation are recognizable; unknown parent files remain unlinked. For self-assembled combinations, set the output file's derivation type to assembly and manually record all known exact input files as its parents.
-
-Re-encoding an assembled file creates another file under the same combined video, retaining that video's component list. The re-encode has one direct parent: the assembled file. Its earlier inputs remain accessible through ancestry rather than being added as direct parents of the re-encode.
-
-## Relationship safeguards
-
-- Prevent cycles in file parent relationships, including direct self-links.
-- Prevent cycles across video component and clip-source relationships together, including chains that mix the two relationship types and direct self-links. Repeated components in an ordered list are permitted provided they do not create a cycle.
-- Block deletion of a video or file while other records depend on it. The user must explicitly remove or change those relationships first.
-- Specifically, block video deletion while files are assigned to it or other videos reference it as a clip source or component; block file deletion while other files reference it as a parent. After these dependencies are resolved, deleting a video removes its own component entries, but not the component videos. Deleting a file record removes its encountered filenames, origin associations, rename history, and outgoing parent links, but not its parent files. Preserve origins used by other records. Catalog deletion never deletes files from disk, and deleted video numbers are never reused.
-- Rejecting a file does not delete it or break its relationships.
-
-Extracting a clip from a compilation is allowed: the clip may link to the compilation as its source video. With that source link present, the compilation cannot also list the clip as a component, because those two links would form a cycle. This restriction is accepted for the initial version.
-
-## Identification workflow
-
-The desktop collector supports a file picker and drag-and-drop, including multiple files and explicitly selected folders. An include-subfolders checkbox defaults to off.
-
-A batch shows progress and a result for each file. A failure on one file does not stop processing the others. Renaming is a separate preview-and-confirm step.
-
-1. Select local files in the collector, or enter available information manually in the catalog.
-2. Extract or enter metadata and obtain a fingerprint where possible.
-3. Use any identity tag to look up a candidate record.
-4. Verify exact file identity against the complete fingerprint defined under [File and fingerprint](#file-and-fingerprint).
-5. If there is no exact match, show possible matches for manual review in the browser catalog, on the file's page.
-6. Assign the file to an existing video or create a video, or save it unidentified for later review. Record its assessment and origin as available.
-
-Filename tags and technical similarity are hints, not proof. A changed file may retain its old tag and even its size. A conflicting tag must be flagged rather than trusted.
-
-Probable matches never establish content identity or parentage automatically. Exact duplicate recognition reuses the existing file record and preserves its assessment while allowing additional origins and filenames to be recorded.
-
-Manual file entry allows incomplete metadata but requires at least a filename, an origin, or a full hash. Entries without a complete fingerprint follow the provisional-record rules under [File and fingerprint](#file-and-fingerprint).
-
-Complete fingerprints are read-only during ordinary metadata editing. Provide an explicit Correct fingerprint action to fix a manually entered hash or size mistake, with a before/after preview and confirmation. The corrected fingerprint must remain complete. If it already belongs to another record, block the correction without merging or changing either record. Correction describes the same file accurately; it must never substitute a different file's bytes into an existing record. A collected local file with different bytes remains a separate file record. General merging of complete file records remains outside the initial scope.
-
-Collection failure and metadata update rules:
-
-- If hashing fails, report that file as failed without automatically creating a partial file record. Manual provisional entry remains available.
-- If hashing succeeds but media inspection fails, save the fingerprint, size, encountered filename, and any available technical metadata, with a warning. The file can still be assigned to a video and assessed.
-- If the file changes during collection, discard the collected result and require a retry rather than combining a hash and metadata from different versions. Do not alter an existing catalog record using that discarded result.
-- Fill empty technical metadata fields automatically when extraction supplies values. When extracted values conflict with existing metadata, show the differences for review before replacement.
-- Extraction never overwrites notes, flaws, statuses, or relationships.
-
-The collector reports for each file only what the catalog knows exactly: the file record with the same complete fingerprint (its video and assessment) and what an identity tag in its filename points to. It does not show possible matches; a file without a video is opened in the catalog to review them and assign it. Identification then stays fast for large batches, since possible matches are scored for one file at a time.
-
-Watching an unidentified file beside a suggested video's files (see [Comparing local copies](#comparing-local-copies)) is often the moment its assessment is decided, so each suggested video offers that decision together with the assignment, besides a plain Assign:
-
-- **Assign & keep, reject #N…** for each of the video's accepted files: assign the file, then preview the [Replace with](#assessment-and-replacement) action that keeps it and rejects #N, with every status change it implies. The assignment is saved first, as a plain one; the replacement waits for confirmation, and cancelling it leaves the file assigned and unreviewed.
-- **Assign & keep, reject the others** when the video has no accepted file but unreviewed ones: assign the file as kept and reject those unreviewed files, in one transaction. A file changed since the page was shown blocks the whole change, the assignment included.
-- **Assign & keep** and **Assign & reject**: assign the file with that assessment in one transaction, leaving the video's other files as they are.
-
-Possible matches use filename/title similarity and duration to suggest videos. Codec, resolution, and size provide supporting context; differences do not exclude another encode of the same video. Exact ranking and thresholds remain implementation details to refine using real filenames and metadata.
-
-When a collected file appears related to a provisional record, offer to complete that record with user confirmation, supplying the full hash and byte size. A matching manually entered hash without size may suggest a candidate but does not bypass this confirmation. If a hash or size already known on the provisional record contradicts the collected fingerprint, block completion or merge: they describe different bytes. When the manual value was a mistake, correct it on the provisional record first. Never merge records automatically based only on filename or metadata similarity.
-
-If completing a provisional record would give it the same fingerprint as an existing identified file record, offer an explicit merge into that existing record rather than creating a second identified record. The user must confirm that the provisional record describes the collected file; the collected fingerprint alone does not prove that association.
-
-Preview the merged result before confirmation:
-
-- Keep the existing identified file record and its fingerprint as the surviving record.
-- Combine distinct encountered filenames and origins, preserving confirmed filename-to-origin associations and any rename history without duplicating existing entries.
-- Preserve information from both records. Fill empty fields from the provisional record where appropriate, and require explicit resolution of conflicting video assignments, assessments, technical metadata, notes, flaws, and origin details. Text may be combined or edited in the preview; do not silently overwrite or discard it.
-- Transfer the provisional record's relationships, including incoming references from other files, to the surviving record. Deduplicate parent links and validate the resulting relationships against the relationship safeguards. Any self-link, cycle, or incompatible relationship must be resolved explicitly before the merge can proceed. Merging does not itself trigger replacement or parent-status changes.
-- Save the confirmed result, redirect references, and remove the provisional record in one database transaction. Cancellation or failed validation leaves both records unchanged; retrying a completed merge must not duplicate information or relationships.
-
-This workflow initially supports only merging a provisional record into an identified exact-match record. General merging of identified files or video records is outside the initial scope.
-
-Each selected file is fully hashed, unless the collector already hashed that same file on this computer. A tag lookup may display a candidate while hashing; verification then confirms exact identity or flags a conflict. There is no mode that trusts a filename tag to skip hashing in the initial version.
-
-The collector keeps a local hash cache so unchanged files are not read again on later runs. Each entry holds a file's filesystem identity (device and file ID; the full path only on filesystems without file IDs), byte size, modification time, complete fingerprint, and the result of a successful media inspection. It is reused only when identity, size, and modification time all still match, and only when the file was last modified at least three seconds before hashing began, so a write within the same timestamp tick cannot go unnoticed. A cached file is still identified and saved like any other, so its current filename is recorded. Changing the inspection rules invalidates cached inspections but not fingerprints. A "re-read known files" option hashes and inspects every file again and replaces the cached values; if the content changed while size and modification time did not, the collector warns. The cache stays on the collector's computer and is never sent to the server; if it cannot be read or written, collection continues without it.
+| Term | Meaning |
+|---|---|
+| Video | A piece of content, whatever its encoding, name or location. It can have many files or none yet. |
+| File | One exact version of content: its bytes. Byte-identical copies share one file record; a re-encode or remux is another file. |
+| Local copy | A file on some disk. Videx never stores where local copies are. |
+| Fingerprint | BLAKE3 of the whole file (256 bits) and its byte size. It identifies bytes, not content. |
+| Identity tag | A filename marker such as `[vx-v42-3fa9c1d2]`: a video number and the start of the file's hash. A hint, never proof. |
+| Origin | Where a file came from: a site name, a page URL or a magnet link, as plain text. |
+| Parent file | An exact input another file was made from, linked by hand. |
+| Clip / source video | A clip is a video that is an excerpt; its optional source is the video it was taken from. |
+| Combined video | A video made of other videos (parts, a compilation), listed in playing order. |
+
+## Structure
+
+- **Server** (`videx.server`): FastAPI on SQLite. It serves the collector a small JSON API and
+  the browser plain HTML pages (Jinja, no JavaScript). One process owns the database.
+- **Collector** (`videx.collector`): a PySide6 desktop app on the computer with the files. It
+  hashes and inspects selected files, saves them in the catalog, renames them, and opens local
+  copies in a player or a side-by-side viewer.
+- **Shared** (`videx.wire`, `videx.tags`): the JSON both sides exchange, and identity-tag
+  parsing. `lint-imports` keeps the server and collector from importing each other.
+
+The collector sends fingerprints, technical metadata and filenames, never file contents or
+folder paths. There is no offline queue: collecting needs the server.
+
+### Access
+
+One API key (at least 32 characters) protects everything. The collector sends it as
+`Authorization: Bearer`; the collector keeps it in the system credential store, or for the
+current session only when there is none (and says so). The browser signs in with the same key
+and gets a cookie `{expiry}.{HMAC-SHA256(key, expiry)}` lasting seven days: HttpOnly,
+SameSite=Lax, and Secure over HTTPS. Changing the key signs every browser out; nothing about
+sessions is stored. A form posted from another site is refused (`Sec-Fetch-Site`, else
+`Origin`), and redirects after a form only go to paths on the site itself.
+
+## Data
+
+SQLite, one file. Every transaction starts with `BEGIN IMMEDIATE`, so a check and the write
+that depends on it never interleave with another request's. A browser request is one
+transaction, committed before the response is sent.
+
+| Table | Holds |
+|---|---|
+| `videos` | Number (never reused), name, notes, clip classification (`unknown`, `clip`, `not_clip`), source video. |
+| `video_components` | A combined video's ordered list of component videos, each with optional notes. Repeats allowed. |
+| `files` | Fingerprint, video, assessment, derivation type, notes, flaws, and technical metadata: duration (µs), container, video codec, width, height, scan type, overall bitrate. |
+| `file_parents` | Parent links between files. |
+| `file_filenames` | Every name a file has been seen with. |
+| `file_origins` | Origins of each file, as text. |
+| `rename_events` | Renames the collector performed: previous and new name, when, and an event ID. |
+
+The schema version is SQLite's `user_version`. A catalog written by Videx 0.13 (Alembic
+revision 0001) is rebuilt in place on first start, in one transaction. Origin labels, notes and
+per-origin filenames, which have no column any more, are appended to the file's notes. Anything
+that is not a Videx catalog, or comes from a newer Videx, is refused.
+
+Unknown technical values stay empty, never zero or a guess. Width and height are the displayed
+size: the primary video stream's pixel aspect ratio and rotation are applied, then rounded once.
+The primary stream is the default video stream, else the first, never cover art. Scan type
+comes from the stream's field order, else from the first decoded frames when they all agree.
+
+## Collector API
+
+All under `/api`, all needing the key. Unknown fields are refused and values are strictly typed
+(`videx.wire`). Every call is safe to retry.
+
+| Route | Does |
+|---|---|
+| `GET /api/info` | Server version. |
+| `POST /api/collect` | Up to 100 files: fingerprint, filename, technical metadata, and one optional origin for the batch. Creates each unknown file, adds the name and origin, fills unknown metadata, and answers each file's number, video, assessment and warnings. Known values are never overwritten; a different value is a warning. |
+| `GET /api/files?id=…` | Up to 100 files: video, assessment, fingerprint, names, and earlier names it can be restored to. |
+| `POST /api/rename-plan` | The name the catalog proposes for one local copy: `rename`, `unchanged` or `blocked`, with warnings or reasons. |
+| `POST /api/renames` | Records a rename done on disk. The event ID makes a resend harmless. |
+
+`GET /healthz` answers `{"status": "ok"}` without a key. Errors are `{"detail": …}` with 401
+(key), 404 (unknown record), 409 (refused by a catalog rule) or 422 (invalid request).
+
+## Assessment
+
+| Status | Meaning |
+|---|---|
+| Unreviewed | Recorded, not judged yet. New files start here. |
+| Kept | An accepted version. |
+| Needs upgrade | Accepted for now; a better version is wanted. Its flaws say why. |
+| Superseded | A source replaced by an encode made from it. |
+| Rejected | Not wanted, kept on record so it is recognized again. |
+
+Assessment is independent of identification, and of whether a local copy exists. Any status can
+be set directly. Actions that change several files are previewed first:
+
+- **Replace with**: keep another file of the same video and reject this one. When this one is a
+  re-encode whose single parent is superseded and has no other accepted re-encode left, the
+  parent is rejected too. Nothing further up the ancestry changes.
+- **Keep encode**: keep a re-encode and mark its single parent superseded.
+- **Decide** (from the unidentified queue or a video page): assign a file with an assessment and
+  reject the video's still-unreviewed files the page showed.
+- **Merge videos**: move a duplicate's files, clips and component uses to the survivor, fill the
+  survivor's empty values, and delete the duplicate. Different values (notes, clip
+  classification, source, component lists) block the merge until they agree, as does a link
+  between the two.
+
+A preview is the list of changes and a 16-character digest of that list. Confirming recomputes
+the plan in the confirming transaction and applies it only when the digest is unchanged;
+otherwise the new plan is shown to confirm again. Nothing expires and nothing is signed.
+
+### Relationships
+
+- Parent links name the exact inputs of a file and need a derivation type: re-encode, remux and
+  clip extraction take at most one parent; assembly and other/unknown take any number. Types and
+  parents are never inferred.
+- A source video needs the clip classification. Clips of clips are allowed.
+- Neither file ancestry nor the video graph (component and source links together) may have a
+  cycle. Deleting a record that something still uses is refused; deleting never touches disks.
+
+## Identification
+
+1. Add files or folders to the collector (subfolders by default), and **Collect**: each file
+   is hashed, inspected with `ffprobe`, and saved, 100 to a request. A file that changes while
+   it is read is refused. Without ffprobe a file is saved with a warning and no metadata.
+2. In the browser, the **Unidentified** queue shows each unassigned file with suggested videos:
+   name similarity (word order, typos and joined words forgiven; quality words ignored) plus a
+   bonus for a close duration. Assign it, create a video, or decide its assessment there.
+3. **Refresh** in the collector catches up with what was decided; **Rename…** then tags files.
+
+The collector keeps a hash cache on its own computer: device and file ID (else the path), size,
+modification time, fingerprint and inspection. An entry is used only while those still match,
+and only when the file was last modified at least three seconds before hashing began. Changing
+the inspection rules re-inspects without re-hashing; deleting the cache is safe.
 
 ### Identity tags
 
-The agreed format is `[vx-v42-3fa9c1d2]`:
-
-- `vx` identifies the application's tag.
-- `v42` is a permanent video number within the catalog. It does not change when a title is edited and is never reused after deletion.
-- BLAKE3 is implied by this tag format; the algorithm remains explicitly recorded in the database.
-- The final component starts with 8 hexadecimal characters from the full BLAKE3 file hash. Extend the prefix when necessary to distinguish files across the whole catalog, among every record with a full hash, not only files of the same video. Existing shorter tags remain lookup hints, with full hashes resolving ambiguity.
-
-Unidentified files can be saved, but identity-tag renaming waits until a video is assigned.
-
-Video numbers refer to this catalog. Backups preserve the mapping; hashes cannot reconstruct titles or relationships after database loss. Verification follows the [identification workflow](#identification-workflow).
+`[vx-v42-3fa9c1d2]`: `v42` is the video number; the rest is the start of the file's BLAKE3
+hash, eight characters or as many as needed to tell it from every other file in the catalog. A
+longer valid prefix already in a name is kept. Any bracketed group starting with `vx` counts as
+an attempt; a malformed tag, or two tags, blocks renaming.
 
 ## Renaming
 
-Renaming is optional and requires a preview. The original descriptive name is retained, with tags added or corrected.
+Renaming is optional, needs a video assignment, and is reviewed in a dialog before anything is
+touched. The descriptive name stays; tags are corrected in place or appended.
 
-Established behavior:
+- Missing tags are appended together after one space, the identity tag last:
+  `name [1080p][AV1][vertical][clip][vx-v42-3fa9c1d2].mkv`.
+- A recognized tag that the catalog shows is wrong is corrected where it stands, or removed
+  when no tag applies (`[vertical]` on landscape footage, `[clip]` on a video classified as not
+  a clip). Equivalent codec labels (`[HEVC]`, `[H.265]`) are kept.
+- A tag that cannot be checked (unknown dimensions, scan type, codec or clip classification) is
+  kept with a warning, and nothing new is added for that category. Conflicting tags that cannot
+  be checked block the rename.
+- A stale identity tag is replaced, with a warning. Running it twice changes nothing.
+- The new name must be a valid file name here (on Windows, Windows's rules too) and must not
+  exist. Renaming never overwrites: the collector links then unlinks where it can, and checks
+  that the file is the one it hashed (device, inode, size, modification time) just before.
+- The rename is then reported. If that fails, the row says so and the next **Collect** sends
+  the report again; the file is not renamed twice.
 
-- Any file assigned to a video is eligible for normal tag-generating renames after full-hash verification, whatever its assessment. Tagging unreviewed, superseded, and rejected files too makes them easy to find again, for example to move or delete them after review. Explicit filename restoration is a separate action described below.
-- Identify both the video and the particular file through an identity tag.
-- Support resolution and codec labels, including the accepted display conventions AV1/x265/x264.
-- Add `[vertical]` for vertical video and `[clip]` for clips.
-- Recognize correct existing quality tags rather than duplicating them. Preserve their position in the original filename; do not move them simply to enforce a preferred order.
-- Preserve correct equivalent codec labels, including `[HEVC]`, `[H.265]`, and `[H265]`, rather than replacing them with `[x265]`.
-- Repeated runs must not stack tags or repeatedly change an already-correct name.
-- When a destination filename already exists, warn and skip that file, continuing with the remaining batch. Do not overwrite or automatically add a numeric suffix.
-- Record successful renames according to [Origins and filenames](#origins-and-filenames) and the [reporting sequence](#atomicity-and-connection-failures).
-- Correct recognized descriptive tags when metadata or explicit catalog classification establishes that they are wrong: replace them with the correct supported tag, or remove them when no tag applies. For example, remove `[vertical]` for confirmed landscape footage and `[clip]` when the video is explicitly classified as not a clip. Show all changes in the preview and preserve unrelated filename text.
-- Preserve existing descriptive tags whose correctness cannot be determined, in their original positions, and show a warning. Missing metadata is not evidence that an existing tag is wrong. If conflicting descriptive tags cannot be resolved from the available information, warn and skip renaming that file until the conflict is resolved. Identity tags remain subject to the full-fingerprint verification and ambiguity rules below.
-- Replace a stale identity tag after full-hash verification and video assignment. This never creates ancestry links automatically.
-- If multiple or malformed `vx` tags are present, warn and skip renaming until the user resolves the ambiguity.
-- Preserve an already-valid longer hash prefix rather than shortening it on a subsequent run.
-- If a proposed filename is invalid or excessively long, warn and skip; do not truncate the descriptive name automatically.
-- If technical metadata is missing, do not generate new tags that cannot be determined; preserve uncertain existing tags as described above. An otherwise eligible file can still receive its identity tag.
+| Tag | Interlaced | Displayed size (either orientation, 2% tolerance) |
+|---|---|---|
+| `[360p]` | `[360i]` | 640×360 |
+| `[480p]` | `[480i]` | 854×480, 640×480, 873×480, 655×480 |
+| `[576p]` | `[576i]` | 1024×576, 768×576, 1048×576, 786×576 |
+| `[720p]` | `[720i]` | 1280×720, 960×720 |
+| `[1080p]` | `[1080i]` | 1920×1080, 1440×1080 |
+| `[1440p]` | `[1440i]` | 2560×1440 |
+| `[2160p]` | `[2160i]` | 3840×2160 |
 
-Catalog edits never trigger immediate renaming. Their effects appear only when the user selects a local copy and requests a rename preview.
+The first size of a row also takes cropped widescreen footage: a matching long side with a
+shorter short side (1920×800 is `[1080p]`). No match, or several, means no resolution tag. Codec
+tags are `[AV1]`, `[x264]` (H.264), `[x265]` (HEVC) and `[VP9]`; others get none. `[vertical]`
+marks height greater than width.
 
-For both normal renaming and filename restoration, retain a temporary snapshot of the local file's filesystem identity, byte size, and modification time from full-hash verification. Immediately before each local rename, compare the current attributes with that snapshot. If an attribute changed, the file disappeared, or the check cannot be completed, skip that file and require fresh collection or verification and a newly approved preview. Do not routinely hash unchanged files a second time. The snapshot stays in collector memory and is not stored in the catalog.
+**Restore name…** renames a file back to a name from its rename history, the same way.
+**Trash rejected…** refreshes the list, then moves the files the catalog now rejects to the
+system trash, after confirmation, skipping any that changed since they were hashed. The catalog
+keeps their records.
 
-Before a normal rename, also recheck the catalog values used for eligibility and the proposed tags, including video assignment, clip classification, and relevant technical metadata. Assessment changes do not invalidate a normal rename preview. A change invalidates that file's preview; recalculate it and require confirmation before proceeding. For restoration, recheck that the file record and selected historical filename are still valid; assessment changes alone do not block restoration. If the server cannot confirm the relevant state, do not perform the local rename.
+## Comparing and playing
 
-These are lightweight checks, not a guarantee against concurrent edits. Changes that preserve all checked filesystem attributes, or occur after the final check, may go undetected. This limitation is accepted for the initial version; mandatory repeat hashing and file locking are not required.
+The collector opens two local copies in an outside viewer, [video-compare] by default. The
+program and its arguments (with `{left}` and `{right}`) are set in Settings; the program is
+started directly, never through a shell. **Play** opens one copy in the system's default
+player, and only files with a video extension.
 
-Newly appended tags are adjacent, without spaces between them, with one separating space after the descriptive name. The identity tag is last, immediately before the extension. Existing correct quality tags and their surrounding text are preserved in place, rather than reformatted to match the appended layout.
+The browser's video and file pages link to `videx-collector://compare?left=12&right=34` and
+`videx-collector://play?file=12`. On Windows the collector registers itself for these links
+(current user, no administrator rights), and a second collector hands a link to the running one.
+A link carries only file numbers: anything else in it is refused. The collector looks for the
+copies among the files in its list, then in its library folders by exact size and either a
+valid identity tag or a known name; the hash cache confirms or excludes a candidate, nothing is
+hashed, and the user picks when several remain unconfirmed.
 
-Example with all tags appended:
-
-```text
-original name [1080p][AV1][vertical][clip][vx-v42-3fa9c1d2].mkv
-```
-
-### Resolution and codec labels
-
-Use a configurable resolution table with these initial values:
-
-| Tag       | Interlaced tag | Standard landscape dimensions                |
-|-----------|----------------|----------------------------------------------|
-| `[360p]`  | `[360i]`       | 640×360                                      |
-| `[480p]`  | `[480i]`       | 854×480 or 640×480 (also 873×480, 655×480)   |
-| `[576p]`  | `[576i]`       | 1024×576 or 768×576 (also 1048×576, 786×576) |
-| `[720p]`  | `[720i]`       | 1280×720 or 960×720                          |
-| `[1080p]` | `[1080i]`      | 1920×1080 or 1440×1080                       |
-| `[1440p]` | `[1440i]`      | 2560×1440                                    |
-| `[2160p]` | `[2160i]`      | 3840×2160                                    |
-
-Resolution matching is orientation-independent and uses the recorded width and height, which already account for display proportions and orientation as described under File and fingerprint. Swapped dimensions match the same bucket. Add `[vertical]` when height exceeds width, independently of whether a resolution bucket matches; square footage is not vertical. A standard-size match allows 2% tolerance per dimension relative to the table entry.
-
-For cropped widescreen footage, also accept a long side matching a widescreen entry within the same tolerance when the remaining side is shorter than its standard short side. For example, 1920×800 receives `[1080p]`. Apply this shortcut only to the widescreen entries (the first size in each row), not the other alternatives.
-
-The 480 and 576 entries are NTSC and PAL standard definition after pixel aspect ratio is applied. The 704-pixel-wide picture, or 720-pixel-wide footage with the generic MPEG or NTSC DV ratios, displays as 854×480 or 1024×576 for 16:9 and 640×480 or 768×576 for 4:3. 720-pixel-wide footage with the broadcast (ITU) ratios, or PAL DV's, keeps the padding columns around that picture and displays about 873×480 or 655×480, and about 1048×576 or 786×576. Footage that carries no pixel aspect ratio and so displays at 720×480 or 720×576 matches no entry.
-
-Only generate a resolution tag when the matching rules identify one bucket. If no bucket fits or the result is ambiguous, do not generate one; never fall back to a raw-dimensions tag such as `[1080x1080]`. Existing tags follow the correction and uncertainty rules above. Exact dimensions remain in the catalog.
-
-The resolution tag also states the scan type: progressive footage gets the bucket's tag, and interlaced footage gets its interlaced tag, for example `[1080i]` for interlaced 1920×1080. In a configured table, a bucket's interlaced tag defaults to its tag with a final `p` replaced by `i`; a bucket can name another one or none, and interlaced footage in a bucket without one gets no resolution tag. Both forms are recognized as existing resolution tags, so a `[1080p]` tag on confirmed interlaced footage is corrected to `[1080i]` and the reverse. Do not generate a resolution tag when scan type or dimensions are unknown; preserve an existing one with a warning. Retain other applicable tags.
-
-Use these labels when adding a new codec tag:
-
-| Detected codec   | New tag        |
-|------------------|----------------|
-| AV1              | `[AV1]`        |
-| H.264 / AVC      | `[x264]`       |
-| H.265 / HEVC     | `[x265]`       |
-| VP9              | `[VP9]`        |
-| Other or unknown | Omit initially |
-
-The x264/x265 labels are naming conventions, not claims about which encoder produced the file. Preserve correct existing equivalent codec tags rather than normalizing them. Resolution and codec tags describe properties, not visual quality; they do not establish whether a file was upscaled or how well it was compressed.
-
-### Restore previous filename
-
-Provide an explicit restoration action:
-
-1. Select the local copy and verify its full hash. After a session ends, selecting the file again is required because paths are not stored.
-2. Choose a previous filename from that file's recorded rename history.
-3. Preview and confirm the restoration.
-4. If the destination name is occupied or invalid, warn and skip without overwriting.
-5. Report and record the successful restoration using the same [reporting sequence](#atomicity-and-connection-failures) and [retention rules](#origins-and-filenames) as a normal rename.
-
-Restoration is allowed regardless of current assessment status, including rejected or superseded. It restores the chosen historical name rather than regenerating tags, and unlike a normal rename does not require video assignment.
-
-### Removing rejected files
-
-The collector can move selected local copies of rejected files to the system trash (the Recycle Bin on Windows), so cleaning up after review does not require finding each file by hand:
-
-1. Only files hashed and saved in the current collector session are considered.
-2. Ask the catalog for each file's current assessment; only files that are rejected now are offered.
-3. List them and require confirmation.
-4. Immediately before moving each file, compare its filesystem identity, size, and modification time with the snapshot from hashing; skip a file that changed or disappeared.
-5. Move it to the trash, never delete it permanently.
-
-This is a local action only. Nothing is reported to the server: the catalog keeps the file record, its rejected assessment, and its history, as for any file deleted from disk.
-
-## Comparing local copies
-
-Choosing between versions of a video often means watching them side by side. Videx does not play video itself: the collector starts an external comparison viewer, such as [video-compare](https://github.com/pixop/video-compare), with two local copies. Nothing in a comparison changes the catalog or any file; the decision is made afterwards with the usual assessment actions.
-
-- **Compare command.** Collector settings hold the viewer program and its arguments. The program defaults to `video-compare` found on the system path, and the arguments to `{left} {right}`. Arguments are split like a command line, with double quotes keeping spaces together; every `{left}` and `{right}` is replaced by one local path, and both must appear. The program is started directly, never through a shell, so any viewer taking two paths on its command line works.
-- **Viewer window.** On Windows, the collector notes where the viewer's window is, and whether it is maximized or full screen, while a viewer it started runs. Each new viewer's window is moved to the last such position as soon as it appears, keeping the size the viewer chose and shifting it only as far as needed to stay inside that display's work area, then maximized again, or made full screen again by sending it Alt+Enter, the key video-compare and many players use; a viewer that does not go full screen stays a normal window on that display. Full screen means a window that is not maximized and covers its whole display. For a second after a window is placed, its position is not noted, and a normal window moved meanwhile, as by a change of display scaling, is put back, up to three moves in all. A window the viewer opened maximized or full screen itself is left as it is, and a minimized window keeps its last position. When the display is no longer connected, the window stays where the viewer put it. Only the started process's own visible top-level window is followed, for up to 15 seconds until it appears; a viewer started through a launcher is left alone. The position is kept in the collector's settings on this computer and overrides any display the viewer's own arguments choose. Elsewhere the viewer places its window itself.
-- **From the collector list.** Select exactly two files and choose Compare. The first in list order is shown on the left. The files need not have been collected.
-- **From the catalog.** The Compare panel on a video page offers, for each unreviewed file, a link to watch it beside each accepted file, or beside the other unreviewed files when none is accepted. On an unidentified file's page, each suggested video offers a link to watch the file beside each of that video's accepted files, or beside its unreviewed files when none is accepted, with the video's file on the left. Rejected and superseded files are never offered, since their copies are often deleted; suggested provisional records offer none, since they rarely have a local copy. The link has the form `videx-collector://compare?left=12&right=34`: it carries only catalog file numbers, never paths. On Windows, the collector registers itself as the handler for these links from its settings, for the current user only and without administrator rights. A click reaches the running collector, or starts one.
-- **Order.** The Compare panel lists the accepted files first, then the unreviewed ones best first, in the order the "Easy call" score picks a video's best and worst file: most pixels, then highest bitrate, regardless of codec. A file of unknown resolution comes after every file of known resolution, one of unknown bitrate after the others of its resolution, and ties go to the lower file number. The order suggests nothing on its own: a higher bitrate in another codec may not look better.
-- **Duration check.** The Compare panel flags an unreviewed file whose duration differs by more than 2 seconds from every file it is compared with (the accepted files, or the other unreviewed ones when none is accepted), saying how much shorter or longer it is than the closest one. Encodes and remuxes of the same cut agree to well within a second, so a larger difference usually means a truncated download, a different cut, or a frame-rate conversion. This is stricter than the possible-match tolerance, which only asks whether two files show the same video. Files without a known duration are not judged, and the flag decides nothing.
-- **Codec check.** Likewise, the Compare panel flags an unreviewed file whose video codec matches none of the files it is compared with, naming the codec each of them uses. A different codec means a separate encode rather than a remux, so bitrate and size (the ▲ marks) say little about relative quality; judge by eye. Codecs are compared case-insensitively, files without a known codec are not judged, and the flag decides nothing.
-- **Scan check.** The same goes for scan type: an unreviewed file that is interlaced where every file it is compared with is progressive, or the other way round, is flagged with what each of them is. One copy may have been deinterlaced or come from a different source, so motion is worth watching side by side. Files with an unknown scan type are not judged, and the flag decides nothing.
-
-Paths are not stored, so each request from the catalog looks for the two local copies again:
-
-1. A file in the collector's current list that was saved as, or exactly matched, that catalog file, and whose filesystem snapshot still matches, is used directly.
-2. Otherwise the collector reads the file record from the server and lists the library folders configured in its settings, including subfolders, without reading any file's contents. A candidate is a video file with exactly the record's byte size whose name either carries a valid identity tag with a hash prefix that starts the record's full hash, or equals one of the record's encountered filenames, ignoring letter case. The video number in the tag is ignored, since a video merge can leave it stale.
-3. When the [hash cache](#identification-workflow) knows a candidate as it is now, its fingerprint decides: an equal hash confirms the candidate and a different hash excludes it. Other candidates are unconfirmed; comparing never hashes a file, because watching changes nothing.
-4. The best candidate is used: confirmed before unconfirmed, then a tag match before a filename match. Confirmed candidates share the same bytes, so any of them will do; when several unconfirmed ones are equally good, the user chooses among them. When none is found, the user may select the file; a size that differs from the record is shown before it is used.
-
-The collector says when it uses an unconfirmed match, so a decision is not mistaken for one made on verified bytes.
-
-A link is handled at once, even while the collector is collecting or doing other work: the lookup runs beside that work without pausing, cancelling, or unlocking it, and reports on a line of its own, separate from the work's progress. Only one lookup runs at a time; a newer link replaces one still searching, and the user can stop a search without touching the work.
-
-Any web page can open such a link. The collector accepts only two different positive file numbers from it, never a program, argument, or path, and the only thing it starts is the configured viewer. A lookup reads two file records and lists folders; it saves, renames, moves, and reports nothing. The folder list and every lookup stay on the collector's computer. Found paths are not remembered between requests, and folders are not watched or indexed.
-
-## Playing a local copy
-
-Recognizing a file often means watching some of it, with seeking, sound, and full screen, rather than comparing frames. The collector does not play video itself either: it opens one local copy in the system's default program for the file's type, such as VLC or MPC-HC, so nothing needs to be configured. The comparison viewer is not used, since it needs two files.
-
-- **From the collector list.** Select one file and choose Play.
-- **From the catalog.** Every file page has a Play link of the form `videx-collector://play?file=12`, handled like a compare link: the collector accepts only one positive file number from it, then finds the local copy the same way, in its list, then in the library folders, then by asking, with the same note when the copy is not confirmed by hash.
-- **Only video files.** Whatever the system opens other file types with may run them, so the collector plays only a file whose name has one of the video extensions it collects, whether it was found or selected; anything else is refused with a message.
-
-Playing changes nothing in the catalog or on disk.
+[video-compare]: https://github.com/pixop/video-compare
 
 ## Catalog views
 
-The catalog should support:
+- **Home**: counts of what needs attention, and the newest unidentified files.
+- **Videos**: search, filters (no files, nothing kept, needs upgrade, unreviewed, files to
+  compare, clips without a source), sorting, and a compare queue that starts with the easiest
+  calls (the largest gap in pixels or same-codec bitrate between a video's best and worst
+  files).
+- **A video**: its links both ways, and its files side by side, best first, with the largest
+  values marked and an unreviewed file flagged when its duration (by more than 2 s), codec or
+  scan type differs from all it is compared with.
+- **Files**: search and one view per assessment, plus unidentified; bulk assignment and
+  assessment.
+- **A file**: everything recorded about it, suggested videos when unassigned, and the edits.
 
-- Browsing videos and their file variants, origins, assessments, and ancestry.
-- An Unidentified view for saved files not yet assigned to a video.
-- Recognizing previously rejected files and seeing their notes and flaws.
-- Finding needs-upgrade files together with their flaws and known sources.
-- Finding clips with unknown sources and inspecting known source videos.
+## Not in Videx
 
-Exact screens, filters, and additional views remain to be designed.
+Folder watching, a disk inventory, playback, encoding or downloading, metadata imports, user
+accounts, structured audio or subtitle tracks, an offline queue, and application-level backups.
+Provisional (hand-entered) file records, fingerprint correction and file merging were removed
+in 0.14; existing hand-entered records are kept and shown, but not created.

@@ -15,20 +15,15 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/app
 WORKDIR /src
 
-# Third-party dependencies first, so source edits do not invalidate this layer. Every workspace
-# member's pyproject.toml is needed for uv to check the lockfile.
-COPY pyproject.toml uv.lock ./
-COPY packages/contracts/pyproject.toml packages/contracts/
-COPY packages/server/pyproject.toml packages/server/
-COPY packages/collector/pyproject.toml packages/collector/
+# Third-party dependencies first, so source edits do not invalidate this layer.
+COPY pyproject.toml uv.lock README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-install-workspace --package videx-server
+    uv sync --locked --no-dev --extra server --no-install-project
 
-# The server and contracts packages, installed (not editable) into /app.
-COPY packages/contracts packages/contracts
-COPY packages/server packages/server
+# The package itself, installed (not editable) into /app; the collector extra is left out.
+COPY src src
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-editable --package videx-server
+    uv sync --locked --no-dev --extra server --no-editable
 
 # ---------------------------------------------------------------- runtime
 FROM python:${PYTHON_VERSION}-slim

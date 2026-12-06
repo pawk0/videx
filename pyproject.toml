@@ -1,17 +1,36 @@
 [project]
-name = "videx-workspace"
-version = "0.13.0"
-description = "Development workspace for the Videx server, collector, and shared contracts."
+name = "videx"
+version = "0.14.0"
+description = "Personal video catalog: a catalog server and a desktop collector."
 readme = "README.md"
 requires-python = ">=3.15"
-dependencies = [
-    "videx-contracts",
-    "videx-server",
-    "videx-collector",
+dependencies = ["pydantic>=2.11"]
+
+[project.optional-dependencies]
+server = [
+    "fastapi>=0.120",
+    "uvicorn>=0.37",
+    "sqlalchemy>=2.0",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.20",
+    "rapidfuzz>=3.9",
 ]
+collector = [
+    "pyside6-essentials>=6.12",
+    "httpx>=0.28",
+    "blake3>=1.0",
+    "keyring>=25",
+]
+
+[project.scripts]
+videx-server = "videx.server.app:main"
+
+[project.gui-scripts]
+videx-collector = "videx.collector.app:main"
 
 [dependency-groups]
 dev = [
+    "videx[server,collector]",
     "pytest>=8",
     "ruff>=0.13",
     "pyrefly>=1.5",
@@ -24,61 +43,71 @@ dev = [
     "zizmor>=1.33",
 ]
 
-[tool.uv]
-package = false
-
-[tool.uv.workspace]
-members = ["packages/*"]
-
-[tool.uv.sources]
-videx-contracts = { workspace = true }
-videx-server = { workspace = true }
-videx-collector = { workspace = true }
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
 
 [tool.ruff]
 target-version = "py315"
 line-length = 100
-src = ["packages/*/src", "packages/*/tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF",
-    "PGH", # pygrep-hooks — PGH004 bans blanket noqa
-    "BLE", # flake8-blind-except — catch-all handlers must carry a reasoned noqa
-    "DTZ", # flake8-datetimez — timezone-aware datetimes
-    "C4", # flake8-comprehensions — efficient collection literals
-    "TID", # flake8-tidy-imports — explicit imports
-    "PTH", # flake8-use-pathlib — modern pathlib instead of os.path
-    "FURB", # refurb — modern Python idioms & refurbishments
-    "RET", # flake8-return — return statement consistency & dead code elimination
-    "N", # pep8-naming — naming convention enforcement
-    "PT", # flake8-pytest-style — pytest assertion & fixture standards
-    "LOG", # flake8-logging — proper logger calls and exception logging
-    "G", # flake8-logging-format — lazy logging string interpolation
-    "ASYNC", # flake8-async — async/await hygiene & event loop blocking checks
-    "PERF", # perflint — performance antipatterns & allocation optimizations
-    "S", # flake8-bandit — security audit & vulnerability checks
+# Broad on purpose: most of this code is written with AI agents, so the linter is the reviewer
+# that never tires. Size and complexity limits keep functions small enough to read in one go;
+# ANN401 and the banned APIs below keep types honest; FBT, ARG, ERA, SLF and T20 catch the
+# usual agent slop (boolean flags, dead parameters, commented-out code, stray prints).
+select = [
+    "E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PGH", "BLE", "DTZ", "C4", "TID", "PTH",
+    "FURB", "RET", "N", "PT", "LOG", "G", "ASYNC", "PERF", "S", "A", "PIE", "RSE", "TRY",
+    "C90",  # mccabe: cyclomatic complexity
+    "PL",   # pylint: branches, returns, arguments, statements, nesting, magic values
+    "ANN",  # annotations everywhere; ANN401 bans Any
+    "FBT",  # boolean positional arguments
+    "ARG",  # unused arguments
+    "ERA",  # commented-out code
+    "T20",  # print
+    "SLF",  # private member access
+    "FIX",  # TODO/FIXME left behind
 ]
 ignore = [
-    "S101", # assert is pytest's idiom and narrows types in source
-    "S603", # flags every subprocess call regardless of input
-    "PT018", # pytest already reports which side of a composite assert failed
-    "N818", # some exceptions are signals, not errors (e.g. HashCancelled)
-    "PERF401", # loops over query results read better than extend/comprehensions
+    "S101",    # assert is pytest's idiom and narrows types in source
+    "S603",    # flags every subprocess call regardless of input
+    "PT018",   # pytest already reports which side of a composite assert failed
+    "TRY003",  # a message at the raise site is clearer than an exception subclass per message
+    "PLR2004", # domain constants (1080, 200, 0.02) read better inline than named once
 ]
 
+[tool.ruff.lint.mccabe]
+max-complexity = 8
+
+[tool.ruff.lint.pylint]
+max-args = 5
+max-branches = 8
+max-returns = 5
+max-statements = 30
+max-nested-blocks = 3
+max-bool-expr = 4
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.Any".msg = "Name the type; validate untyped data at the boundary instead."
+"typing.cast".msg = "Narrow with isinstance or validate with pydantic instead of casting."
+"typing_extensions.Any".msg = "Name the type; validate untyped data at the boundary instead."
+
+[tool.ruff.lint.isort]
+known-first-party = ["videx", "conftest"]
+
 [tool.ruff.lint.per-file-ignores]
-# Pydantic copies mutable field defaults per instance.
-"packages/contracts/src/videx_contracts/api/*.py" = ["RUF012"]
+# Tests may build SQL fixtures, use fake secrets and temporary paths, and take many fixtures.
+"tests/**" = ["ANN", "PLR0913", "FBT", "SLF001", "S105", "S106", "S108", "S608"]
 
 [tool.pyrefly]
-project-includes = ["packages"]
+project-includes = ["src", "tests"]
 python-version = "3.15"
-search-path = ["packages/server/tests", "packages/collector/tests"]
+search-path = ["tests"]
 preset = "strict"
 # Show and fail on warnings too (e.g. deprecated usage), not only errors.
 min-severity = "warn"
 
-# Checks pyright's strict mode had that Pyrefly's strict preset leaves off.
 [tool.pyrefly.errors]
 unknown-variable-type = "error"
 unknown-argument-type = "error"
@@ -94,47 +123,34 @@ unused-type-ignore = "error"
 redundant-cast = "error"
 protected-access = "error"
 
-# Starlette's Request type exposes implicit Any through its generic state parameter; browser
-# routes take Request directly, so only that diagnostic is relaxed, only for that module.
-[[tool.pyrefly.sub-config]]
-matches = "packages/server/src/videx_server/web/routes.py"
-
-[tool.pyrefly.sub-config.errors]
-partially-unknown-type = false
-
 [tool.pytest.ini_options]
-testpaths = ["packages/contracts/tests", "packages/server/tests", "packages/collector/tests"]
+testpaths = ["tests"]
 addopts = ["--import-mode=importlib", "--strict-markers"]
 # A warning fails the test that raised it, so leaks (ResourceWarning) and deprecations
 # surface where they happen instead of in whichever test the garbage collector runs during.
 filterwarnings = ["error"]
-pythonpath = ["packages/server/tests", "packages/collector/tests"]
+pythonpath = ["tests"]
 
 [tool.coverage.run]
 branch = true
-# Directories, not package names: Alembic imports migration scripts under module names of
-# its own, which ``source_pkgs`` would leave out.
-source = ["packages/contracts/src", "packages/server/src", "packages/collector/src"]
+source = ["src"]
 # Paths stay relative so CI can combine the Linux and Windows runs.
 relative_files = true
-
-[tool.coverage.paths]
-source = ["packages/", "packages\\", "*/packages/", "*\\packages\\"]
 
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
 
 [tool.importlinter]
-root_packages = ["videx_contracts", "videx_server", "videx_collector"]
+root_packages = ["videx"]
 
 [[tool.importlinter.contracts]]
-name = "Contracts depend on neither application"
-type = "forbidden"
-source_modules = ["videx_contracts"]
-forbidden_modules = ["videx_server", "videx_collector"]
-
-[[tool.importlinter.contracts]]
-name = "Server and collector are independent"
+name = "Server and collector are independent; shared modules import neither"
 type = "independence"
-modules = ["videx_server", "videx_collector"]
+modules = ["videx.server", "videx.collector"]
+
+[[tool.importlinter.contracts]]
+name = "Shared wire modules import neither application"
+type = "forbidden"
+source_modules = ["videx.wire", "videx.tags"]
+forbidden_modules = ["videx.server", "videx.collector"]

@@ -1,7 +1,0 @@
-{% if choices %}
-<ul>
-  {% for c in choices %}
-  <li><button type="button" class="pick" data-value="{{ c.value.split(' ', 1)[0] if multiple else c.value }}">{{ c.value }} <span class="muted">{{ c.detail }}</span></button></li>
-  {% endfor %}
-</ul>
-{% elif searched %}<p class="muted">No matches.</p>{% endif %}

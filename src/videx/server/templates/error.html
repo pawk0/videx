@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Not done{% endblock %}
+{% block content %}
+<section class="narrow">
+  <h1>Nothing was changed</h1>
+  <p class="error">{{ message }}</p>
+  <p><a href="javascript:history.back()">Go back</a> · <a href="/">Overview</a></p>
+</section>
+{% endblock %}

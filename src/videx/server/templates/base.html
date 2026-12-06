@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Videx{% endblock %} · Videx</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">Videx</a>
+    <nav>
+      <a href="/videos">Videos</a>
+      <a href="/videos?files=to_compare&amp;sort=gap">To compare</a>
+      <a href="/files">Files</a>
+      <a href="/files?view=unidentified">Unidentified</a>
+      <a href="/files?view=needs_upgrade">Needs upgrade</a>
+    </nav>
+    <form method="post" action="/sign-out"><button class="link">Sign out</button></form>
+  </header>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>

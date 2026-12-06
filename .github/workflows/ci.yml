@@ -138,9 +138,8 @@ jobs:
           data="$RUNNER_TEMP/videx-data"
           mkdir "$data"
           openssl rand -base64 36 | tr -d '\n' > "$data/api-key"
-          printf '{"k1": "%s"}\n' "$(openssl rand -base64 32)" > "$data/preview-keys.json"
           sudo chown -R 10001:10001 "$data"
-          sudo chmod 700 "$data" && sudo chmod 600 "$data/api-key" "$data/preview-keys.json"
+          sudo chmod 700 "$data" && sudo chmod 600 "$data/api-key"
           echo "VIDEX_DATA_DIR=$data" >> "$GITHUB_ENV"
       # --wait returns once the image's HEALTHCHECK passes: the server started,
       # migrated a fresh database and answered /healthz.

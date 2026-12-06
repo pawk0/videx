@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Videos{% endblock %}
+{% block content %}
+<h1>Videos</h1>
+<form class="filters">
+  <input type="search" name="q" value="{{ f.q }}" placeholder="Search names">
+  <select name="clip">
+    <option value="">Any kind</option>
+    {% for c in CLIPS + ("missing_source",) %}<option{% if c == f.clip %} selected{% endif %}>{{ c }}</option>{% endfor %}
+  </select>
+  <select name="files">
+    <option value="">Any files</option>
+    {% for key, label in FILTERS.items() %}<option value="{{ key }}"{% if key == f.files %} selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  <select name="sort">
+    {% for key, label in [("", "By number"), ("name", "By name"), ("files", "Most files"), ("gap", "Easiest call first")] %}<option value="{{ key }}"{% if key == f.sort %} selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  <button>Show</button>
+</form>
+{% if f.files == "to_compare" and rows %}
+<p><a class="button" href="/videos/{{ rows[0].video.id }}?queue=1">Compare one by one ›</a>
+  <span class="muted">Easiest call first; a video with nothing left to compare gives way to the next.</span></p>
+{% endif %}
+<p class="muted">{{ total }} videos{% if total > rows | length %}, page {{ f.page }}{% endif %}</p>
+<table>
+  <thead><tr><th>No.</th><th>Name</th><th>Kind</th><th>Source</th><th>Files</th><th title="How far the best file is ahead of the worst: the larger of its pixel and bitrate ratios">Easy call</th></tr></thead>
+  <tbody>
+  {% for row in rows %}{% set v = row.video %}{% set gap = row.gap %}
+  <tr>
+    <td><a href="/videos/{{ v.id }}">v{{ v.id }}</a></td>
+    <td><a href="/videos/{{ v.id }}">{{ v.name }}</a></td>
+    <td>{{ v.clip_classification }}</td>
+    <td>{% if v.source_video_id %}<a href="/videos/{{ v.source_video_id }}">v{{ v.source_video_id }}</a>{% endif %}</td>
+    <td>{% for a, n in row.counts.items() %}<span class="pill a-{{ a }}">{{ n }} {{ a | replace("_", " ") }}</span>{% endfor %}</td>
+    <td>{% if gap %}×{{ "%.1f" | format(gap.score) }} <span class="muted small">#{{ gap.best }} vs #{{ gap.worst }}</span>{% endif %}</td>
+  </tr>
+  {% else %}<tr><td colspan="6" class="muted">No videos match.</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% if total > f.page * 100 %}<p><a href="{{ url('/videos', q=f.q, clip=f.clip, files=f.files, sort=f.sort, page=f.page + 1) }}">Next page ›</a></p>{% endif %}
+
+<details class="panel">
+  <summary>New video</summary>
+  <form method="post" action="/videos" class="grid">
+    <label>Name <input name="name" required></label>
+    <label>Kind <select name="clip">{% for c in CLIPS %}<option>{{ c }}</option>{% endfor %}</select></label>
+    <label>Source video (clips only) <input name="source" placeholder="v12"></label>
+    <label class="full">Notes <textarea name="notes" rows="2"></textarea></label>
+    <button>Create video</button>
+  </form>
+</details>
+{% endblock %}

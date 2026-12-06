@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ VIEWS.get(f.view, "Files") }}{% endblock %}
+{% block content %}
+{% set here = url("/files", view=f.view, q=f.q, video=f.video, sort=f.sort, page=f.page) %}
+<h1>{{ VIEWS.get(f.view, "Files") }}{% if f.video %} of <a href="/videos/{{ f.video }}">v{{ f.video }}</a>{% endif %}</h1>
+<form class="filters">
+  <select name="view">{% for key, label in VIEWS.items() %}<option value="{{ key }}"{% if key == f.view %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+  {% if f.video %}<input type="hidden" name="video" value="{{ f.video }}">{% endif %}
+  <input type="search" name="q" value="{{ f.q }}" placeholder="Search filenames and origins">
+  <select name="sort">
+    {% for key, label in [("", "Oldest first"), ("-id", "Newest first"), ("-size", "Largest"), ("-duration", "Longest"), ("-resolution", "Most pixels")] %}<option value="{{ key }}"{% if key == f.sort %} selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  <button>Show</button>
+</form>
+{% if f.view == "unidentified" and files %}<p><a class="button" href="/files/{{ files[0].id }}?queue=1">Identify one by one ›</a></p>{% endif %}
+<p class="muted">{{ total }} files{% if total > files | length %}, page {{ f.page }}{% endif %}</p>
+
+<form method="post" action="/files/bulk">
+<input type="hidden" name="back" value="{{ here }}">
+<fieldset class="bulk">
+  <legend>Change the ticked files together</legend>
+  <span class="inline"><input name="video" placeholder="v12" size="6" aria-label="Video number"><button name="op" value="assign">Assign to video</button></span>
+  <span class="inline"><input name="name" placeholder="New video name" aria-label="New video name"><button name="op" value="assign_new">Assign to a new video</button></span>
+  <span class="inline"><select name="assessment" aria-label="Assessment">{% for a in ASSESSMENTS %}<option>{{ a }}</option>{% endfor %}</select><button name="op" value="assess">Set assessment</button></span>
+</fieldset>
+<table>
+  <thead><tr><th></th><th>File</th><th>Filename</th><th>Video</th><th>Assessment</th><th>Resolution</th><th>Codec</th><th>Duration</th><th>Size</th><th>Flaws</th>{% if sources %}<th>Sources</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for file in files %}
+  <tr class="a-{{ file.assessment }}">
+    <td><input type="checkbox" name="file" value="{{ file.id }}" aria-label="#{{ file.id }}"></td>
+    <td><a href="/files/{{ file.id }}">#{{ file.id }}</a></td>
+    <td class="wrap">{{ names.get(file.id, "") }}</td>
+    <td>{% if file.video_id %}<a href="/videos/{{ file.video_id }}">v{{ file.video_id }} {{ videos[file.video_id].name }}</a>{% else %}<span class="muted">unidentified</span>{% endif %}</td>
+    <td>{{ file.assessment | replace("_", " ") }}</td>
+    <td>{% if file.width %}{{ file.width }}×{{ file.height }}{% endif %}</td>
+    <td>{{ file.video_codec or "" }}</td>
+    <td>{{ duration(file.duration_us) }}</td>
+    <td class="nowrap">{{ size(file.byte_size) }}</td>
+    <td class="wrap">{{ file.flaws or "" }}</td>
+    {% if sources %}<td>{% for p in sources[file.id] %}<a href="/files/{{ p }}">#{{ p }}</a> {% endfor %}</td>{% endif %}
+  </tr>
+  {% else %}<tr><td colspan="11" class="muted">No files match.</td></tr>{% endfor %}
+  </tbody>
+</table>
+</form>
+{% if total > f.page * 100 %}<p><a href="{{ url('/files', view=f.view, q=f.q, video=f.video, sort=f.sort, page=f.page + 1) }}">Next page ›</a></p>{% endif %}
+{% endblock %}

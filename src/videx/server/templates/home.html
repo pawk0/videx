@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<h1>Overview</h1>
+<p class="muted">{{ counts.videos }} videos · {{ counts.files }} files</p>
+<div class="tiles">
+  {% for href, count, label, hint in [
+    ("/files?view=unidentified", counts.unidentified, "Unidentified", "Collected files not yet assigned to a video."),
+    ("/files?view=unreviewed", counts.unreviewed, "Unreviewed", "Files nobody has assessed yet."),
+    ("/videos?files=to_compare&sort=gap", counts.to_compare, "To compare", "Videos with unreviewed files to weigh against the others."),
+    ("/files?view=needs_upgrade", counts.needs_upgrade, "Needs upgrade", "Kept for now; a better copy is wanted."),
+    ("/videos?clip=missing_source", counts.no_source, "Clips without source", "Clips whose source video is not recorded."),
+  ] %}
+  <a class="tile{% if count %} pending{% endif %}" href="{{ href }}">
+    <span class="count">{{ count }}</span><span class="label">{{ label }}</span><span class="muted small">{{ hint }}</span>
+  </a>
+  {% endfor %}
+</div>
+<h2>Latest unidentified files</h2>
+<table>
+  <thead><tr><th>File</th><th>Filename</th><th>Resolution</th><th>Duration</th><th>Size</th></tr></thead>
+  <tbody>
+  {% for f in recent %}
+  <tr>
+    <td><a href="/files/{{ f.id }}?queue=1">#{{ f.id }}</a></td>
+    <td class="wrap">{{ names.get(f.id, "—") }}</td>
+    <td>{% if f.width %}{{ f.width }}×{{ f.height }}{% endif %}</td>
+    <td>{{ duration(f.duration_us) }}</td>
+    <td class="nowrap">{{ size(f.byte_size) }}</td>
+  </tr>
+  {% else %}<tr><td colspan="5" class="muted">Every file is assigned to a video.</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% endblock %}

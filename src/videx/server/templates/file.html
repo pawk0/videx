@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% block title %}File #{{ file.id }}{% endblock %}
+{% macro decide(file, video_id, accepted, unreviewed, back) -%}
+<div class="decide">
+  <form method="post" action="/files/{{ file.id }}/assign"><input type="hidden" name="video" value="{{ video_id }}"><input type="hidden" name="back" value="{{ back }}"><button class="small">Assign</button></form>
+  {% for old in accepted %}
+  <form method="post" action="/files/{{ file.id }}/assign"><input type="hidden" name="video" value="{{ video_id }}"><input type="hidden" name="replace" value="{{ old }}"><input type="hidden" name="back" value="{{ back }}">
+    <button class="small plain">Assign &amp; keep, reject #{{ old }}…</button></form>
+  {% else %}{% if unreviewed %}
+  <form method="post" action="/files/{{ file.id }}/decide"><input type="hidden" name="video" value="{{ video_id }}"><input type="hidden" name="assessment" value="kept"><input type="hidden" name="back" value="{{ back }}">
+    {% for u in unreviewed %}<input type="hidden" name="reject" value="{{ u }}">{% endfor %}
+    <button class="small plain">Assign &amp; keep, reject {{ "#%d" % unreviewed[0] if unreviewed | length == 1 else "the others" }}</button></form>
+  {% endif %}{% endfor %}
+  {% for assessment, label in [("kept", "Assign & keep"), ("rejected", "Assign & reject")] %}
+  <form method="post" action="/files/{{ file.id }}/decide"><input type="hidden" name="video" value="{{ video_id }}"><input type="hidden" name="assessment" value="{{ assessment }}"><input type="hidden" name="back" value="{{ back }}">
+    <button class="small plain">{{ label }}</button></form>
+  {% endfor %}
+</div>
+{%- endmacro %}
+{% block content %}
+{% set back = url("/files/" ~ file.id, queue=1, at=queue.at) if queue else "/files/" ~ file.id %}
+<h1>File #{{ file.id }}</h1>
+<p>{% if video %}<a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% else %}<span class="muted">Unidentified</span>{% endif %}
+  · <a href="videx-collector://play?file={{ file.id }}" title="Plays the file through the Videx Collector on this computer">▶ Play</a></p>
+<p class="current-name"><code class="wrap">{{ names[0] if names else "No filename recorded" }}</code><br>
+  <span class="muted">{{ duration(file.duration_us) }}{% if file.width %} · {{ file.width }}×{{ file.height }}{% endif %} · {{ size(file.byte_size) }}</span></p>
+
+{% if queue %}
+<nav class="queue panel">
+  <strong>Unidentified · {{ queue.ids | length }} left</strong>
+  {% if queue.previous %}<a href="{{ url('/files/' ~ queue.previous, queue=1) }}">‹ Previous</a>{% endif %}
+  {% if queue.next %}<a href="{{ url('/files/' ~ queue.next, queue=1) }}">Skip ›</a>{% elif not queue.ids %}<span>No more unidentified files.</span>{% endif %}
+  <a href="/files?view=unidentified">The list</a>
+</nav>
+{% endif %}
+{% if done %}
+<div class="note">✓ <a href="/files/{{ done.id }}">#{{ done.id }}</a> is now in <a href="/videos/{{ done.video_id }}">v{{ done.video_id }}</a>, {{ done.assessment | replace("_", " ") }}.
+  <form method="post" action="/files/{{ done.id }}/unassign"><input type="hidden" name="back" value="{{ url('/files/' ~ done.id, queue=1) }}"><button class="small plain">Undo</button></form></div>
+{% endif %}
+
+{% if not video %}
+<section class="panel" id="identify">
+  <h2>Identify this file</h2>
+  {% if suggestions %}
+  <table>
+    <thead><tr><th>Possible match</th><th>Score</th><th>Watch</th><th></th></tr></thead>
+    <tbody>
+    {% for s in suggestions %}
+    <tr>
+      <td class="wrap"><a href="/videos/{{ s.video.id }}">v{{ s.video.id }} {{ s.video.name }}</a></td>
+      <td>{{ s.score }}%{% if s.same_duration %} <span class="muted small">same length</span>{% endif %}</td>
+      <td class="nowrap">{% for other in s.accepted + s.unreviewed %}<a class="small" href="videx-collector://compare?left={{ other }}&amp;right={{ file.id }}">▶ beside #{{ other }}</a><br>{% else %}—{% endfor %}</td>
+      <td>{{ decide(file, s.video.id, s.accepted, s.unreviewed, back) }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small">Suggestions come from similar names and durations: hints, not proof.</p>
+  {% else %}<p class="muted">No likely match.</p>{% endif %}
+  <form class="filters"><input type="hidden" name="queue" value="{{ 1 if queue else '' }}">
+    <input type="search" name="find" value="{{ find }}" placeholder="Find a video by name or number"><button>Find</button></form>
+  {% if find %}
+  <table><tbody>
+    {% for v in found %}<tr><td><a href="/videos/{{ v.id }}">v{{ v.id }} {{ v.name }}</a></td><td>{{ decide(file, v.id, [], [], back) }}</td></tr>
+    {% else %}<tr><td class="muted">No video matches “{{ find }}”.</td></tr>{% endfor %}
+  </tbody></table>
+  {% endif %}
+  <form method="post" action="/files/{{ file.id }}/assign" class="inline"><input type="hidden" name="back" value="{{ back }}">
+    <input name="name" value="{{ names[0].rsplit('.', 1)[0] if names else '' }}" aria-label="New video name" size="40"><button>Assign to a new video</button></form>
+</section>
+{% endif %}
+
+<div class="cols">
+  <section>
+    <h2>Assessment</h2>
+    <form method="post" action="/files/{{ file.id }}/assessment" class="inline"><input type="hidden" name="back" value="{{ back }}">
+      <select name="assessment">{% for a in ASSESSMENTS %}<option{% if a == file.assessment %} selected{% endif %}>{{ a }}</option>{% endfor %}</select><button>Set</button></form>
+    {% if file.flaws %}<h3>Flaws</h3><p class="notes">{{ file.flaws }}</p>{% endif %}
+    {% if file.notes %}<h3>Notes</h3><p class="notes">{{ file.notes }}</p>{% endif %}
+  </section>
+  <section>
+    <h2>Technical</h2>
+    <dl>
+      <dt>BLAKE3</dt><dd><code class="wrap">{{ file.full_hash or "—" }}</code></dd>
+      <dt>Size</dt><dd>{{ "{:,} B".format(file.byte_size) if file.byte_size is not none else "—" }}</dd>
+      <dt>Duration</dt><dd>{{ duration(file.duration_us) }}</dd>
+      <dt>Container</dt><dd>{{ file.container or "—" }}</dd>
+      <dt>Video</dt><dd>{{ file.video_codec or "—" }}{% if file.width %} · {{ file.width }}×{{ file.height }}{% endif %} · {{ file.scan_type or "scan unknown" }}</dd>
+      <dt>Bitrate</dt><dd>{{ bitrate(file.bitrate_bps) }}</dd>
+      <dt>Derivation</dt><dd>{{ file.derivation_type or "—" }}</dd>
+    </dl>
+  </section>
+</div>
+
+<h2>Filenames</h2>
+<ul class="names">{% for n in names %}<li><code>{{ n }}</code></li>{% else %}<li class="muted">None recorded.</li>{% endfor %}</ul>
+<details class="panel"><summary>Add filenames</summary>
+  <form method="post" action="/files/{{ file.id }}/names"><textarea name="names" rows="2" placeholder="One per line"></textarea><button>Add</button></form></details>
+
+<h2 id="origins">Origins</h2>
+<ul>{% for o in origins[file.id] %}<li class="wrap">{% if o.startswith(("http://", "https://")) %}<a href="{{ o }}" rel="noreferrer noopener">{{ o }}</a>{% else %}{{ o }}{% endif %}
+  <a class="small" href="{{ url('/files', q=o) }}">all files</a>
+  <form method="post" action="/files/{{ file.id }}/origins" class="inline"><input type="hidden" name="remove" value="{{ o }}"><button class="small danger">Remove</button></form></li>
+{% else %}<li class="muted">None recorded.</li>{% endfor %}</ul>
+<form method="post" action="/files/{{ file.id }}/origins" class="inline"><input name="add" placeholder="Site, page URL or magnet link" size="50" required><button>Add origin</button></form>
+
+<h2>Parents</h2>
+{% for p in parents %}
+<div class="parent"><a href="/files/{{ p.id }}">#{{ p.id }}</a> · {{ p.assessment | replace("_", " ") }} · {{ first.get(p.id, "") }}
+  {% if p.flaws %}<br><span class="muted">Its flaws: {{ p.flaws }}</span>{% endif %}
+  {% if origins[p.id] %}<br><span class="muted">Its origins: {{ origins[p.id] | join(", ") }}</span>{% endif %}</div>
+{% else %}<p class="muted">No known parent.</p>{% endfor %}
+{% if children %}
+<h2>Derived files</h2>
+<ul>{% for c in children %}<li><a href="/files/{{ c.id }}">#{{ c.id }}</a> · {{ c.derivation_type }} · {{ c.assessment | replace("_", " ") }} · {{ first.get(c.id, "") }}</li>{% endfor %}</ul>
+{% endif %}
+{% if history %}
+<h2>Renames</h2>
+<table><thead><tr><th>When</th><th>From</th><th>To</th></tr></thead><tbody>
+  {% for e in history %}<tr><td class="nowrap">{{ when(e.completed_at) }}</td><td class="wrap"><code>{{ e.previous_filename }}</code></td><td class="wrap"><code>{{ e.new_filename }}</code></td></tr>{% endfor %}
+</tbody></table>
+{% endif %}
+
+<div class="actions">
+  {% if siblings %}
+  <form method="post" action="/actions/replace" class="panel"><input type="hidden" name="subject" value="{{ file.id }}"><input type="hidden" name="back" value="/files/{{ file.id }}">
+    <label>Replace this file with <select name="other">{% for s in siblings %}<option value="{{ s.id }}">#{{ s.id }} · {{ s.assessment | replace("_", " ") }} · {{ first.get(s.id, "") }}</option>{% endfor %}</select></label>
+    <button>Preview</button></form>
+  {% endif %}
+  {% if file.derivation_type == "reencode" and parents | length == 1 %}
+  <form method="post" action="/actions/keep-encode" class="panel"><input type="hidden" name="subject" value="{{ file.id }}"><input type="hidden" name="back" value="/files/{{ file.id }}">
+    <p>Keep this encode and mark its source #{{ parents[0].id }} superseded.</p><button>Preview</button></form>
+  {% endif %}
+</div>
+
+<details class="panel"><summary>Edit file</summary>
+  <form method="post" action="/files/{{ file.id }}/edit" class="grid">
+    <label>Video <input name="video" value="{{ 'v%d' % file.video_id if file.video_id else '' }}" placeholder="v12"></label>
+    <label>Derivation <select name="derivation"><option value="">none</option>{% for d in DERIVATIONS %}<option{% if d == file.derivation_type %} selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
+    <label>Parent files <input name="parents" value="{% for p in parents %}#{{ p.id }} {% endfor %}" placeholder="#12, #15"></label>
+    <label>Duration (µs) <input type="number" name="duration_us" min="0" value="{{ file.duration_us if file.duration_us is not none else '' }}"></label>
+    <label>Container <input name="container" value="{{ file.container or '' }}"></label>
+    <label>Bitrate (bit/s) <input type="number" name="bitrate_bps" min="1" value="{{ file.bitrate_bps or '' }}"></label>
+    <label>Codec <input name="video_codec" value="{{ file.video_codec or '' }}"></label>
+    <label>Width <input type="number" name="width" min="1" value="{{ file.width or '' }}"></label>
+    <label>Height <input type="number" name="height" min="1" value="{{ file.height or '' }}"></label>
+    <label>Scan <select name="scan_type"><option value="">unknown</option>{% for s in ["progressive", "interlaced"] %}<option{% if s == file.scan_type %} selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
+    <label class="full">Notes <textarea name="notes" rows="3">{{ file.notes or "" }}</textarea></label>
+    <label class="full">Flaws <textarea name="flaws" rows="2">{{ file.flaws or "" }}</textarea></label>
+    <button>Save</button>
+  </form></details>
+<details class="panel"><summary>Delete record</summary>
+  <form method="post" action="/files/{{ file.id }}/delete"><p>Removes the catalog record, its names, origins and rename history; never the file on disk. A file that is a parent of another cannot be deleted.</p>
+    <button class="danger">Delete #{{ file.id }}</button></form></details>
+{% endblock %}
