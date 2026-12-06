@@ -75,7 +75,8 @@ dd { margin: 0; }
 .narrow { max-width: 460px; margin: 3rem auto; }
 .narrow form { display: flex; flex-direction: column; gap: .8rem; }
 .narrow label { display: flex; flex-direction: column; gap: .3rem; }
-ul.names { columns: 2 320px; }
+ul.names { columns: 2 320px; column-gap: 3rem; }
+ul.names > li { break-inside: avoid; overflow-wrap: anywhere; }
 pre { background: var(--panel); border: 1px solid var(--line); padding: .6rem; overflow: auto; font-size: .85rem; }
 fieldset { border: 1px solid var(--line); border-radius: 6px; margin: .6rem 0; }
 .confirm { margin-top: 1.5rem; display: flex; gap: 1rem; align-items: center; }
