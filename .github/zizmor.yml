@@ -1,0 +1,7 @@
+# zizmor finds this file next to the workflows when run on .github (CI's lint job).
+rules:
+  # Asks for "$/..." instead of "./..." for the composite setup action. Every workflow checks out
+  # this repository at the triggering commit before using it, so "./" already names our own
+  # action; actionlint does not know the "$/" form yet.
+  self-repository:
+    disable: true

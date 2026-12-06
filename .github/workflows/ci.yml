@@ -34,6 +34,20 @@ jobs:
         run: uv run --no-sync lint-imports
       - name: Pyrefly
         run: uv run --no-sync pyrefly check
+      # .github itself: zizmor audits security (unpinned or vulnerable actions, template
+      # injection, credential exposure); actionlint checks correctness (expression types,
+      # action inputs, shellcheck on run scripts). The token lets zizmor check that pinned
+      # SHAs belong to their actions and have no known advisories.
+      - name: Zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-sync zizmor --format=github --strict-collection .github
+      # Dependabot does not bump images used this way; update the tag and digest together.
+      - name: Actionlint
+        run: >-
+          docker run --rm --volume "$PWD:/repo:ro" --workdir /repo
+          rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color
 
   test:
     name: Tests (${{ matrix.os }})
@@ -58,6 +72,8 @@ jobs:
       - name: Pyrefly (Windows)
         if: runner.os == 'Windows'
         run: uv run --no-sync pyrefly check
+      # pytest-github-actions-annotate-failures turns each failure into an annotation on the
+      # PR and the run summary, so a failure does not have to be found in the log.
       - name: Pytest
         run: uv run --no-sync pytest -ra --cov --cov-report=
       # Each OS runs code the other skips (sys.platform branches); the coverage job combines them.
@@ -104,6 +120,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Dependabot cannot bump the templated base image (python:${PYTHON_VERSION}-slim), so
+      # make sure the image is built with the Python the tests ran on.
+      - name: Dockerfile Python matches .python-version
+        run: |
+          want=$(tr -d '[:space:]' < .python-version)
+          line=$(grep -n '^ARG PYTHON_VERSION=' Dockerfile | cut -d: -f1)
+          got=$(sed -n 's/^ARG PYTHON_VERSION=//p' Dockerfile | tr -d '[:space:]')
+          if [ -z "$line" ] || [ "$want" != "$got" ]; then
+            echo "::error file=Dockerfile,line=${line:-1}::ARG PYTHON_VERSION is '$got' but .python-version is '$want'"
+            exit 1
+          fi
+          echo "Both use Python $want"
       # Same steps as docs/DEPLOYMENT.md "First install", with throwaway keys.
       - name: Prepare data directory
         run: |
