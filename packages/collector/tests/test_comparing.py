@@ -326,8 +326,14 @@ def test_locate_uses_the_list_first_and_reads_records_for_the_rest(tmp_path: Pat
 
 
 def recording_viewer(window: MainWindow, out: Path) -> None:
-    """Configure a 'viewer' that writes the paths it was given to ``out``."""
-    script = "import sys; open(sys.argv[1], 'w').write('\\n'.join(sys.argv[2:]))"
+    """Configure a 'viewer' that writes the paths it was given to ``out``.
+
+    It writes a temporary file and renames it, so ``out`` appears only once complete:
+    a test waiting for it to exist would otherwise read it while it is still empty."""
+    script = (
+        "import os, sys; t = sys.argv[1] + '.tmp'; "
+        "open(t, 'w').write('\\n'.join(sys.argv[2:])); os.replace(t, sys.argv[1])"
+    )
     window.save_compare_settings(
         CompareSettings(sys.executable, f'-c "{script}" "{out}" {{left}} {{right}}', [])
     )
