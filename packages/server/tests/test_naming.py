@@ -152,3 +152,37 @@ def test_missing_metadata_still_gets_identity() -> None:
 def test_no_extension() -> None:
     new, _, _ = name("README")
     assert new == "README [1080p][AV1][vx-v42-3fa9c1d2]"
+
+
+@pytest.mark.parametrize(
+    ("filename", "scan", "expected", "warnings"),
+    [
+        # An unrecognized bracket is part of the descriptive name.
+        (
+            "Movie [extras].mkv",
+            "progressive",
+            "Movie [extras][1080p][AV1][vx-v42-3fa9c1d2].mkv",
+            [],
+        ),
+        # Equal tags of one category collapse to the first.
+        ("Movie [1080p] [1080P].mkv", "progressive", "Movie [1080p][AV1][vx-v42-3fa9c1d2].mkv", []),
+        ("Movie.mkv", None, "Movie [AV1][vx-v42-3fa9c1d2].mkv", ["scan_type_unknown"]),
+        # An identity tag inside the name stays where it is.
+        (
+            "Movie [vx-v42-3fa9c1d2] cut [1080p][AV1].mkv",
+            "progressive",
+            "Movie [vx-v42-3fa9c1d2] cut [1080p][AV1].mkv",
+            [],
+        ),
+        (
+            "Movie [vx-v7-3fa9c1d2] cut.mkv",
+            "progressive",
+            "Movie [vx-v42-3fa9c1d2] cut [1080p][AV1].mkv",
+            ["identity_tag_stale"],
+        ),
+        # Nothing left of the name once a wrong tag goes: the new tags are the whole stem.
+        ("[vertical].mkv", "progressive", "[1080p][AV1][vx-v42-3fa9c1d2].mkv", []),
+    ],
+)
+def test_tag_placement(filename: str, scan: str | None, expected: str, warnings: list[str]) -> None:
+    assert name(filename, scan=scan) == (expected, [], warnings)

@@ -361,3 +361,112 @@ def test_merge_conflict_and_cycle_blocker(api: Api) -> None:
     commit(api, resolved["preview_token"])
     assert api.file(survivor)["notes"] == "A + B"
     assert api.file(survivor)["parent_file_ids"] == []
+
+
+def merge_preview(
+    api: Api,
+    provisional: int,
+    survivor: int,
+    resolutions: list[Any] | None = None,
+    **extra: Any,
+) -> Any:
+    """The raw response, for merges that are rejected as well as planned."""
+    params = {"provisional_file_id": provisional, "survivor_file_id": survivor}
+    return api.send(
+        "POST",
+        "/action-previews",
+        {
+            "action": "merge_provisional",
+            "parameters": {**params, "same_file_confirmed": True, **extra},
+            "resolutions": resolutions or [],
+        },
+    )
+
+
+def test_merge_rejects_records_that_cannot_merge(api: Api) -> None:
+    survivor = api.mutate("POST", "/files", filenames=["s"], fingerprint=fingerprint())["file_id"]
+    provisional = api.mutate("POST", "/files", filenames=["p"])["file_id"]
+    other = api.mutate("POST", "/files", filenames=["o"])["file_id"]
+    cases = [
+        (provisional, provisional, "two different records"),
+        (survivor, provisional, "Only a provisional record"),
+        (provisional, other, "needs a complete fingerprint"),
+    ]
+    for removed, kept, message in cases:
+        response = merge_preview(api, removed, kept)
+        assert error_code(response) == "invalid_action_state", response.text
+        assert message in response.json()["error"]["message"]
+    collection = {"fingerprint": fingerprint(HASH_B), "filename": "p.mkv"}
+    response = merge_preview(api, provisional, survivor, collection=collection)
+    assert error_code(response) == "invalid_action_state"
+    assert "collected fingerprint" in response.json()["error"]["message"]
+
+
+def test_merge_blocked_by_a_contradicting_manual_fingerprint(api: Api) -> None:
+    survivor = api.mutate("POST", "/files", filenames=["s"], fingerprint=fingerprint())["file_id"]
+    provisional = api.mutate(
+        "POST",
+        "/files",
+        filenames=["p"],
+        fingerprint={"hash_algorithm": None, "full_hash": None, "byte_size": 5},
+    )["file_id"]
+    plan = merge_preview(api, provisional, survivor).json()
+    assert plan["status"] == "blocked"
+    assert [b["code"] for b in plan["proposal"]["blockers"]] == ["fingerprint_mismatch"]
+
+
+def test_merge_parent_set_resolutions(api: Api) -> None:
+    survivor = api.mutate("POST", "/files", filenames=["s"], fingerprint=fingerprint())["file_id"]
+    provisional = api.mutate(
+        "POST", "/files", filenames=["p"], derivation_type="reencode", parent_file_ids=[survivor]
+    )["file_id"]
+    blocked = merge_preview(api, provisional, survivor).json()
+    assert [b["code"] for b in blocked["proposal"]["blockers"]] == ["cycle_detected"]
+    key = blocked["proposal"]["parent_sets"][0]["key"]
+    outside = merge_preview(
+        api, provisional, survivor, resolutions=[{"key": key, "choice": "value", "value": [999]}]
+    )
+    assert error_code(outside) == "validation_error"
+    current = merge_preview(
+        api, provisional, survivor, resolutions=[{"key": key, "choice": "current"}]
+    ).json()
+    assert current["status"] == "ready", current
+    assert current["proposal"]["parent_sets"][0]["proposed_parent_file_ids"] == []
+    assert current["proposal"]["parent_sets"][0]["dropped_parent_file_ids"] == [survivor]
+
+
+def test_merge_blocked_by_a_cycle_through_another_record(api: Api) -> None:
+    survivor = api.mutate(
+        "POST", "/files", filenames=["s"], fingerprint=fingerprint(), derivation_type="reencode"
+    )["file_id"]
+    middle = api.mutate(
+        "POST", "/files", filenames=["m"], derivation_type="reencode", parent_file_ids=[survivor]
+    )["file_id"]
+    provisional = api.mutate(
+        "POST", "/files", filenames=["p"], derivation_type="reencode", parent_file_ids=[middle]
+    )["file_id"]
+    plan = merge_preview(api, provisional, survivor).json()
+    assert plan["status"] == "blocked", plan
+    [blocker] = plan["proposal"]["blockers"]
+    assert blocker["code"] == "cycle_detected" and "cycle" in blocker["details"]
+
+
+def test_merge_blocked_by_too_many_parents(api: Api) -> None:
+    first = api.mutate("POST", "/files", filenames=["a"])["file_id"]
+    second = api.mutate("POST", "/files", filenames=["b"])["file_id"]
+    survivor = api.mutate(
+        "POST",
+        "/files",
+        filenames=["s"],
+        fingerprint=fingerprint(),
+        derivation_type="reencode",
+        parent_file_ids=[first],
+    )["file_id"]
+    provisional = api.mutate(
+        "POST", "/files", filenames=["p"], derivation_type="reencode", parent_file_ids=[second]
+    )["file_id"]
+    plan = merge_preview(api, provisional, survivor).json()
+    assert plan["status"] == "blocked", plan
+    [blocker] = plan["proposal"]["blockers"]
+    assert blocker["code"] == "parent_limit_exceeded"
+    assert plan["proposal"]["parent_sets"][0]["proposed_parent_file_ids"] == [first, second]
