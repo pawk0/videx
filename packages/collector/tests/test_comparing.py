@@ -529,6 +529,7 @@ def slow_search(
     tmp_path: Path, collecting: MainWindow, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[SlowSearch]:
     """Link searches in the busy window wait for ``release``."""
+    del collecting  # Requested for the busy window it leaves open.
     fake = SlowSearch(write(tmp_path / "found.mkv", 1))
     monkeypatch.setattr(main_window, "locate", fake)
 

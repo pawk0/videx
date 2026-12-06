@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QMessageBox, QTableWi
 from qt_helpers import make_window, wait_until
 from videx_collector import app
 from videx_collector.batch import CollectJob
+from videx_collector.cache import HashCache
 from videx_collector.client import UncertainOutcome, VidexClient
 from videx_collector.collecting import CollectedFile
 from videx_collector.credentials import KeyStore
@@ -251,7 +252,7 @@ def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
 
 
 class DownClient:
-    def rename_preview(self, request: object) -> object:
+    def rename_preview(self, _request: object) -> object:
         raise UncertainOutcome("down")
 
 
@@ -269,8 +270,6 @@ def test_rename_dialog_applies_worker_results_to_its_own_rows(tmp_path: Path) ->
 
 
 def test_reread_option_reaches_the_collect_job(tmp_path: Path) -> None:
-    from videx_collector.cache import HashCache
-
     assert make_window(tmp_path).reread.isHidden()  # No cache: nothing to re-read.
     cache = HashCache(tmp_path / "cache.sqlite3")
     window = make_window(tmp_path, "ui2.ini", cache)

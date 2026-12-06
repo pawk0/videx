@@ -197,7 +197,6 @@ def file_restorable(
 def identity_hints(
     services: ServicesDep,
     hash_prefix: Annotated[str, Query(pattern=r"^[0-9a-f]{8,64}$")],
-    video_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> JSONResponse:
     with services.database.read() as session:
         return json_response(reads.identity_hints(session, hash_prefix))

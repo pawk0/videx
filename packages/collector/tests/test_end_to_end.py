@@ -268,7 +268,7 @@ def test_error_envelopes_become_api_errors(client: VidexClient) -> None:
 def test_responses_without_an_envelope_fall_back(
     status: int, body: bytes, expected: type[Exception]
 ) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, content=body)
 
     client = VidexClient(
@@ -304,6 +304,7 @@ def test_collect_attaches_confirmed_origin(
 def test_cancelled_collection_leaves_the_file_queued(
     tmp_path: Path, client: VidexClient, inspected: list[str]
 ) -> None:
+    del inspected
     path = tmp_path / "Cancelled.mkv"
     path.write_bytes(b"\x00" * 4096)
     item = collect_one(client, path, cancelled=lambda: True)
@@ -379,7 +380,7 @@ def test_cached_file_is_not_read_again(
     assert first.state == "saved" and not first.from_cache and calls == ["Movie.mkv"]
     assert first.result is not None and first.hashed is not None
 
-    def no_hashing(*args: object, **kwargs: object) -> object:
+    def no_hashing(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("an unchanged file was read again")
 
     monkeypatch.setattr(collecting, "hash_file", no_hashing)

@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from importlib.metadata import PackageNotFoundError, version
 
+import uvicorn
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -77,12 +78,10 @@ def create_app(services: Services | None = None) -> FastAPI:
 
 
 def main() -> None:
-    import uvicorn
-
     try:
         settings = Settings.from_env(os.environ)
     except ConfigError as exc:
-        print(f"videx-server: {exc}", file=sys.stderr)
+        print(f"videx-server: {exc}", file=sys.stderr)  # noqa: T201 — logging is not configured yet
         raise SystemExit(2) from exc
     logging.config.dictConfig(logging_config(settings.log_level, settings.log_file))
     log.info("Videx server %s starting", server_version())

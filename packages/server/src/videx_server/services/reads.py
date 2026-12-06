@@ -18,6 +18,7 @@ from videx_server.db.models import (
     FileOrigin,
     FileParent,
     RenameEvent,
+    UtcMicros,
     Video,
     VideoComponent,
 )
@@ -217,8 +218,6 @@ def list_rename_events(session: Session, file_id: int, page: PageRequest) -> r.P
         micros, event_id = key[0], key[1]
         if type(micros) is not int or not isinstance(event_id, str):
             raise invalid_cursor()
-        from videx_server.db.models import UtcMicros
-
         when = UtcMicros().process_result_value(micros, None)  # pyrefly: ignore[bad-argument-type]
         stmt = stmt.where(
             or_(
@@ -235,8 +234,6 @@ def list_rename_events(session: Session, file_id: int, page: PageRequest) -> r.P
     rows = rows[: page.limit]
     cursor = None
     if has_more and rows:
-        from videx_server.db.models import UtcMicros
-
         last = rows[-1]
         micros_key = UtcMicros().process_bind_param(last.completed_at, None)  # pyrefly: ignore[bad-argument-type]
         cursor = page.next_cursor([micros_key, last.event_id])

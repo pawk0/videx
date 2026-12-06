@@ -318,7 +318,7 @@ def plan_complete(session: Session, params: CompleteFingerprintParams) -> Plan:
 # ---------------------------------------------------------------- merge
 
 
-def plan_merge(
+def plan_merge(  # noqa: C901
     session: Session,
     params: MergeParams,
     resolutions: list[Resolution],

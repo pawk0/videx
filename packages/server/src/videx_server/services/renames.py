@@ -26,7 +26,13 @@ from videx_server.previews.tokens import TokenSigner
 from videx_server.services import queries as q
 from videx_server.services.context import bump
 from videx_server.services.origins import add_filename
-from videx_server.services.plans import Plan, parse_timestamp, stale, verify_preview
+from videx_server.services.plans import (
+    Plan,
+    ensure_current,
+    parse_timestamp,
+    stale,
+    verify_preview,
+)
 from videx_server.services.review import blocked, blockers_json
 
 MIN_PREFIX = 8
@@ -210,8 +216,6 @@ def check_rename(
     claims = verify_preview(signer, token, "rename", now)
     request = RenamePreviewRequest.model_validate(claims["parameters"])
     plan = plan_rename(session, request, naming)
-    from videx_server.services.plans import ensure_current
-
     ensure_current(claims, plan)
     if claims.get("rename") != plan.claims.get("rename"):
         raise stale("rename", ["proposal"])

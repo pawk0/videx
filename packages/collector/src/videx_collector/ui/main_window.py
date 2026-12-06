@@ -167,18 +167,24 @@ def system_trash(path: Path) -> bool:
 TAG_NOTES: dict[str, tuple[str, str]] = {
     "conflicting": (
         "Videx tag out of date",
-        "The [vx-…] tag in the filename does not match this file's catalog record. "
-        "Renaming replaces it.",
+        (
+            "The [vx-…] tag in the filename does not match this file's catalog record. "
+            "Renaming replaces it."
+        ),
     ),
     "ambiguous": (
         "Videx tag unclear",
-        "The filename has several [vx-…] tags, or its tag matches several catalog files. "
-        "Renaming waits until the filename is fixed.",
+        (
+            "The filename has several [vx-…] tags, or its tag matches several catalog files. "
+            "Renaming waits until the filename is fixed."
+        ),
     ),
     "malformed": (
         "Videx tag unreadable",
-        "The filename has a [vx-…] tag that cannot be read. "
-        "Renaming waits until the filename is fixed.",
+        (
+            "The filename has a [vx-…] tag that cannot be read. "
+            "Renaming waits until the filename is fixed."
+        ),
     ),
     "unresolved": (
         "Videx tag unknown",

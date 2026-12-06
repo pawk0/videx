@@ -58,7 +58,7 @@ def _blank(value: str | None) -> bool:
     return value is None or not value.strip()
 
 
-def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:
+def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:  # noqa: C901
     duplicate = q.get_video(session, params.duplicate_video_id)
     survivor = q.get_video(session, params.survivor_video_id)
     if duplicate.id == survivor.id:

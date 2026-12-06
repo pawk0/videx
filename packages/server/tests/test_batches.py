@@ -54,7 +54,7 @@ def test_identification_batch_matches_single_requests_without_scoring_matches(
         {"fingerprint": fingerprint(HASH_C), "filename": "Unrelated.mkv"},
     ]
 
-    def no_matching(session: Any) -> matching.Index:
+    def no_matching(_session: Any) -> matching.Index:
         raise AssertionError("identification must not score possible matches")
 
     # Possible matches are the browser's: identifying never loads the matching index.

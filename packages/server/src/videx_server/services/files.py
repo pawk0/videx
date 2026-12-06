@@ -117,7 +117,7 @@ def create_file(session: Session, command: FileCreate, now: datetime) -> FileRes
     return FileResult(file_id=file.id, revision=file.revision)
 
 
-def edit_file(session: Session, file_id: int, command: FileEdit) -> FileResult:
+def edit_file(session: Session, file_id: int, command: FileEdit) -> FileResult:  # noqa: C901
     file = q.get_file(session, file_id)
     q.check_revision(file, command.expected_revision)
     fields = command.model_fields_set
