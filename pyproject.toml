@@ -62,6 +62,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF",
     "T20", # flake8-print — stray print/pprint calls
     "PLC0415", # import-outside-top-level — imports belong at the top unless a noqa says why
     "C90", # mccabe — function complexity, capped by max-complexity below
+    "ISC004", # implicit string concatenation in a collection — usually a missing comma
 ]
 ignore = [
     "S101", # assert is pytest's idiom and narrows types in source
