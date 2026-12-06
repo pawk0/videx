@@ -644,26 +644,25 @@ def _duration_mismatches(
     return out
 
 
-def _codec_mismatches(
-    unreviewed: list[Any], watch: dict[int, list[int]], by_id: dict[int, Any]
+def _primary_mismatches(
+    field: str, unreviewed: list[Any], watch: dict[int, list[int]], by_id: dict[int, Any]
 ) -> dict[int, str]:
-    """For each unreviewed file whose known video codec differs from that of every file it is
-    watched beside, what those files use instead. Files without a known codec on either side
-    are not judged."""
+    """For each unreviewed file whose known primary-video ``field`` (``video_codec`` or
+    ``scan_type``) differs from that of every file it is watched beside, what those files have
+    instead. Values are compared case-insensitively; files without a known value on either
+    side are not judged."""
 
-    def codec(f: Any) -> str | None:
-        name = f.technical.primary_video.video_codec
-        return name.lower() if name else None
+    def shown(f: Any) -> str | None:
+        value: str | None = getattr(f.technical.primary_video, field)
+        return value or None
 
     out: dict[int, str] = {}
     for f in unreviewed:
-        mine = codec(f)
-        others = [(g, c) for g in watch[f.id] if (c := codec(by_id[g])) is not None]
-        if mine is None or not others or any(c == mine for _, c in others):
+        mine = shown(f)
+        others = [(g, v) for g in watch[f.id] if (v := shown(by_id[g])) is not None]
+        if mine is None or not others or any(v.lower() == mine.lower() for _, v in others):
             continue
-        out[f.id] = ", ".join(
-            f"#{g} is {by_id[g].technical.primary_video.video_codec}" for g, _ in others
-        )
+        out[f.id] = ", ".join(f"#{g} is {v}" for g, v in others)
     return out
 
 
@@ -674,8 +673,9 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
     accepted file, or another unreviewed one. Each file's highest values among those shown are
     listed in ``best``; ties mark every file that shares the value, and a value nobody else has
     to compare with is not marked. ``mismatch`` says how an unreviewed file's duration differs
-    from the files it is compared with, when it differs from all of them; ``codec_mismatch``
-    says what they use instead when its video codec matches none of theirs.
+    from the files it is compared with, when it differs from all of them; ``codec_mismatch`` and
+    ``scan_mismatch`` say what they have instead when its video codec or scan type matches
+    none of theirs.
     """
     accepted = [f for f in video_files if f.assessment in actions.ACCEPTED]
     unreviewed = [f for f in video_files if f.assessment == "unreviewed"]
@@ -712,7 +712,8 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
         "best": best,
         "watch": watch,
         "mismatch": _duration_mismatches(unreviewed, watch, by_id),
-        "codec_mismatch": _codec_mismatches(unreviewed, watch, by_id),
+        "codec_mismatch": _primary_mismatches("video_codec", unreviewed, watch, by_id),
+        "scan_mismatch": _primary_mismatches("scan_type", unreviewed, watch, by_id),
         "names": q.first_filenames(session, (f.id for f in shown)),
     }
 

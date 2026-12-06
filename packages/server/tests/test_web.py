@@ -810,7 +810,7 @@ def test_compare_panel_flags_codecs_unlike_every_file_compared_with(
     sign_in(client)
 
     page = client.get(f"/videos/{video}").text
-    assert "⚠ marks a duration more than 2 seconds away from, or a codec unlike," in page
+    assert "or a codec or scan type unlike, every file it is compared with" in page
     assert flags(video) == {hevc: f"#{kept} is h264"}
 
     # A codec shared with any one of the files compared with is enough.
@@ -819,6 +819,46 @@ def test_compare_panel_flags_codecs_unlike_every_file_compared_with(
     add(two, 7, "hevc")
     av1 = add(two, 8, "av1")
     assert flags(two) == {av1: f"#{old_h264} is h264, #{old_hevc} is hevc"}
+
+
+def test_compare_panel_flags_scan_types_unlike_every_file_compared_with(
+    client: TestClient, api: Api
+) -> None:
+    def add(video: int, n: int, scan: str | None, assessment: str = "unreviewed") -> int:
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            technical=technical(scan=scan),
+            filenames=[f"f{n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    def flags(video: int) -> dict[int, str]:
+        panel = client.get(f"/videos/{video}").text.split('id="compare"', 1)[1]
+        cells = re.findall(r"<th>Scan</th>(.*?)</tr>", panel)[0]
+        ids = [int(i) for i in re.findall(r'<th><a href="/files/(\d+)">', panel)]
+        texts = re.findall(r"<td>(.*?)</td>", cells)
+        return {
+            i: m.group(1)
+            for i, text in zip(ids, texts, strict=True)
+            if (m := re.search(r'class="warn"[^>]*>⚠ ([^<]+)<', text))
+        }
+
+    video = api.mutate("POST", "/videos", name="Scans")["video_id"]
+    kept = add(video, 1, "interlaced", "kept")
+    add(video, 2, "interlaced")
+    progressive = add(video, 3, "progressive")
+    add(video, 4, None)  # Unknown: not judged.
+    sign_in(client)
+    assert flags(video) == {progressive: f"#{kept} is interlaced"}
+
+    # With nothing accepted, unreviewed files are compared with each other, so both sides of a
+    # mismatch are flagged.
+    fresh = api.mutate("POST", "/videos", name="Fresh scans")["video_id"]
+    a, b = add(fresh, 5, "interlaced"), add(fresh, 6, "progressive")
+    assert flags(fresh) == {a: f"#{b} is progressive", b: f"#{a} is interlaced"}
 
 
 def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Api) -> None:
