@@ -60,7 +60,7 @@
 {% set decided = query_url('/videos/' ~ video.id, queue, advance=1) if queue else '/videos/' ~ video.id ~ '#compare' %}
 <section class="panel compare" id="compare">
   <h2>Compare</h2>
-  <p class="muted">{{ "Unreviewed files beside the accepted ones." if compare.accepted else "Unreviewed files, none accepted yet." }} ▲ marks the highest value; higher is not always better, so check before deciding. ⚠ marks a duration more than 2 seconds away from every file it is compared with.</p>
+  <p class="muted">{{ "Unreviewed files beside the accepted ones." if compare.accepted else "Unreviewed files, none accepted yet." }} ▲ marks the highest value; higher is not always better, so check before deciding. ⚠ marks a duration more than 2 seconds away from, or a codec unlike, every file it is compared with.</p>
   <div class="scroll">
   <table>
     <thead><tr><th></th>{% for f in compare.files %}<th><a href="/files/{{ f.id }}">#{{ f.id }}</a> <span class="pill a-{{ f.assessment }}">{{ f.assessment }}</span></th>{% endfor %}</tr></thead>
@@ -69,7 +69,7 @@
       <tr><th>Filename</th>{% for f in compare.files %}<td class="wrap"><code>{{ compare.names[f.id] or "—" }}</code></td>{% endfor %}</tr>
       <tr><th>Resolution</th>{% for f in compare.files %}{% set pv = f.technical.primary_video %}<td class="{{ 'best' if 'pixels' in best[f.id] }}">{% if pv.width %}{{ pv.width }}×{{ pv.height }}{% else %}—{% endif %}{% if 'pixels' in best[f.id] %} ▲{% endif %}</td>{% endfor %}</tr>
       <tr><th>Bitrate</th>{% for f in compare.files %}<td class="{{ 'best' if 'bitrate' in best[f.id] }}">{{ f.technical.bitrate_bps | bitrate }}{% if 'bitrate' in best[f.id] %} ▲{% endif %}</td>{% endfor %}</tr>
-      <tr><th>Codec</th>{% for f in compare.files %}<td>{{ f.technical.primary_video.video_codec or "—" }}</td>{% endfor %}</tr>
+      <tr><th>Codec</th>{% for f in compare.files %}<td>{{ f.technical.primary_video.video_codec or "—" }}{% if f.id in compare.codec_mismatch %} <span class="warn" title="A different codec means a separate encode, not a remux: bitrate and size do not compare across codecs, so judge quality by eye">⚠ {{ compare.codec_mismatch[f.id] }}</span>{% endif %}</td>{% endfor %}</tr>
       <tr><th>Scan</th>{% for f in compare.files %}<td>{{ f.technical.primary_video.scan_type or "unknown" }}</td>{% endfor %}</tr>
       <tr><th>Duration</th>{% for f in compare.files %}<td>{{ f.technical.duration_us | short_duration }}{% if f.id in compare.mismatch %} <span class="warn" title="Encodes of the same cut agree to within a second or two; check for a truncated file or a different cut">⚠ {{ compare.mismatch[f.id] }}</span>{% endif %}</td>{% endfor %}</tr>
       <tr><th>Size</th>{% for f in compare.files %}<td class="{{ 'best' if 'size' in best[f.id] }}">{{ f.fingerprint.byte_size | short_size }}{% if 'size' in best[f.id] %} ▲{% endif %}</td>{% endfor %}</tr>
