@@ -112,13 +112,13 @@ Ordinary edits require `expected_revision` on the owner. An actual change to fie
 | `GET /files/{file_id}/children` | `limit`, `cursor` | Page of direct child `FileSummary` |
 | `GET /files/{file_id}/rename-events` | `limit`, `cursor` | Page of `RenameEvent` |
 | `GET /files/{file_id}/restorable-filenames` | `limit`, `cursor` | Page of `{filename}` |
-| `GET /identity-hints` | `hash_prefix` (8–64 lowercase hex characters); optional `video_id` | `{candidates: FileSummary[], verified: false}` |
+| `GET /identity-hints` | `hash_prefix` (8–64 lowercase hex characters) | `{candidates: FileSummary[], verified: false}` |
 | `POST /identifications` | `fingerprint: Fingerprint`, `filename` | Identification result below; read-only, no receipt |
 | `POST /identification-batches` | `items`: 1–100 `/identifications` bodies | `{items}`: one identification result per item, in order; read-only, no receipt |
 
 All routes in this and subsequent tables have the `/api/v1` prefix. Boolean filters accept `true`/`false`; incompatible filters, such as `video_id` together with `unassigned=true`, return 422. `source_missing=true` means clips without a source, not every video with a null source. `q` searches video names for videos and encountered names for files; it never means an exact byte match.
 
-Pages have `{items: [...], next_cursor: string|null}` with default limit 50 and maximum 200. Use ascending ID order, history order `(completed_at, event_id)`, and case-sensitive lexical order for restorable filenames. Reference order is `(kind, owner_id, occurrence_id)` with null occurrence first. Opaque cursors bind the ordering and filters; invalid/mismatched cursors return `422 invalid_cursor`. Pages are current reads, not a frozen catalog snapshot. Hint candidates are returned in ID order; no candidate is silently selected when multiple hashes share a prefix. Prefix lookup is catalog-wide over every record with a full hash, including hash-only provisional records; `video_id` is context for reporting whether a candidate's assignment matches the tag, never a filter that hides candidates.
+Pages have `{items: [...], next_cursor: string|null}` with default limit 50 and maximum 200. Use ascending ID order, history order `(completed_at, event_id)`, and case-sensitive lexical order for restorable filenames. Reference order is `(kind, owner_id, occurrence_id)` with null occurrence first. Opaque cursors bind the ordering and filters; invalid/mismatched cursors return `422 invalid_cursor`. Pages are current reads, not a frozen catalog snapshot. Hint candidates are returned in ID order; no candidate is silently selected when multiple hashes share a prefix. Prefix lookup is catalog-wide over every record with a full hash, including hash-only provisional records. Each candidate carries its `video_id`, so the caller compares it with the tag's video itself.
 
 Resource shapes:
 
