@@ -345,6 +345,38 @@ class RenamePreviewRequest(Contract):
         return self
 
 
+class RenamePreviewBatchRequest(Contract):
+    """Several rename previews answered from one catalog read (docs/API.md section 8)."""
+
+    items: Annotated[list[RenamePreviewRequest], Field(min_length=1, max_length=MAX_BATCH_ITEMS)]
+
+
+class RenamePreviewBatchPreviewed(Contract):
+    """The envelope ``POST /rename-previews`` would have returned for the item."""
+
+    status: Literal["previewed"]
+    preview: PreviewEnvelope
+
+
+class RenamePreviewBatchFailed(Contract):
+    """The error ``POST /rename-previews`` would have returned for the item."""
+
+    status: Literal["error"]
+    http_status: int
+    error: ErrorBody
+
+
+type RenamePreviewBatchItem = Annotated[
+    RenamePreviewBatchPreviewed | RenamePreviewBatchFailed, Field(discriminator="status")
+]
+
+
+class RenamePreviewBatchResult(Contract):
+    """One outcome per request item, in the same order."""
+
+    items: list[RenamePreviewBatchItem]
+
+
 class TagChange(Contract):
     kind: TagKind
     before: str | None

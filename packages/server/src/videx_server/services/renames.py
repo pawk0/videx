@@ -11,12 +11,18 @@ from sqlalchemy.orm import Session
 
 from videx_contracts.api.previews import (
     Blocker,
+    PreviewEnvelope,
+    RenamePreviewBatchFailed,
+    RenamePreviewBatchItem,
+    RenamePreviewBatchPreviewed,
+    RenamePreviewBatchResult,
     RenamePreviewRequest,
     RenameReport,
     RenameReportResult,
     TagChange,
 )
 from videx_contracts.common import ApiWarning, format_timestamp
+from videx_contracts.errors import ErrorBody
 from videx_contracts.wire import canonical_value
 from videx_server.db.models import File, RenameEvent, Video
 from videx_server.errors import ApiError
@@ -29,6 +35,7 @@ from videx_server.services.origins import add_filename
 from videx_server.services.plans import (
     Plan,
     ensure_current,
+    envelope,
     parse_timestamp,
     stale,
     verify_preview,
@@ -207,6 +214,52 @@ def _rename_plan(
 
 def rename_parameters(request: RenamePreviewRequest) -> JsonValue:
     return canonical_value(request)
+
+
+def preview(
+    session: Session,
+    signer: TokenSigner,
+    naming: NamingConfig,
+    request: RenamePreviewRequest,
+    now: datetime,
+) -> PreviewEnvelope:
+    """The signed preview envelope of ``POST /rename-previews``."""
+    plan = plan_rename(session, request, naming)
+    return envelope(signer, plan, now, rename_parameters(request), [])
+
+
+def preview_many(
+    session: Session,
+    signer: TokenSigner,
+    naming: NamingConfig,
+    requests: list[RenamePreviewRequest],
+    now: datetime,
+) -> RenamePreviewBatchResult:
+    """Preview each request as ``preview`` would, from one read of the catalog.
+
+    The named files and their videos are loaded together first. An item refused with an error
+    (an unknown file, for example) is reported in its place and does not stop the others."""
+    # Held here because the session's identity map keeps loaded objects only weakly.
+    loaded: list[File | Video] = list(
+        session.scalars(select(File).where(File.id.in_({r.file_id for r in requests})))
+    )
+    video_ids = {f.video_id for f in loaded if isinstance(f, File) and f.video_id is not None}
+    if video_ids:
+        loaded.extend(session.scalars(select(Video).where(Video.id.in_(video_ids))))
+    items: list[RenamePreviewBatchItem] = []
+    for request in requests:
+        try:
+            previewed = preview(session, signer, naming, request, now)
+        except ApiError as exc:
+            body = ErrorBody(
+                code=exc.code, message=exc.message, details=exc.details, retryable=exc.retryable
+            )
+            items.append(
+                RenamePreviewBatchFailed(status="error", http_status=exc.status, error=body)
+            )
+        else:
+            items.append(RenamePreviewBatchPreviewed(status="previewed", preview=previewed))
+    return RenamePreviewBatchResult(items=items)
 
 
 def check_rename(

@@ -463,10 +463,21 @@ def rename_preview(body: RawBody, services: ServicesDep) -> JSONResponse:
     request = parse_body(body, p.RenamePreviewRequest)
     now = services.now()
     with services.database.read() as session:
-        plan = renames.plan_rename(session, request, services.settings.naming)
-    return json_response(
-        envelope(services.signer, plan, now, renames.rename_parameters(request), [])
-    )
+        return json_response(
+            renames.preview(session, services.signer, services.settings.naming, request, now)
+        )
+
+
+@router.post("/rename-preview-batches")
+def rename_preview_batch(body: RawBody, services: ServicesDep) -> JSONResponse:
+    request = parse_body(body, p.RenamePreviewBatchRequest)
+    now = services.now()
+    with services.database.read() as session:
+        return json_response(
+            renames.preview_many(
+                session, services.signer, services.settings.naming, request.items, now
+            )
+        )
 
 
 @router.post("/rename-checks")

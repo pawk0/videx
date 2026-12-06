@@ -29,13 +29,13 @@ from PySide6.QtWidgets import (
 )
 
 from videx_collector import links
-from videx_collector.client import ApiError, UncertainOutcome, VidexClient, normalize_base_url
+from videx_collector.client import VidexClient, normalize_base_url
 from videx_collector.comparing import DEFAULT_ARGUMENTS, CompareSettings, compare_argv
 from videx_collector.credentials import KeyStore
 from videx_collector.renaming import (
     RenameItem,
     RenameState,
-    preview_item,
+    preview_items,
     report_pending,
     run_batch,
 )
@@ -559,13 +559,7 @@ class RenameDialog(QDialog):
 
     def _preview(self) -> None:
         def step(items: list[RenameItem], update: Callable[[RenameItem], None]) -> None:
-            for item in items:
-                item.reset()
-                try:
-                    preview_item(self.client, item)
-                except (ApiError, UncertainOutcome) as exc:
-                    item.move_to("failed", str(exc))
-                update(item)
+            preview_items(self.client, items, update)
 
         indexes = [i for i, item in enumerate(self.items) if item.previewable]
         self._start("Fetching previews…", indexes, step, self._previewed)

@@ -258,7 +258,7 @@ def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
 
 
 class DownClient:
-    def rename_preview(self, _request: object) -> object:
+    def rename_previews(self, _requests: object) -> object:
         raise UncertainOutcome("down")
 
 
@@ -276,6 +276,9 @@ def test_rename_dialog_applies_worker_results_to_its_own_rows(tmp_path: Path) ->
 
 
 class ReadyClient:
+    def rename_previews(self, requests: list[RenamePreviewRequest]) -> list[PreviewEnvelope]:
+        return [self.rename_preview(r) for r in requests]
+
     def rename_preview(self, request: RenamePreviewRequest) -> PreviewEnvelope:
         now = datetime(2026, 11, 14, 12, 0, tzinfo=UTC)
         new = request.current_filename.replace(".mkv", " [vx-v1-aaaaaaaa].mkv")
