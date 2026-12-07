@@ -988,12 +988,13 @@ TIMES = chr(0xD7)  # The multiplication sign the gap score is written with.
 def _compare_file(
     api: Api, video: int, n: int, assessment: str = "unreviewed", **measures: Any
 ) -> int:
-    """A file of ``video`` with the given width, height, bitrate and codec."""
+    """A file of ``video`` with the given width, height, bitrate, codec and size (``None`` for
+    an unknown size)."""
     width, height = measures.get("width", 1920), measures.get("height", 1080)
     return api.mutate(
         "POST",
         "/files",
-        fingerprint=fingerprint(f"{n:064x}"),
+        fingerprint=fingerprint(f"{n:064x}", measures.get("size", 1000)),
         technical={
             **technical(codec=measures.get("codec", "hevc"), width=width, height=height),
             "bitrate_bps": measures.get("bitrate", 5_000_000),
@@ -1094,6 +1095,59 @@ def test_compare_list_ranks_easy_calls_first(client: TestClient, api: Api) -> No
     assert f'href="/videos/{sharper}?{queue}"' in ranked
     page = client.get(f"/videos/{sharper}?queue=compare&sort=gap&dir=desc").text
     assert f'href="/videos/{big}?{queue}">Skip' in page
+
+
+def test_compare_list_shows_and_sorts_what_is_left_to_decide(client: TestClient, api: Api) -> None:
+    def video(name: str) -> int:
+        return api.mutate("POST", "/videos", name=name)["video_id"]
+
+    gib = 1024**3
+    pair, many, unknown = video("Pair"), video("Many"), video("Unknown")
+    _compare_file(api, pair, 1, "kept", size=9 * gib)
+    _compare_file(api, pair, 2, size=3 * gib)
+    _compare_file(api, many, 3, "kept", size=gib)
+    _compare_file(api, many, 4, size=gib // 2)
+    _compare_file(api, many, 5, size=gib // 2)
+    _compare_file(api, many, 6, "rejected", size=20 * gib)  # Decided: not counted.
+    _compare_file(api, unknown, 7, "kept")
+    _compare_file(api, unknown, 8, size=None)
+    _compare_file(api, unknown, 9, size=None)
+    sign_in(client)
+
+    listing = client.get("/videos?files=to_compare").text
+    # The first click puts the most left to decide first.
+    assert 'href="/videos?files=to_compare&amp;sort=unreviewed&amp;dir=desc">Unreviewed</a>' in (
+        listing
+    )
+    assert (
+        'href="/videos?files=to_compare&amp;sort=unreviewed_size&amp;dir=desc">Unreviewed size</a>'
+        in listing
+    )
+    rows = {
+        int(m[0]): m[1]
+        for m in re.findall(
+            r'<td><a href="/videos/(\d+)">v\d+</a></td>(.*?)</tr>', listing, re.DOTALL
+        )
+    }
+    assert "<td>1</td>" in rows[pair] and "3.0 GiB" in rows[pair]
+    assert "<td>2</td>" in rows[many] and "1.0 GiB" in rows[many]
+    assert "<td>2</td>" in rows[unknown] and ">2 unknown</span>" in rows[unknown]
+    assert "Unreviewed size" not in client.get("/videos").text
+
+    def order(query: str) -> list[int]:
+        page = client.get(f"/videos?files=to_compare&{query}").text
+        return [int(m) for m in re.findall(r'<td><a href="/videos/(\d+)">v', page)]
+
+    assert order("sort=unreviewed&dir=desc") == [unknown, many, pair]
+    assert order("sort=unreviewed") == [pair, many, unknown]
+    # Unknown sizes sort last either way.
+    assert order("sort=unreviewed_size&dir=desc") == [pair, many, unknown]
+    assert order("sort=unreviewed_size") == [many, pair, unknown]
+    # Going one by one follows the sort.
+    page = client.get(f"/videos/{pair}?queue=compare&sort=unreviewed_size&dir=desc").text
+    assert f'href="/videos/{many}?queue=compare&amp;sort=unreviewed_size&amp;dir=desc">Skip' in (
+        page
+    )
 
 
 def test_compare_queue_keeps_its_order_as_decisions_change_the_easy_call(

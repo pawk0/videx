@@ -118,6 +118,21 @@ class FileGap:
     score: float
 
 
+# What is left to decide on a video: how many unreviewed files it has, and how many bytes they
+# take up (the known sizes only; ``None`` when none is known).
+_UNREVIEWED_COUNT = (
+    select(func.count(File.id))
+    .where(File.video_id == Video.id, File.assessment == "unreviewed")
+    .correlate(Video)
+    .scalar_subquery()
+)
+_UNREVIEWED_SIZE = (
+    select(func.sum(File.byte_size))
+    .where(File.video_id == Video.id, File.assessment == "unreviewed")
+    .correlate(Video)
+    .scalar_subquery()
+)
+
 VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "id": Video.id,
     "name": func.lower(Video.name),
@@ -125,6 +140,8 @@ VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "source": Video.source_video_id,
     "files": _VIDEO_FILE_COUNT,
     "gap": GAP_SCORE,
+    "unreviewed": _UNREVIEWED_COUNT,
+    "unreviewed_size": _UNREVIEWED_SIZE,
 }
 
 
@@ -133,12 +150,6 @@ def _has_file(*conditions: Any) -> Any:
     return exists().where(File.video_id == Video.id, *conditions)
 
 
-_UNREVIEWED_COUNT = (
-    select(func.count(File.id))
-    .where(File.video_id == Video.id, File.assessment == "unreviewed")
-    .correlate(Video)
-    .scalar_subquery()
-)
 # A video with an unreviewed file beside an accepted one, or with several unreviewed files and
 # none accepted yet: a decision to make.
 _TO_COMPARE = and_(
@@ -457,6 +468,34 @@ def assessment_counts(session: Session, video_ids: list[int]) -> dict[int, dict[
         if video_id is not None:
             out[video_id][assessment] = count
     return {v: {a: counts[a] for a in ASSESSMENTS if a in counts} for v, counts in out.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class UnreviewedSize:
+    """The known sizes of a video's unreviewed files added up, and how many are not known."""
+
+    known: int | None
+    unknown: int
+
+
+def unreviewed_sizes(session: Session, video_ids: list[int]) -> dict[int, UnreviewedSize]:
+    """Per video with unreviewed files, what they add up to."""
+    if not video_ids:
+        return {}
+    stmt = (
+        select(
+            File.video_id,
+            func.sum(File.byte_size),
+            func.count(File.id) - func.count(File.byte_size),
+        )
+        .where(File.video_id.in_(video_ids), File.assessment == "unreviewed")
+        .group_by(File.video_id)
+    )
+    return {
+        video_id: UnreviewedSize(known, unknown)
+        for video_id, known, unknown in session.execute(stmt)
+        if video_id is not None
+    }
 
 
 # ---------------------------------------------------------------- origins
