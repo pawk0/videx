@@ -25,7 +25,7 @@
 {{ pager("/videos", params, page, "videos") }}
 
 <table>
-  <thead><tr>{{ sort_th("/videos", params, listing, "id", "No.") }}{{ sort_th("/videos", params, listing, "name", "Name") }}{{ sort_th("/videos", params, listing, "clip", "Clip") }}{{ sort_th("/videos", params, listing, "source", "Source") }}{{ sort_th("/videos", params, listing, "files", "Files") }}<th>Assessments</th>{% if queue %}{{ sort_th("/videos", params, listing, "gap", "Easy call", first="desc", hint="How far the best file is ahead of the worst: the larger of its pixel and bitrate ratios, the bitrate only between files of the same codec. Blank where neither is ahead on both.") }}{% endif %}</tr></thead>
+  <thead><tr>{{ sort_th("/videos", params, listing, "id", "No.") }}{{ sort_th("/videos", params, listing, "name", "Name") }}{{ sort_th("/videos", params, listing, "clip", "Clip") }}{{ sort_th("/videos", params, listing, "source", "Source") }}{{ sort_th("/videos", params, listing, "files", "Files") }}<th>Assessments</th>{% if queue %}{{ sort_th("/videos", params, listing, "unreviewed", "Unreviewed", first="desc", hint="How many of the video's files are unreviewed: the decisions left to make.") }}{{ sort_th("/videos", params, listing, "unreviewed_size", "Unreviewed size", first="desc", hint="What the unreviewed files take up together, the space rejecting them all would free. Sizes not yet known are left out.") }}{{ sort_th("/videos", params, listing, "gap", "Easy call", first="desc", hint="How far the best file is ahead of the worst: the larger of its pixel and bitrate ratios, the bitrate only between files of the same codec. Blank where neither is ahead on both.") }}{% endif %}</tr></thead>
   <tbody>
   {% for v in page.items %}
     <tr>
@@ -35,10 +35,12 @@
       <td>{% if v.source_video_id %}<a href="/videos/{{ v.source_video_id }}">v{{ v.source_video_id }}</a>{% endif %}</td>
       <td>{% set n = counts[v.id].values() | sum %}{% if n %}<a href="/files?video={{ v.id }}">{{ n }}</a>{% else %}<span class="muted">0</span>{% endif %}</td>
       <td>{{ assessment_summary(counts[v.id]) }}</td>
-      {% if queue %}<td>{% set g = gaps.get(v.id) %}{% if g %}<span title="#{{ g.best_id }} against #{{ g.worst_id }}: {{ '%.2f' | format(g.pixels) }}× the pixels, {% if g.bitrate is none %}bitrates not compared (different or unknown codecs){% else %}{{ '%.2f' | format(g.bitrate) }}× the bitrate{% endif %}">×{{ '%.1f' | format(g.score) }}</span> <span class="muted small">#{{ g.best_id }} vs #{{ g.worst_id }}</span>{% endif %}</td>{% endif %}
+      {% if queue %}<td>{{ counts[v.id].get("unreviewed", 0) }}</td>
+      <td class="nowrap">{% set u = unreviewed_sizes.get(v.id) %}{% if u %}{% if u.known is not none %}{{ u.known | short_size }}{% endif %}{% if u.unknown %} <span class="muted small" title="{{ u.unknown }} unreviewed file{{ 's' if u.unknown != 1 }} of unknown size, not counted">{{ '+ ' if u.known is not none }}{{ u.unknown }} unknown</span>{% endif %}{% endif %}</td>
+      <td>{% set g = gaps.get(v.id) %}{% if g %}<span title="#{{ g.best_id }} against #{{ g.worst_id }}: {{ '%.2f' | format(g.pixels) }}× the pixels, {% if g.bitrate is none %}bitrates not compared (different or unknown codecs){% else %}{{ '%.2f' | format(g.bitrate) }}× the bitrate{% endif %}">×{{ '%.1f' | format(g.score) }}</span> <span class="muted small">#{{ g.best_id }} vs #{{ g.worst_id }}</span>{% endif %}</td>{% endif %}
     </tr>
   {% else %}
-    <tr><td colspan="{{ 7 if queue else 6 }}" class="muted">No videos match.</td></tr>
+    <tr><td colspan="{{ 9 if queue else 6 }}" class="muted">No videos match.</td></tr>
   {% endfor %}
   </tbody>
 </table>
