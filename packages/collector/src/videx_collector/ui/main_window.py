@@ -81,7 +81,7 @@ from videx_collector.credentials import KeyStore
 from videx_collector.links import CompareRequest, PlayRequest, parse_link
 from videx_collector.locating import Candidate, Located, locate
 from videx_collector.renaming import RenameItem
-from videx_collector.trashing import RejectedCheck, Trash, find_rejected, move_to_trash
+from videx_collector.trashing import RejectedCheck, Trash, Trashed, find_rejected, trash_all
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
 from videx_collector.viewer_windows import Placement, ViewerWindows, window_system
@@ -1170,12 +1170,20 @@ class MainWindow(QMainWindow):
         if client is None:
             return
         cancelled = self.cancel_event.is_set
-        self.status.setText(f"Checking {len(candidates)} file(s) in the catalog…")
+        total = len(candidates)
+        self.status.setText(f"Checking {total} file(s) in the catalog…")
+
+        def progress(value: object) -> None:
+            if isinstance(value, int):
+                self.progress.setValue(value * 1000 // total)
+                self.status.setText(f"Checking {value} of {total} in the catalog…")
+
         self._run(
             client,
-            lambda c, _: find_rejected(c, candidates, cancelled),
+            lambda c, emit: find_rejected(c, candidates, cancelled, emit),
             self.confirm_trash,
             "Check stopped",
+            progress=progress,
             cancellable=True,
         )
 
@@ -1202,20 +1210,31 @@ class MainWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             self.status.setText("Nothing moved.")
             return
-        moved: set[Path] = set()
-        problems: list[str] = []
-        for item in check.rejected:
-            problem = move_to_trash(item, self.trash)
-            if problem is None:
-                moved.add(item.path)
-            else:
-                problems.append(f"{item.path.name}: {problem}")
-        self.batch.drop_paths(moved)
-        self.refresh_table()
-        message = f"Moved {len(moved)} rejected file(s) to the {TRASH_NAME}."
-        if problems:
-            message += f" Not moved: {first_few(problems)}"
-        self.status.setText(message)
+        rejected, trash, total = check.rejected, self.trash, len(check.rejected)
+        self.status.setText(f"Moving {total} file(s) to the {TRASH_NAME}…")
+
+        def progress(value: object) -> None:
+            if isinstance(value, int):
+                self.progress.setValue(value * 1000 // total)
+                self.status.setText(f"Moved {value} of {total} to the {TRASH_NAME}…")
+
+        def finished(result: Trashed) -> None:
+            self._busy(False)
+            self.batch.drop_paths(result.moved)
+            self.refresh_table()
+            message = f"Moved {len(result.moved)} rejected file(s) to the {TRASH_NAME}."
+            if result.problems:
+                message += f" Not moved: {first_few(result.problems)}"
+            self.status.setText(message)
+
+        def failed(error: str) -> None:
+            self._busy(False)
+            self.refresh_table()
+            self.status.setText(f"Moving stopped: {error}")
+
+        # Moving needs no catalog client; once confirmed, every file is moved.
+        self._busy(True)
+        tasks.start(lambda emit: trash_all(rejected, trash, emit), finished, failed, progress)
 
     # ------------------------------------------------------------ catalog links
 

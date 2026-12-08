@@ -251,6 +251,7 @@ def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
 
     monkeypatch.setattr(QMessageBox, "question", yes)
     window.confirm_trash(check)
+    wait_until(lambda: not window.running)
     assert trashed == [gone]
     assert [i.path for i in window.items] == [changed]
     assert "Moved 1 rejected file(s)" in window.status.text()
