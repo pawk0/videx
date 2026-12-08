@@ -1,0 +1,141 @@
+import pytest
+from pydantic import ValidationError
+
+from videx_contracts.api.commands import DetectionDismissal
+from videx_contracts.api.previews import CollectionSave
+from videx_contracts.detections import (
+    DETECTION_CODES,
+    DETECTION_LABELS,
+    DetectionInput,
+    DetectionSet,
+    describe,
+    format_bytes,
+    format_seconds,
+    replaces,
+)
+from videx_contracts.wire import canonical_value
+
+OP = "80239d85-1254-43c1-9e95-200c743fa263"
+HASH = "3fa9c1d2" * 8
+
+
+def test_codes_have_labels() -> None:
+    assert set(DETECTION_LABELS) == set(DETECTION_CODES)
+
+
+def test_set_items_must_be_sorted_and_unique() -> None:
+    a = {"code": "audio_missing"}
+    z = {"code": "zero_filled_blocks", "details": {"blocks": 1, "first_offset": 0}}
+    DetectionSet.model_validate({"detector_version": 1, "complete": True, "items": [a, z]})
+    with pytest.raises(ValidationError):
+        DetectionSet.model_validate({"detector_version": 1, "complete": True, "items": [z, a]})
+    with pytest.raises(ValidationError):
+        DetectionSet.model_validate({"detector_version": 1, "complete": True, "items": [a, a]})
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"Bad": 1},
+        {"x": 1.5},
+        {"x": None},
+        {"x": [1]},
+        {"x": "a" * 201},
+        {f"k{i}": i for i in range(17)},
+    ],
+)
+def test_details_are_small_flat_values(details: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        DetectionInput.model_validate({"code": "truncated", "details": details})
+
+
+def test_unknown_codes_and_versions_are_rejected() -> None:
+    with pytest.raises(ValidationError):
+        DetectionInput.model_validate({"code": "made_up"})
+    with pytest.raises(ValidationError):
+        DetectionSet.model_validate({"detector_version": 0, "complete": True})
+
+
+def test_details_keep_booleans_apart_from_integers() -> None:
+    item = DetectionInput.model_validate({"code": "truncated", "details": {"a": True, "b": 1}})
+    assert item.details["a"] is True
+    assert item.details["b"] == 1 and item.details["b"] is not True
+
+
+@pytest.mark.parametrize(
+    ("incoming", "stored", "expected"),
+    [
+        ((1, False), (None, None), True),
+        ((1, True), (1, True), False),
+        ((2, True), (1, True), True),
+        ((2, False), (1, True), False),
+        ((1, True), (2, True), False),
+        ((1, True), (1, False), True),
+        ((1, True), (2, False), True),
+        ((2, False), (1, False), True),
+        ((1, False), (1, False), False),
+    ],
+)
+def test_replacement_rule(
+    incoming: tuple[int, bool], stored: tuple[int | None, bool | None], expected: bool
+) -> None:
+    assert replaces(*incoming, *stored) is expected
+
+
+def test_collection_carries_detections_and_digests_them() -> None:
+    body = {
+        "operation_id": OP,
+        "fingerprint": {"hash_algorithm": "blake3", "full_hash": HASH, "byte_size": 1},
+        "filename": "a.mkv",
+    }
+    without = CollectionSave.model_validate(body)
+    assert without.detections is None
+    assert canonical_value(without.collection())["detections"] is None
+    detections = {"detector_version": 1, "complete": False, "items": [{"code": "audio_missing"}]}
+    save = CollectionSave.model_validate({**body, "detections": detections})
+    assert save.collection().detections == save.detections
+    assert canonical_value(save.collection())["detections"] == {
+        "detector_version": 1,
+        "complete": False,
+        "items": [{"code": "audio_missing", "details": {}}],
+    }
+
+
+def test_dismissal_names_a_known_code() -> None:
+    DetectionDismissal.model_validate(
+        {"operation_id": OP, "expected_revision": 1, "code": "truncated", "dismissed": True}
+    )
+    with pytest.raises(ValidationError):
+        DetectionDismissal.model_validate(
+            {"operation_id": OP, "expected_revision": 1, "code": "nope", "dismissed": True}
+        )
+
+
+def test_describe_uses_details() -> None:
+    assert describe("zero_filled_blocks", {"blocks": 48, "first_offset": 700 * 1024**2}) == (
+        "48 MiB of the file is zero bytes, starting at 700 MiB: probably an unfinished download."
+    )
+    assert describe("truncated", {"declared_us": 3_600_000_000, "ends_at_us": 3_000_000_000}) == (
+        "The video ends at 50:00, 10:00 before the 1:00:00 the file declares: it may be cut off."
+    )
+    assert (
+        describe(
+            "audio_video_length_mismatch",
+            {"video_ends_at_us": 60_000_000, "audio_ends_at_us": 55_500_000},
+        )
+        == "Audio ends 4.5 s early: audio ends at 0:56, video at 1:00."
+    )
+    assert describe("mixed_interlacing", {"interlaced_frames": 3, "sampled_frames": 30}) == (
+        "Interlaced and progressive frames are mixed: 3 of 30 sampled frames are interlaced."
+    )
+    # Missing details still give a sentence.
+    for code in DETECTION_CODES:
+        assert describe(code, {}).endswith(".")
+
+
+def test_formatting_helpers() -> None:
+    assert format_bytes(512) == "512 bytes"
+    assert format_bytes(1536) == "1.5 KiB"
+    assert format_bytes(3 * 1024**3) == "3 GiB"
+    assert format_seconds(59_600_000) == "1:00"
+    assert format_seconds(3_723_000_000) == "1:02:03"

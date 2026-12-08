@@ -8,6 +8,10 @@ again: its fingerprint and inspection come from the cache. ``verify`` reads ever
 Collecting has a local part (``prepare``: hash and inspect) and a server part (``submit_many``:
 identify and save). The server part sends several prepared files per request, but each file
 keeps its own command, so its outcome and any retry are its own.
+
+Preparing also runs the checks for detected issues (``videx_collector.detection``): the
+zero-block check while hashing, the others with the inspection. A file whose fingerprint came
+from the cache was not read, so its set is complete only if the cache remembers that check.
 """
 
 import dataclasses
@@ -27,6 +31,7 @@ from videx_collector.client import (
     VidexClient,
     new_operation_id,
 )
+from videx_collector.detection import detection_set
 from videx_collector.hashing import (
     FileChangedError,
     HashCancelled,
@@ -46,6 +51,7 @@ from videx_contracts.api.previews import (
 )
 from videx_contracts.api.resources import IdentificationRequest, IdentificationResult
 from videx_contracts.common import MAX_BATCH_ITEMS
+from videx_contracts.detections import DetectionSet, describe
 
 VIDEO_EXTENSIONS = frozenset(
     {
@@ -94,6 +100,7 @@ class CollectedFile(Lifecycle[CollectState]):
     result: CollectionResult | None = None
     conflicts: list[Conflict] = field(default_factory=list[Conflict])
     from_cache: bool = False  # The fingerprint came from the local cache, not a fresh read.
+    detections: DetectionSet | None = None  # What the checks found; sent with the save.
 
     @property
     def collection(self) -> CollectionInput | None:
@@ -207,7 +214,7 @@ def prepare(
     cached = None if cache is None else cache.lookup(path)
     hashed_at_ns = 0
     if cached is not None and not verify:
-        item.hashed = HashResult(cached.fingerprint, cached.snapshot)
+        item.hashed = HashResult(cached.fingerprint, cached.snapshot, cached.zero_blocks)
         item.from_cache = True
         hashed_at_ns = cached.hashed_at_ns
     else:
@@ -248,11 +255,22 @@ def prepare(
         item.hashed = None
         return item
     if cache is not None and not (item.from_cache and (reused_inspection or inspected is None)):
-        entry = CachedFile(item.hashed.fingerprint, item.hashed.snapshot, hashed_at_ns, inspected)
+        entry = CachedFile(
+            item.hashed.fingerprint,
+            item.hashed.snapshot,
+            hashed_at_ns,
+            inspected,
+            item.hashed.zero_blocks,
+        )
         try:
             cache.store(path, entry)
         except CacheError as exc:
             item.warnings.append(f"The local hash cache could not be updated: {exc}")
+    item.detections = detection_set(item.hashed.zero_blocks, item.inspection.detections)
+    if item.detections is not None:
+        item.warnings.extend(
+            f"Detected: {describe(d.code, dict(d.details))}" for d in item.detections.items
+        )
     return item
 
 
@@ -284,6 +302,7 @@ def submit_many(
                 filename=item.path.name,
                 technical=item.inspection.technical,
                 origins=origins or [],
+                detections=item.detections,
             )
         _save_many(client, chunk)
         for item in chunk:
@@ -382,6 +401,7 @@ def resolve_review(client: VidexClient, item: CollectedFile, resolutions: list[R
         filename=collection.filename,
         technical=collection.technical,
         origins=collection.origins,
+        detections=collection.detections,
         preview_token=preview.preview_token,
     )
     save(client, item)

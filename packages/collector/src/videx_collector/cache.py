@@ -6,6 +6,11 @@ An entry is used only when the file's size and modification time are unchanged, 
 the file was last modified well before hashing began: otherwise a write in the same timestamp
 tick (2 s on FAT/exFAT) could change the content without changing the snapshot.
 
+Entries also remember the detected issues found then (``videx_collector.detection``): the
+zero-block result of the read, and the ffprobe checks' findings with the inspection. Both are
+reused only under the current ``DETECTOR_VERSION``; otherwise the inspection runs again and the
+zero-block check waits for the next full read.
+
 The cache never stops a collection: an unreadable or broken database is treated as empty, and
 a failed write is reported to the caller as ``CacheError``. It lives on this computer only and
 is never sent to the server.
@@ -18,9 +23,11 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+from videx_collector.detection import DETECTOR_VERSION, ZeroBlocks
 from videx_collector.hashing import LocalSnapshot
 from videx_collector.inspection import INSPECTION_VERSION, Inspection
 from videx_contracts.common import Fingerprint, TechnicalMetadata
+from videx_contracts.detections import DetectionInput
 
 # A file modified less than this long before hashing began is hashed again next time.
 RACY_WINDOW_NS = 3_000_000_000
@@ -38,6 +45,13 @@ CREATE TABLE IF NOT EXISTS files (
     warnings TEXT
 )
 """
+# Columns added after the first release, so caches made before them are upgraded in place.
+_ADDED_COLUMNS = {
+    "detector_version": "INTEGER",
+    "zero_blocks": "INTEGER",
+    "zero_first_offset": "INTEGER",
+    "detections": "TEXT",
+}
 
 
 class CacheError(Exception):
@@ -54,6 +68,7 @@ class CachedFile:
     snapshot: LocalSnapshot
     hashed_at_ns: int
     inspection: Inspection | None = None
+    zero_blocks: ZeroBlocks | None = None  # None: not known under the current detector version.
 
 
 def cache_key(path: Path, snapshot: LocalSnapshot) -> str:
@@ -79,6 +94,10 @@ class HashCache:
                 try:
                     with conn:
                         _ = conn.execute(_SCHEMA)
+                        present = {row[1] for row in conn.execute("PRAGMA table_info(files)")}
+                        for name, kind in _ADDED_COLUMNS.items():
+                            if name not in present:
+                                _ = conn.execute(f"ALTER TABLE files ADD COLUMN {name} {kind}")
                 except BaseException:
                     conn.close()
                     raise
@@ -92,14 +111,17 @@ class HashCache:
             with closing(self._connect()) as conn:
                 row = conn.execute(
                     "SELECT size, mtime_ns, hash_algorithm, full_hash, hashed_at_ns,"
-                    " inspection_version, technical, warnings FROM files WHERE key = ?",
+                    " inspection_version, technical, warnings, detector_version, zero_blocks,"
+                    " zero_first_offset, detections FROM files WHERE key = ?",
                     (cache_key(path, snapshot),),
                 ).fetchone()
         except OSError, sqlite3.Error:
             return None
         if row is None:
             return None
-        size, mtime_ns, algorithm, full_hash, hashed_at_ns, version, technical, warnings = row
+        (size, mtime_ns, algorithm, full_hash, hashed_at_ns, version, technical, warnings) = row[:8]
+        detector, zero_blocks, zero_first_offset, detections = row[8:]
+        current = detector == DETECTOR_VERSION
         if (size, mtime_ns) != (snapshot.size, snapshot.mtime_ns):
             return None
         if hashed_at_ns - mtime_ns < RACY_WINDOW_NS:
@@ -107,25 +129,34 @@ class HashCache:
         try:
             fingerprint = Fingerprint(hash_algorithm=algorithm, full_hash=full_hash, byte_size=size)
             inspection = None
-            if version == INSPECTION_VERSION and technical is not None:
+            if version == INSPECTION_VERSION and current and technical is not None:
                 inspection = Inspection(
                     TechnicalMetadata.model_validate_json(technical),
                     [str(w) for w in json.loads(warnings or "[]")],
+                    None
+                    if detections is None
+                    else tuple(DetectionInput.model_validate(d) for d in json.loads(detections)),
                 )
+            zeros = None
+            if current and zero_blocks is not None:
+                zeros = ZeroBlocks(int(zero_blocks), zero_first_offset)
         except ValueError:
             return None  # A damaged row is a miss; the next store replaces it.
-        return CachedFile(fingerprint, snapshot, hashed_at_ns, inspection)
+        return CachedFile(fingerprint, snapshot, hashed_at_ns, inspection, zeros)
 
     def store(self, path: Path, entry: CachedFile) -> None:
         """Remember ``entry`` for the file at ``path``, replacing any earlier one."""
         inspection = entry.inspection
+        zeros = entry.zero_blocks
+        found = None if inspection is None else inspection.detections
         fp = entry.fingerprint
         try:
             with closing(self._connect()) as conn, conn:
                 _ = conn.execute(
                     "INSERT OR REPLACE INTO files (key, size, mtime_ns, hash_algorithm,"
-                    " full_hash, hashed_at_ns, inspection_version, technical, warnings)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " full_hash, hashed_at_ns, inspection_version, technical, warnings,"
+                    " detector_version, zero_blocks, zero_first_offset, detections)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         cache_key(path, entry.snapshot),
                         entry.snapshot.size,
@@ -136,6 +167,12 @@ class HashCache:
                         None if inspection is None else INSPECTION_VERSION,
                         None if inspection is None else inspection.technical.model_dump_json(),
                         None if inspection is None else json.dumps(inspection.warnings),
+                        DETECTOR_VERSION,
+                        None if zeros is None else zeros.blocks,
+                        None if zeros is None else zeros.first_offset,
+                        None
+                        if found is None
+                        else json.dumps([d.model_dump(mode="json") for d in found]),
                     ),
                 )
         except (OSError, sqlite3.Error) as exc:

@@ -2,7 +2,7 @@
 
 Status: agreed high-level design; implementation details remain to be worked out.
 
-Last updated: 2026-12-05
+Last updated: 2026-12-08
 
 ## Purpose
 
@@ -33,6 +33,7 @@ The agreed endpoints, payloads, errors, retry behavior, and preview/confirmation
 | Assembly            | A derivation operation that combines parts or excerpts into one output file. Known exact input files are recorded as parents.                                                                                                                                             |
 | Compilation         | A video combining multiple pieces of content. It has its own video record and may list component videos in playback order. It can be downloaded or assembled by the user; identifying its components does not establish its exact input files.                            |
 | Clip / source video | A clip is a video representing an excerpt, possibly cropped. Its optional source video identifies the content it came from without claiming an exact parent file.                                                                                                         |
+| Detected issue      | A defect the collector finds in a file's bytes during collection, such as zero-filled data left by an unfinished download, stored as a code on the file record. Separate from the user's free-text flaws; the user can dismiss one but not edit it.                       |
 
 Use **file record** when emphasizing the database entry and **local copy** when discussing operations on disk. Use **origin**, **parent file**, or **source video** rather than the ambiguous word “source” when the distinction matters.
 
@@ -135,13 +136,43 @@ Use **BLAKE3 with a full 256-bit digest**, computed over the entire file, includ
 
 A complete fingerprint consists of the hash algorithm, full hash, and byte size; exact file matching uses all three. A record missing either hash or size remains provisional and cannot establish an exact match or receive a hash-based identity tag. Video assignment and assessment are independent of fingerprint completeness. [Identity tags](#identity-tags) contain only lookup hints, not authoritative fingerprints.
 
-File information includes size, duration, container, video codec, width, height, scan type, overall file bitrate, notes, and the user's assessment. Automatically collected files require a complete fingerprint and encountered filename. Other technical metadata is optional and stored when available; unknown values remain empty. Manual entries may be incomplete as described in the [identification workflow](#identification-workflow). Do not store structured audio or subtitle tracks or their metadata. Relevant observations can be recorded in notes or flaws.
+File information includes size, duration, container, video codec, width, height, scan type, overall file bitrate, notes, flaws, the user's assessment, and [detected issues](#detected-issues). Automatically collected files require a complete fingerprint and encountered filename. Other technical metadata is optional and stored when available; unknown values remain empty. Manual entries may be incomplete as described in the [identification workflow](#identification-workflow). Do not store structured audio or subtitle tracks or their metadata. Relevant observations can be recorded in notes or flaws; some, such as a missing audio track, the collector records itself as [detected issues](#detected-issues).
 
 Select one primary video stream automatically for video metadata and filename tags. Exclude cover-art and attached-picture streams. Among the remaining video streams, choose the stream marked as default; if several are marked default, choose the first in container stream order. If none is marked default, choose the first remaining video stream in that order. Codec, width, height, and scan type must all describe that same stream, rather than mixing properties from different streams. If no eligible stream is available, leave those fields empty and warn; fingerprint collection can still succeed. A stream-selection interface and a full track inventory are outside the initial scope.
 
 Store only width and height for dimensions, as positive whole-pixel integers; do not retain separate encoded dimensions, pixel aspect ratio, or rotation fields. Width and height describe the final displayed orientation and proportions. During inspection, apply pixel aspect ratio and rotation from the selected stream before producing width and height; those inputs remain temporary. Round final dimensions once to the nearest whole pixel, with exact halves rounded up, without rounding intermediate calculations. Manual dimension input must be positive integers. If the resulting dimensions cannot be determined reliably or round to a nonpositive value, leave both empty and use the existing uncertain-tag rules. Record scan type as progressive or interlaced when established; leave it empty when unknown or indeterminate. The collector takes it from the stream's declared field order and, when the stream declares none, from the interlaced flags of the first decoded frames, which must all agree. Unknown values must not be silently treated as progressive. Bitrate describes the overall file, including all streams and container overhead, rather than only the selected video stream.
 
 Duration is stored as nonnegative integer microseconds and displayed in a readable time format. Unknown duration remains empty; storage precision does not imply equivalent measurement accuracy.
+
+### Detected issues
+
+While collecting, the collector checks each file's bytes for defects that need no judgment, such as an unfinished download, and records what it finds on the file record as **detected issues**. They are kept apart from [flaws](#assessment-and-replacement): flaws are the user's free text and the collector never writes them, while detected issues belong to the collector and the user's only change to one is dismissing it.
+
+- **Facts about the bytes.** A detected issue depends only on the file's bytes and the checks that ran, never on its filename, location, or catalog record. Byte-identical copies give the same result, and a derived file never inherits its parent's detected issues.
+- **Codes, not sentences.** Each detected issue has a stable code from a fixed list, with the few numbers behind it, such as where zero-filled data starts. The catalog turns codes into sentences, and file lists can be filtered by code. The collector and the server share the list, so a new check needs both updated together.
+- **One versioned set per file.** The checks share one detector version, raised whenever a change could give a different result for the same bytes. Each collection sends every issue it found, with that version and whether every check of the version ran. A check can be skipped because the fingerprint came from the hash cache and the file was not read, or because media inspection was unavailable or failed; the set is then incomplete. The catalog keeps one set per file and decides from version and completeness alone, without review:
+  - a file without a set takes any set;
+  - a complete set is replaced only by a complete set from a newer version;
+  - an incomplete set is replaced by any complete set, or by an incomplete set from a newer version;
+  - any other incoming set is ignored.
+
+  A complete result is therefore never lost to a partial one, and a newer collector's results replace an older one's.
+- **Never in the way.** Detected issues never require conflict review, block a save, or change assessments, notes, flaws, or relationships. A save refused for another reason stores none of its detected issues.
+- **Dismissal.** The user can dismiss a detected issue that is expected, such as missing audio in a silent recording, so it is no longer flagged. The dismissal lasts while later sets keep reporting that code for the file; a set without the code removes it, dismissal included.
+- **Display.** Detected issues that are not dismissed are shown on the file page, beside flaws in file lists including the needs-upgrade list, and in the [Compare panel](#comparing-local-copies). **Copy to flaws** adds an issue's sentence to the file's flaws for the user to edit; the detected issue stays.
+- **Only from collection.** Manual entry and metadata edits cannot add, change, or remove detected issues, so a provisional record has none until a collection completes it. Correcting a fingerprint describes the same bytes and keeps them.
+
+The initial checks:
+
+| Code | Detected when | Runs during |
+|---|---|---|
+| `zero_filled_blocks` | At least one 1 MiB block of the file, at a 1 MiB-aligned offset, is entirely zero bytes, as left by a download client that reserves the full size before the data arrives. | Hashing (a full read) |
+| `truncated` | The last packet of the primary video stream ends more than 2 seconds before the duration the container declares. | Media inspection |
+| `audio_missing` | The file has no audio stream. | Media inspection |
+| `audio_video_length_mismatch` | The last audio packet and the last packet of the primary video stream end more than 2 seconds apart. | Media inspection |
+| `mixed_interlacing` | The primary video stream declares no field order, and the frames sampled for its scan type are a mix of interlaced and progressive. | Media inspection |
+
+The 2-second limits match the Compare panel's [duration check](#comparing-local-copies): encodes and remuxes of the same cut agree to well within a second. Exact field mappings are specified with the checks' implementation. A check that depends on the filename, such as an extension that does not match the container, cannot be a detected issue; it remains a collector warning.
 
 ### Origins and filenames
 
@@ -205,7 +236,7 @@ The working status set is:
 
 These statuses express assessment, not physical presence on disk. New files default to unreviewed. Exact duplicates retain their existing status. Identification and assessment are independent: an identified file can remain unreviewed, and an unidentified file can be rejected while retaining its fingerprint and notes.
 
-Each file has a separate optional free-text flaws field, shown in the needs-upgrade list, without managed flaw labels. Keep flaws after rejection. Videos and files also have optional general notes: video notes describe the content, while file notes describe the particular version, such as encoding settings. There is no separate assessment-reason field; explanations can be written in general notes when useful.
+Each file has a separate optional free-text flaws field, shown in the needs-upgrade list, without managed flaw labels. Keep flaws after rejection. Defects the collector finds itself are recorded separately as [detected issues](#detected-issues), never written into flaws. Videos and files also have optional general notes: video notes describe the content, while file notes describe the particular version, such as encoding settings. There is no separate assessment-reason field; explanations can be written in general notes when useful.
 
 Status changes use explicit actions:
 
@@ -304,10 +335,10 @@ Complete fingerprints are read-only during ordinary metadata editing. Provide an
 Collection failure and metadata update rules:
 
 - If hashing fails, report that file as failed without automatically creating a partial file record. Manual provisional entry remains available.
-- If hashing succeeds but media inspection fails, save the fingerprint, size, encountered filename, and any available technical metadata, with a warning. The file can still be assigned to a video and assessed.
+- If hashing succeeds but media inspection fails, save the fingerprint, size, encountered filename, and any available technical metadata, with a warning. The file can still be assigned to a video and assessed. Checks that need media inspection do not run, so its detected issues are an incomplete set.
 - If the file changes during collection, discard the collected result and require a retry rather than combining a hash and metadata from different versions. Do not alter an existing catalog record using that discarded result.
 - Fill empty technical metadata fields automatically when extraction supplies values. When extracted values conflict with existing metadata, show the differences for review before replacement.
-- Extraction never overwrites notes, flaws, statuses, or relationships.
+- Extraction never overwrites notes, flaws, statuses, or relationships. Detected issues are replaced by their own rules under [Detected issues](#detected-issues) and never require review.
 
 The collector reports for each file only what the catalog knows exactly: the file record with the same complete fingerprint (its video and assessment) and what an identity tag in its filename points to. It does not show possible matches; a file without a video is opened in the catalog to review them and assign it. Identification then stays fast for large batches, since possible matches are scored for one file at a time.
 
@@ -335,7 +366,7 @@ This workflow initially supports only merging a provisional record into an ident
 
 Each selected file is fully hashed, unless the collector already hashed that same file on this computer. A tag lookup may display a candidate while hashing; verification then confirms exact identity or flags a conflict. There is no mode that trusts a filename tag to skip hashing in the initial version.
 
-The collector keeps a local hash cache so unchanged files are not read again on later runs. Each entry holds a file's filesystem identity (device and file ID; the full path only on filesystems without file IDs), byte size, modification time, complete fingerprint, and the result of a successful media inspection. It is reused only when identity, size, and modification time all still match, and only when the file was last modified at least three seconds before hashing began, so a write within the same timestamp tick cannot go unnoticed. A cached file is still identified and saved like any other, so its current filename is recorded. Changing the inspection rules invalidates cached inspections but not fingerprints. A "re-read known files" option hashes and inspects every file again and replaces the cached values; if the content changed while size and modification time did not, the collector warns. The cache stays on the collector's computer and is never sent to the server; if it cannot be read or written, collection continues without it.
+The collector keeps a local hash cache so unchanged files are not read again on later runs. Each entry holds a file's filesystem identity (device and file ID; the full path only on filesystems without file IDs), byte size, modification time, complete fingerprint, the result of a successful media inspection, and the detected issues found with them, with their detector version and completeness. It is reused only when identity, size, and modification time all still match, and only when the file was last modified at least three seconds before hashing began, so a write within the same timestamp tick cannot go unnoticed. A cached file is still identified and saved like any other, so its current filename is recorded. Changing the inspection rules invalidates cached inspections but not fingerprints. A new detector version likewise invalidates cached detected issues: the checks that run during media inspection run again, but those that need a full read wait until the file is read again, so until then the collector sends an incomplete set. A "re-read known files" option hashes and inspects every file again and replaces the cached values; if the content changed while size and modification time did not, the collector warns. The cache stays on the collector's computer and is never sent to the server; if it cannot be read or written, collection continues without it.
 
 ### Identity tags
 
@@ -461,6 +492,7 @@ Choosing between versions of a video often means watching them side by side. Vid
 - **Duration check.** The Compare panel flags an unreviewed file whose duration differs by more than 2 seconds from every file it is compared with (the accepted files, or the other unreviewed ones when none is accepted), saying how much shorter or longer it is than the closest one. Encodes and remuxes of the same cut agree to well within a second, so a larger difference usually means a truncated download, a different cut, or a frame-rate conversion. This is stricter than the possible-match tolerance, which only asks whether two files show the same video. Files without a known duration are not judged, and the flag decides nothing.
 - **Codec check.** Likewise, the Compare panel flags an unreviewed file whose video codec matches none of the files it is compared with, naming the codec each of them uses. A different codec means a separate encode rather than a remux, so bitrate and size (the ▲ marks) say little about relative quality; judge by eye. Codecs are compared case-insensitively, files without a known codec are not judged, and the flag decides nothing.
 - **Scan check.** The same goes for scan type: an unreviewed file that is interlaced where every file it is compared with is progressive, or the other way round, is flagged with what each of them is. One copy may have been deinterlaced or come from a different source, so motion is worth watching side by side. Files with an unknown scan type are not judged, and the flag decides nothing.
+- **Detected issues.** Each listed file shows its [detected issues](#detected-issues) that are not dismissed, so a truncated or silent copy stands out before anyone watches it. They decide nothing either.
 
 Paths are not stored, so each request from the catalog looks for the two local copies again:
 
@@ -492,7 +524,8 @@ The catalog should support:
 - Browsing videos and their file variants, origins, assessments, and ancestry.
 - An Unidentified view for saved files not yet assigned to a video.
 - Recognizing previously rejected files and seeing their notes and flaws.
-- Finding needs-upgrade files together with their flaws and known sources.
+- Finding needs-upgrade files together with their flaws, detected issues, and known sources.
+- Finding files with a given detected issue that is not dismissed.
 - Finding clips with unknown sources and inspecting known source videos.
 
 Exact screens, filters, and additional views remain to be designed.

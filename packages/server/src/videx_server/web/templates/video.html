@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, picker with context %}
+{% from "macros.html" import hidden, issue_list, picker with context %}
 {% block title %}v{{ video.id }} {{ video.name }}{% endblock %}
 {% block content %}
 <h1><span class="muted">v{{ video.id }}</span> {{ video.name }}</h1>
@@ -42,7 +42,7 @@
     <td>{{ f.technical.primary_video.video_codec or "" }}</td>
     <td>{{ f.technical.duration_us | short_duration }}</td>
     <td>{{ f.fingerprint.byte_size | size }}</td>
-    <td class="wrap">{{ f.flaws or "" }}</td>
+    <td class="wrap">{{ f.flaws or "" }}{{ issue_list(f) }}</td>
     <td>
       <form method="post" action="/videos/{{ video.id }}/files/{{ f.id }}/unassign" class="inline">
         {{ hidden(user, f.revision) }}
@@ -74,6 +74,7 @@
       <tr><th>Duration</th>{% for f in compare.files %}<td>{{ f.technical.duration_us | short_duration }}{% if f.id in compare.mismatch %} <span class="warn" title="Encodes of the same cut agree to within a second or two; check for a truncated file or a different cut">⚠ {{ compare.mismatch[f.id] }}</span>{% endif %}</td>{% endfor %}</tr>
       <tr><th>Size</th>{% for f in compare.files %}<td class="{{ 'best' if 'size' in best[f.id] }}">{{ f.fingerprint.byte_size | short_size }}{% if 'size' in best[f.id] %} ▲{% endif %}</td>{% endfor %}</tr>
       <tr><th>Flaws</th>{% for f in compare.files %}<td class="wrap">{{ f.flaws or "—" }}</td>{% endfor %}</tr>
+      <tr><th>Detected issues</th>{% for f in compare.files %}<td class="wrap">{{ issue_list(f) or "—" }}</td>{% endfor %}</tr>
       <tr><th>Watch</th>
         {% for f in compare.files %}
         <td>{% for other in compare.watch.get(f.id, []) %}<a class="small" href="videx-collector://compare?left={{ other }}&amp;right={{ f.id }}" title="Opens #{{ other }} (left) and #{{ f.id }} (right) side by side in the Videx Collector on this computer">▶ beside #{{ other }}</a>{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</td>

@@ -79,3 +79,34 @@ The first two queries already use a `>= prefix AND < prefix + "g"` range. The pi
 `startswith`, which becomes a `LIKE` that SQLite will not run on the index (`LIKE` ignores case),
 so change it to the same range too. Check each query with `EXPLAIN QUERY PLAN`: it should say
 `SEARCH files USING INDEX ix_files_full_hash` and no longer `SCAN files`.
+
+## More detected-issue checks
+
+Candidates left out of the initial [detected issues](DESIGN.md#detected-issues). Each new check
+raises the detector version.
+
+- Sampled FFmpeg filters, a few seconds per file: `cropdetect` for black bars baked into the
+  picture, `idet` for telecine or a poor deinterlace (it could also replace the frame-flag scan
+  type fallback), and `freezedetect` for frozen frames. `blackdetect` and `silencedetect` find
+  black or silent stretches that are often intentional, so they are weak signals.
+- Decoding the whole file (`ffmpeg -v error -f null`) is the only reliable way to find corrupt
+  data, but it takes many times longer than hashing. Offer it only on request.
+- Low bits per pixel (bitrate divided by width × height × frame rate). The threshold depends on
+  codec and resolution, and audio dominates the overall bitrate of small files, so this needs
+  real files to tune. It also judges quality rather than a defect.
+- Variable frame rate (nominal and average rates disagree) and several eligible video streams
+  (the primary stream was a guess) are worth knowing but are not defects.
+- An extension that does not match the container depends on the filename, not the bytes, so it
+  cannot be a detected issue. Show it as a collector warning instead.
+
+Upscaling, watermarks, burned-in subtitles, and compression quality are not reliably detectable;
+FFmpeg's `blockdetect` and `blurdetect` give too many false alarms to flag files.
+
+## Fold the detection set into `files` before v1.0
+
+`file_detection_sets` holds one row per file (`detector_version`, `complete`) only because the
+`0002` migration added detected issues without rebuilding `files` (see
+[SCHEMA.md](SCHEMA.md)). Before v1.0, consider moving those two columns onto `files`, with a
+check that both are null or both are set, and keeping only `file_detections` as a separate
+table. That needs a migration that rebuilds `files`, and it saves the extra query per batch of
+files and the join in the `detection` filter.

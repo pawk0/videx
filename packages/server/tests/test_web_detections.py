@@ -1,0 +1,135 @@
+"""Detected issues in the browser catalog (docs/DESIGN.md "Detected issues")."""
+
+import html
+import re
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from server_helpers import HASH_A, HASH_B, Api, fingerprint
+from test_web import sign_in
+
+SILENT = {"code": "audio_missing"}
+CUT = {"code": "truncated", "details": {"declared_us": 120_000_000, "ends_at_us": 90_000_000}}
+CUT_SENTENCE = (
+    "The video ends at 1:30, 30.0 s before the 2:00 the file declares: it may be cut off."
+)
+
+
+def collect(api: Api, full_hash: str, *items: dict[str, Any], complete: bool = True) -> int:
+    file_id: int = api.mutate(
+        "POST",
+        "/collections",
+        fingerprint=fingerprint(full_hash),
+        filename=f"{full_hash[:4]}.mkv",
+        detections={"detector_version": 1, "complete": complete, "items": list(items)},
+    )["file_id"]
+    return file_id
+
+
+def form(page: str, action: str, code: str) -> dict[str, str]:
+    """The fields of the form posting to ``action`` for ``code`` on ``page``."""
+    forms = re.finditer(r'<form method="post" action="([^"]+)"[^>]*>(.*?)</form>', page, re.DOTALL)
+    for match in forms:
+        if match.group(1) == action and f'name="code" value="{code}"' in match.group(2):
+            fields = re.findall(
+                r'<input type="hidden" name="([^"]+)" value="([^"]*)"', match.group(2)
+            )
+            return {k: html.unescape(v) for k, v in fields}
+    raise AssertionError(f"no {action} form for {code}")
+
+
+def test_file_page_lists_detected_issues(client: TestClient, api: Api) -> None:
+    file_id = collect(api, HASH_A, SILENT, CUT, complete=False)
+    unchecked = api.mutate("POST", "/files", filenames=["Manual.mkv"])["file_id"]
+    sign_in(client)
+    page = html.unescape(client.get(f"/files/{file_id}").text)
+    assert "⚠ The file has no audio track." in page
+    assert f"⚠ {CUT_SENTENCE}" in page
+    assert "Some checks could not run" in page
+    page = client.get(f"/files/{unchecked}").text
+    assert "Not checked" in page
+
+
+def test_dismiss_and_restore(client: TestClient, api: Api) -> None:
+    file_id = collect(api, HASH_A, SILENT)
+    sign_in(client)
+    action = f"/files/{file_id}/detections"
+    fields = form(client.get(f"/files/{file_id}").text, action, "audio_missing")
+    assert fields["dismissed"] == "1"
+    response = client.post(action, data=fields, follow_redirects=False)
+    assert response.status_code == 303
+    assert api.file(file_id)["detections"][0]["dismissed"] is True
+    page = client.get(f"/files/{file_id}").text
+    assert "dismissed</span>" in page
+    fields = form(page, action, "audio_missing")
+    assert fields["dismissed"] == "0"
+    client.post(action, data=fields, follow_redirects=False)
+    assert api.file(file_id)["detections"][0]["dismissed"] is False
+
+
+def test_copy_to_flaws_appends_the_sentence(client: TestClient, api: Api) -> None:
+    file_id = collect(api, HASH_A, CUT)
+    revision = api.file(file_id)["revision"]
+    api.mutate(
+        "PATCH", f"/files/{file_id}", expected_revision=revision, flaws="Watermark top left."
+    )
+    sign_in(client)
+    action = f"/files/{file_id}/detections/copy"
+    fields = form(client.get(f"/files/{file_id}").text, action, "truncated")
+    response = client.post(action, data=fields, follow_redirects=False)
+    assert response.status_code == 303
+    file = api.file(file_id)
+    assert file["flaws"] == f"Watermark top left.\n{CUT_SENTENCE}"
+    assert file["detections"][0]["dismissed"] is False  # The detected issue stays.
+    # Once copied, the button is gone.
+    assert f'action="{action}"' not in client.get(f"/files/{file_id}").text
+
+
+def test_copy_to_flaws_refuses_a_stale_page(client: TestClient, api: Api) -> None:
+    file_id = collect(api, HASH_A, CUT)
+    sign_in(client)
+    action = f"/files/{file_id}/detections/copy"
+    fields = form(client.get(f"/files/{file_id}").text, action, "truncated")
+    revision = api.file(file_id)["revision"]
+    api.mutate("PATCH", f"/files/{file_id}", expected_revision=revision, notes="Changed.")
+    response = client.post(action, data=fields, follow_redirects=False)
+    assert response.status_code == 409
+    assert api.file(file_id)["flaws"] is None
+
+
+def test_file_list_shows_and_filters_by_issue(client: TestClient, api: Api) -> None:
+    silent = collect(api, HASH_A, SILENT)
+    cut = collect(api, HASH_B, CUT)
+    sign_in(client)
+    page = html.unescape(client.get("/files").text)
+    assert "⚠ The file has no audio track." in page
+    assert f"⚠ {CUT_SENTENCE}" in page
+    page = client.get("/files", params={"issue": "truncated"}).text
+    assert f'href="/files/{cut}"' in page
+    assert f'href="/files/{silent}"' not in page
+    # An unknown value is ignored rather than refused.
+    page = client.get("/files", params={"issue": "made_up"}).text
+    assert f'href="/files/{silent}"' in page
+
+
+def test_compare_panel_shows_detected_issues(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="Issues")["video_id"]
+    kept = collect(api, HASH_A)
+    cut = collect(api, HASH_B, CUT)
+    for file_id, assessment in ((kept, "kept"), (cut, None)):
+        revision = api.file(file_id)["revision"]
+        api.mutate("PATCH", f"/files/{file_id}", expected_revision=revision, video_id=video)
+        if assessment:
+            api.mutate(
+                "POST",
+                f"/files/{file_id}/assessment",
+                expected_revision=revision + 1,
+                assessment=assessment,
+            )
+    sign_in(client)
+    panel = html.unescape(client.get(f"/videos/{video}").text.split('id="compare"', 1)[1])
+    row = re.findall(r"<th>Detected issues</th>(.*?)</tr>", panel, re.DOTALL)[0]
+    cells = re.findall(r'<td class="wrap">(.*?)</td>', row, re.DOTALL)
+    assert cells[0] == "—"
+    assert CUT_SENTENCE in cells[1]

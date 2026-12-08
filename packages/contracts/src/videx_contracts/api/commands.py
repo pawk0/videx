@@ -29,6 +29,7 @@ from videx_contracts.common import (
     Text,
     Uuid,
 )
+from videx_contracts.detections import DetectionCode
 
 
 class PatchContract(Contract):
@@ -212,6 +213,13 @@ class FilenamesAdd(RevisionedMutation):
 
 class AssessmentSet(RevisionedMutation):
     assessment: Assessment
+
+
+class DetectionDismissal(RevisionedMutation):
+    """Dismiss, or restore, one detected issue the file has (docs/API.md section 5)."""
+
+    code: DetectionCode
+    dismissed: bool
 
 
 # ---------------------------------------------------------------- origin associations

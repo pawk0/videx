@@ -1,4 +1,5 @@
-"""File commands: manual create, metadata edit, filenames, assessment, delete."""
+"""File commands: manual create, metadata edit, filenames, assessment, detected-issue
+dismissal, delete."""
 
 from datetime import datetime
 from typing import cast
@@ -11,13 +12,14 @@ from videx_contracts.api.commands import (
     AssessmentSet,
     DeleteCommand,
     DeletedFileResult,
+    DetectionDismissal,
     FileCreate,
     FileEdit,
     FilenamesAdd,
     FileResult,
 )
 from videx_contracts.common import Assessment
-from videx_server.db.models import File, FileParent, RenameEvent, Video
+from videx_server.db.models import File, FileDetection, FileParent, RenameEvent, Video
 from videx_server.errors import ApiError, conflict, invalid_state, not_found
 from videx_server.services import graph
 from videx_server.services import queries as q
@@ -199,6 +201,22 @@ def set_assessment(session: Session, file_id: int, command: AssessmentSet) -> As
     return AssessmentResult(
         file_id=file.id, revision=file.revision, assessment=cast(Assessment, file.assessment)
     )
+
+
+def set_detection_dismissed(
+    session: Session, file_id: int, command: DetectionDismissal
+) -> FileResult:
+    """Dismiss, or restore, one detected issue the file currently has."""
+    file = q.get_file(session, file_id)
+    q.check_revision(file, command.expected_revision)
+    row = session.get(FileDetection, (file.id, command.code))
+    if row is None:
+        raise not_found("detection", command.code)
+    if row.dismissed != command.dismissed:
+        row.dismissed = command.dismissed
+        bump(session, file)
+    session.flush()
+    return FileResult(file_id=file.id, revision=file.revision)
 
 
 def delete_file(session: Session, file_id: int, command: DeleteCommand) -> DeletedFileResult:

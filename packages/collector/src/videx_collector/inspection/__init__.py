@@ -20,19 +20,24 @@ Extraction specification (docs/API.md section 12, first item), using ``ffprobe``
   frame's ``interlaced_frame`` flag: all set → interlaced; all clear → progressive (coded as
   whole frames, as the decoder reports); a mix, no decoded frames, or a failed run → unknown.
   Unknown is never assumed progressive.
+
+The ffprobe checks for detected issues (``videx_collector.detection``) run with the inspection
+and are kept with it; one more ffprobe run reads the packets near the end of the file.
 """
 
 import json
 import math
 import shutil
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 from typing import cast
 
+from videx_collector.detection import probe_detections, tail_start_us
 from videx_contracts.common import UNKNOWN_TECHNICAL, PrimaryVideo, TechnicalMetadata
+from videx_contracts.detections import DetectionInput
 
 INTERLACED_FIELD_ORDERS = frozenset({"tt", "bb", "tb", "bt"})
 EXTENSION_CONTAINERS = {
@@ -47,7 +52,7 @@ EXTENSION_CONTAINERS = {
 INT64_MAX = 2**63 - 1
 # Increase whenever a change here can give different results for the same file, so inspections
 # remembered in the local hash cache (videx_collector.cache) are made again.
-INSPECTION_VERSION = 2
+INSPECTION_VERSION = 3
 # Packets of the primary stream decoded for the frame-flag scan-type fallback.
 FRAME_SAMPLE_PACKETS = 30
 
@@ -62,6 +67,8 @@ class InspectionError(Exception):
 class Inspection:
     technical: TechnicalMetadata
     warnings: list[str] = field(default_factory=list[str])
+    # Issues the ffprobe checks found; None when they could not run.
+    detections: tuple[DetectionInput, ...] | None = None
 
 
 def _obj(value: object) -> JsonObject:
@@ -308,6 +315,48 @@ def _sample_frames(executable: str, path: Path, index: int, timeout: float) -> l
     return _list(_obj(data).get("frames"))
 
 
+def _tail_packets(
+    executable: str, path: Path, declared_us: int, timeout: float
+) -> list[object] | None:
+    """The packets near the end of the file, for the length checks; None when unreadable."""
+    start = Decimal(tail_start_us(declared_us)) / 1_000_000
+    try:
+        data = _run_ffprobe(
+            executable,
+            [
+                "-read_intervals",
+                f"{start}%",
+                "-show_entries",
+                "packet=stream_index,pts_time,dts_time,duration_time",
+                "-i",
+                str(path),
+            ],
+            timeout,
+        )
+    except InspectionError:
+        return None
+    return _list(_obj(data).get("packets"))
+
+
+def _detections(
+    executable: str,
+    path: Path,
+    data: object,
+    inspection: Inspection,
+    frames: list[object] | None,
+    timeout: float,
+) -> tuple[DetectionInput, ...] | None:
+    stream = select_primary_stream(_list(_obj(data).get("streams")))
+    index = None if stream is None else _int(stream.get("index"))
+    declared = inspection.technical.duration_us
+    packets = None
+    if index is not None and declared is not None:
+        packets = _tail_packets(executable, path, declared, timeout)
+        if packets is None:
+            return None  # The length checks could not run.
+    return tuple(probe_detections(data, index, declared, packets, frames))
+
+
 def inspect(path: Path, ffprobe: str | None = None, timeout: float = 120.0) -> Inspection:
     """Run ffprobe on one file. Raw output is parsed in memory and never stored."""
     executable = find_ffprobe(ffprobe)
@@ -316,7 +365,10 @@ def inspect(path: Path, ffprobe: str | None = None, timeout: float = 120.0) -> I
     data = _run_ffprobe(executable, ["-show_format", "-show_streams", "-i", str(path)], timeout)
     index = frame_probe_stream(data)
     frames = None if index is None else _sample_frames(executable, path, index, timeout)
-    return from_ffprobe(data, path, frames)
+    inspection = from_ffprobe(data, path, frames)
+    return replace(
+        inspection, detections=_detections(executable, path, data, inspection, frames, timeout)
+    )
 
 
 UNKNOWN = Inspection(UNKNOWN_TECHNICAL)

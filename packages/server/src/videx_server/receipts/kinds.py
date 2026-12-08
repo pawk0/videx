@@ -14,6 +14,7 @@ FILE_EDIT = "file.edit.v1"
 FILE_DELETE = "file.delete.v1"
 FILE_FILENAMES_ADD = "file.filenames.add.v1"
 FILE_ASSESSMENT_SET = "file.assessment.set.v1"
+FILE_DETECTION_DISMISS = "file.detection.dismiss.v1"
 
 FILE_ORIGIN_ATTACH = "file.origin.attach.v1"
 FILE_ORIGIN_EDIT = "file.origin.edit.v1"

@@ -1,0 +1,189 @@
+"""Detected issues: defects the collector finds in a file's bytes (docs/DESIGN.md "Detected
+issues", docs/API.md section 1).
+
+Codes form a fixed list shared by the collector, which reports them, and the server, which
+stores them; both come from this package, so they change together. ``describe`` turns a code
+and its details into the sentence the catalog and the collector show.
+"""
+
+from typing import Annotated, Literal
+
+from pydantic import Field, model_validator
+
+from videx_contracts.common import INT64_MAX, Contract, PositiveInt
+
+type DetectionCode = Literal[
+    "zero_filled_blocks",
+    "truncated",
+    "audio_missing",
+    "audio_video_length_mismatch",
+    "mixed_interlacing",
+]
+
+# In display order: likeliest to mean a broken download first.
+DETECTION_CODES: tuple[str, ...] = (
+    "zero_filled_blocks",
+    "truncated",
+    "audio_missing",
+    "audio_video_length_mismatch",
+    "mixed_interlacing",
+)
+
+DETECTION_LABELS: dict[str, str] = {
+    "zero_filled_blocks": "Zero-filled data",
+    "truncated": "Cut off",
+    "audio_missing": "No audio",
+    "audio_video_length_mismatch": "Audio and video lengths differ",
+    "mixed_interlacing": "Mixed interlacing",
+}
+
+MAX_DETAILS = 16
+MAX_DETAIL_TEXT = 200
+
+DetailKey = Annotated[str, Field(strict=True, pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+DetailValue = (
+    bool
+    | Annotated[int, Field(strict=True, ge=-INT64_MAX - 1, le=INT64_MAX)]
+    | Annotated[str, Field(strict=True, max_length=MAX_DETAIL_TEXT)]
+)
+type Details = dict[str, bool | int | str]
+
+
+class DetectionInput(Contract):
+    """One detected issue as the collector reports it."""
+
+    code: DetectionCode
+    details: dict[DetailKey, DetailValue] = {}
+
+    @model_validator(mode="after")
+    def _few_details(self) -> DetectionInput:
+        if len(self.details) > MAX_DETAILS:
+            raise ValueError(f"details must have at most {MAX_DETAILS} keys")
+        return self
+
+
+class DetectionSet(Contract):
+    """Every issue one collection found, with the checks' version and whether all of them ran.
+
+    An empty ``items`` list means the checks found nothing."""
+
+    detector_version: PositiveInt
+    complete: bool
+    items: list[DetectionInput] = []
+
+    @model_validator(mode="after")
+    def _sorted_unique(self) -> DetectionSet:
+        codes = [i.code for i in self.items]
+        if codes != sorted(set(codes)):
+            raise ValueError("items must be sorted by code, without repeated codes")
+        return self
+
+
+class Detection(Contract):
+    """A stored detected issue, as read back from the catalog."""
+
+    code: DetectionCode
+    details: dict[str, bool | int | str]
+    dismissed: bool
+
+
+def replaces(
+    incoming_version: int,
+    incoming_complete: bool,
+    stored_version: int | None,
+    stored_complete: bool | None,
+) -> bool:
+    """Whether an incoming set replaces the stored one (docs/DESIGN.md "Detected issues").
+
+    A file without a set takes any set. A complete set gives way only to a complete set from a
+    newer version; an incomplete set to any complete set, or an incomplete one from a newer
+    version. A complete result is never lost to a partial one."""
+    if stored_version is None:
+        return True
+    if stored_complete:
+        return incoming_complete and incoming_version > stored_version
+    return incoming_complete or incoming_version > stored_version
+
+
+# ---------------------------------------------------------------- display
+
+
+def _int(details: Details, key: str) -> int | None:
+    value = details.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def format_seconds(micros: int) -> str:
+    """A duration such as ``1:02:03`` or ``2:03``, for detected-issue sentences."""
+    seconds = round(micros / 1_000_000)
+    hours, rest = divmod(abs(seconds), 3600)
+    minutes, secs = divmod(rest, 60)
+    sign = "-" if seconds < 0 else ""
+    if hours:
+        return f"{sign}{hours}:{minutes:02d}:{secs:02d}"
+    return f"{sign}{minutes}:{secs:02d}"
+
+
+def _gap(micros: int) -> str:
+    seconds = abs(micros) / 1_000_000
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    return format_seconds(abs(micros))
+
+
+def format_bytes(size: int) -> str:
+    """A byte count in binary units, such as ``48 MiB`` or ``1.5 GiB``."""
+    value = float(size)
+    for unit in ("bytes", "KiB", "MiB", "GiB"):
+        if value < 1024 or unit == "GiB":
+            if unit == "bytes":
+                return f"{size} bytes"
+            return f"{value:.1f} {unit}".replace(".0 ", " ")
+        value /= 1024
+    raise AssertionError("unreachable")
+
+
+def describe(code: str, details: Details) -> str:
+    """One sentence for a detected issue; missing details give a shorter sentence."""
+    if code == "zero_filled_blocks":
+        blocks, offset = _int(details, "blocks"), _int(details, "first_offset")
+        if blocks is None or offset is None:
+            return "Part of the file is zero bytes: probably an unfinished download."
+        return (
+            f"{format_bytes(blocks * 1024 * 1024)} of the file is zero bytes, starting at "
+            f"{format_bytes(offset)}: probably an unfinished download."
+        )
+    if code == "truncated":
+        declared, ends = _int(details, "declared_us"), _int(details, "ends_at_us")
+        if declared is None or ends is None:
+            return "The video ends before the length the file declares: it may be cut off."
+        return (
+            f"The video ends at {format_seconds(ends)}, {_gap(declared - ends)} before the "
+            f"{format_seconds(declared)} the file declares: it may be cut off."
+        )
+    if code == "audio_missing":
+        return "The file has no audio track."
+    if code == "audio_video_length_mismatch":
+        video, audio = _int(details, "video_ends_at_us"), _int(details, "audio_ends_at_us")
+        before = _int(details, "audio_ends_before_us")
+        if video is not None and audio is None and before is not None:
+            return (
+                f"Audio ends before {format_seconds(before)}, more than "
+                f"{_gap(video - before)} before the video, which ends at {format_seconds(video)}."
+            )
+        if video is None or audio is None:
+            return "Audio and video end at different times."
+        which = "Audio" if audio < video else "Video"
+        return (
+            f"{which} ends {_gap(video - audio)} early: audio ends at {format_seconds(audio)}, "
+            f"video at {format_seconds(video)}."
+        )
+    if code == "mixed_interlacing":
+        interlaced, sampled = _int(details, "interlaced_frames"), _int(details, "sampled_frames")
+        if interlaced is None or sampled is None:
+            return "Interlaced and progressive frames are mixed."
+        return (
+            f"Interlaced and progressive frames are mixed: {interlaced} of {sampled} sampled "
+            "frames are interlaced."
+        )
+    return DETECTION_LABELS.get(code, code)

@@ -14,6 +14,7 @@ from videx_contracts.common import ApiWarning, Fingerprint
 from videx_contracts.tags import parse_identity_tag
 from videx_server.db.models import (
     File,
+    FileDetection,
     FileFilename,
     FileOrigin,
     FileParent,
@@ -139,6 +140,7 @@ def filter_files[*Ts](
     assessment: str | None = None,
     provisional: bool | None = None,
     origin_id: int | None = None,
+    detection: str | None = None,
 ) -> Select[*Ts]:
     """Apply the file listing filters shared by the API and the browser catalog."""
     if text:
@@ -164,6 +166,14 @@ def filter_files[*Ts](
         stmt = stmt.where(
             exists().where(FileOrigin.file_id == File.id, FileOrigin.origin_id == origin_id)
         )
+    if detection is not None:  # Files that have this detected issue and have not dismissed it.
+        stmt = stmt.where(
+            exists().where(
+                FileDetection.file_id == File.id,
+                FileDetection.code == detection,
+                FileDetection.dismissed.is_(False),
+            )
+        )
     return stmt
 
 
@@ -177,6 +187,7 @@ def list_files(
     assessment: str | None = None,
     provisional: bool | None = None,
     origin_id: int | None = None,
+    detection: str | None = None,
 ) -> r.Page[r.FileSummary]:
     stmt = select(File).where(File.id > _id_after(page)).order_by(File.id)
     stmt = filter_files(
@@ -187,6 +198,7 @@ def list_files(
         assessment=assessment,
         provisional=provisional,
         origin_id=origin_id,
+        detection=detection,
     )
     rows, cursor = _page_by_id(session, stmt, page)
     return r.Page[r.FileSummary].model_construct(
