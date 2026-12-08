@@ -134,6 +134,29 @@
     </form>
     <p class="muted">Changes only this file. Use the actions below for replacements.</p>
     {% if file.flaws %}<h3>Flaws</h3><p class="notes">{{ file.flaws }}</p>{% endif %}
+    <h3 id="issues">Detected issues</h3>
+    {% if file.detector_version is none %}
+    <p class="muted">Not checked: the file has not been collected since the collector began checking for issues.</p>
+    {% else %}
+    {% for d in file.detections %}
+    {% set sentence = d | issue %}
+    <div class="{{ 'muted' if d.dismissed else 'warn' }}">{{ '' if d.dismissed else '⚠ ' }}{{ sentence }}{% if d.dismissed %} <span class="tag">dismissed</span>{% endif %}
+      <form method="post" action="/files/{{ file.id }}/detections" class="inline">
+        {{ hidden(user, file.revision) }}
+        <input type="hidden" name="code" value="{{ d.code }}"><input type="hidden" name="dismissed" value="{{ '0' if d.dismissed else '1' }}">
+        <button type="submit" class="small plain" title="{{ 'Flag this issue again' if d.dismissed else 'Stop flagging this issue, for example when it is expected' }}">{{ "Restore" if d.dismissed else "Dismiss" }}</button>
+      </form>
+      {% if sentence not in (file.flaws or "") %}
+      <form method="post" action="/files/{{ file.id }}/detections/copy" class="inline">
+        {{ hidden(user, file.revision) }}
+        <input type="hidden" name="code" value="{{ d.code }}">
+        <button type="submit" class="small plain" title="Add this sentence to the file's flaws, where you can edit it">Copy to flaws</button>
+      </form>
+      {% endif %}
+    </div>
+    {% else %}<p class="muted">None found.</p>{% endfor %}
+    {% if not file.detections_complete %}<p class="muted small">Some checks could not run when it was last collected; collect it with “Re-read known files” and FFmpeg available to run them all.</p>{% endif %}
+    {% endif %}
     {% if file.notes %}<h3>Notes</h3><p class="notes">{{ file.notes }}</p>{% endif %}
   </section>
   <section>

@@ -13,6 +13,7 @@ from videx_contracts.api import commands as c
 from videx_contracts.api import previews as p
 from videx_contracts.api.resources import IdentificationBatchRequest, IdentificationRequest
 from videx_contracts.common import ASSESSMENTS, CLIP_CLASSIFICATIONS, format_timestamp
+from videx_contracts.detections import DETECTION_CODES
 from videx_contracts.wire import canonical_value
 from videx_server.api.v1.common import (
     RawBody,
@@ -121,12 +122,14 @@ def list_files(
     assessment: str | None = None,
     provisional: str | None = None,
     origin_id: Annotated[int | None, Query(ge=1)] = None,
+    detection: str | None = None,
     limit: Limit = reads.DEFAULT_LIMIT,
     cursor: str | None = None,
 ) -> JSONResponse:
     unassigned_flag = bool_param("unassigned", unassigned)
     provisional_flag = bool_param("provisional", provisional)
     _one_of("assessment", assessment, ASSESSMENTS)
+    _one_of("detection", detection, DETECTION_CODES)
     if video_id is not None and unassigned_flag is True:
         raise validation_error("unassigned", "cannot be combined with video_id")
     filters: JsonValue = {
@@ -136,6 +139,7 @@ def list_files(
         "assessment": assessment,
         "provisional": provisional_flag,
         "origin_id": origin_id,
+        "detection": detection,
     }
     with services.database.read() as session:
         page = reads.list_files(
@@ -147,6 +151,7 @@ def list_files(
             assessment=assessment,
             provisional=provisional_flag,
             origin_id=origin_id,
+            detection=detection,
         )
         return json_response(page)
 
@@ -315,6 +320,18 @@ def set_assessment(body: RawBody, services: ServicesDep, file_id: IdPath) -> JSO
         {"file_id": file_id},
         command,
         lambda session: files.set_assessment(session, file_id, command),
+    )
+
+
+@router.post("/files/{file_id}/detection-dismissals")
+def dismiss_detection(body: RawBody, services: ServicesDep, file_id: IdPath) -> JSONResponse:
+    command = parse_body(body, c.DetectionDismissal)
+    return _mutate(
+        services,
+        kinds.FILE_DETECTION_DISMISS,
+        {"file_id": file_id},
+        command,
+        lambda session: files.set_detection_dismissed(session, file_id, command),
     )
 
 

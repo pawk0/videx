@@ -68,6 +68,8 @@ Database migrations run automatically at startup. Open the server URL in a brows
 
 Files are read in full only the first time they are collected on a computer. The collector remembers each file's fingerprint and inspection in a local cache (`hash-cache.sqlite3` in the app's data folder, such as `%LOCALAPPDATA%\Videx\Videx Collector` on Windows), and later runs reuse them while the file's size and modification time are unchanged. Tick **Re-read known files** next to **Collect** to hash and inspect everything again; deleting the cache file is also safe.
 
+While collecting, the collector also checks each file for defects such as zero-filled data from an unfinished download, a file cut off before its declared length, or missing audio. The catalog shows them as **detected issues** on the file, apart from the flaws you write; dismiss one that is expected, or copy its sentence into the flaws.
+
 Workflow: add files or folders (drag and drop works), **Collect** to hash, inspect, and save them, assign and assess them in the browser catalog, then select them in the collector and choose **Rename…** to preview and apply identity-tag renames. **Trash rejected…** moves the selected files (or all listed ones) that the catalog marks as rejected to the Recycle Bin, after confirmation; their catalog records stay.
 
 ### Comparing two files side by side

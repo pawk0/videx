@@ -20,6 +20,7 @@ from videx_contracts.common import (
     Timestamp,
     Uuid,
 )
+from videx_contracts.detections import DetectionSet
 from videx_contracts.errors import ErrorBody
 
 PREVIEW_TTL_SECONDS = 1800
@@ -77,6 +78,8 @@ class CollectionInput(Contract):
     filename: Basename
     technical: TechnicalMetadata = UNKNOWN_TECHNICAL
     origins: list[CollectionOrigin] = []
+    # None: the collector makes no claim about detected issues; the stored set stays.
+    detections: DetectionSet | None = None
 
     @model_validator(mode="after")
     def _distinct_locators(self) -> CollectionInput:
@@ -96,6 +99,7 @@ class CollectionSave(CollectionInput, Mutation):
             filename=self.filename,
             technical=self.technical,
             origins=self.origins,
+            detections=self.detections,
         )
 
 

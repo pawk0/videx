@@ -1,6 +1,6 @@
 # Videx — API contracts
 
-Status: agreed API contracts for the initial version; implemented as Pydantic models in `packages/contracts` and routes in `packages/server`. Section 12 points to the follow-on specifications written alongside the code. Detected issues (`DetectionSet`, the `features` list, the `detection` filter, detection dismissals, and `detections` in collection commands) are agreed but not yet implemented.
+Status: agreed API contracts for the initial version; implemented as Pydantic models in `packages/contracts` and routes in `packages/server`. Section 12 points to the follow-on specifications written alongside the code.
 
 Last updated: 2026-12-08
 
@@ -39,7 +39,7 @@ All fields in response objects are present. Technical metadata is nullable at th
 
 Container/codec strings are inspection identifiers, not filename labels or encoder claims. Initial codec identifiers used by naming are `av1`, `h264`, `hevc`, and `vp9`; other nonblank identifiers are retained without inventing a supported tag. Extraction mappings and duration precedence belong in the later collector extraction specification.
 
-Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionSet`. `detector_version` is a positive integer and `complete` says whether every check of that version ran. `items` has at most 32 entries, sorted by `code` in code-point order, without repeated codes; an empty list means the checks found nothing. A `code` is a lowercase letter followed by at most 63 lowercase letters, digits, or underscores. `details` is a flat object of at most 16 keys of the same form, each value a JSON integer, a boolean, or a string of at most 200 characters; no nested values, nulls, or floats. The server accepts any well-formed code, including ones it does not know, so a newer collector never fails a save; it validates only this shape. The initial codes and their details are specified with the collector's checks (section 12).
+Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionSet`. `detector_version` is a positive integer and `complete` says whether every check of that version ran. `items` has at most 32 entries, sorted by `code` in code-point order, without repeated codes; an empty list means the checks found nothing. A `code` is one of `zero_filled_blocks`, `truncated`, `audio_missing`, `audio_video_length_mismatch`, and `mixed_interlacing`; any other is rejected like any invalid value. `details` is a flat object of at most 16 keys, each a lowercase letter followed by at most 63 lowercase letters, digits, or underscores, each value a JSON integer, a boolean, or a string of at most 200 characters; no nested values, nulls, or floats. The codes and their details are specified with the collector's checks (section 12); `videx_contracts.detections` holds the list and the sentence for each code, shared by the collector and the server.
 
 ## 2. Authentication and browser boundary
 
@@ -51,12 +51,9 @@ Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionS
   "server_time": "2026-11-14T12:00:00.000000Z",
   "hash_algorithms": ["blake3"],
   "preview_ttl_seconds": 1800,
-  "receipt_retention": "indefinite",
-  "features": ["collection_detections"]
+  "receipt_retention": "indefinite"
 }
 ```
-
-`features` lists optional request fields this server accepts; a missing list means none. Because unknown request fields are rejected, a client sends an optional field only to a server that lists its feature: `collection_detections` covers `detections` in collection commands (section 6).
 
 The browser uses server-rendered pages and HTMX forms calling the same application services. It does not retain the API key or use its session cookie to authenticate collector JSON routes. Browser routes are separate from `/api/v1`; form adapters produce the typed commands specified here and render their outcomes as HTML. This avoids requiring the browser to construct large integers or implement collector authentication.
 
@@ -252,7 +249,7 @@ Without a token, the server finds or inserts the complete fingerprint, adds the 
 
 Unknown extracted values never clear known values. For `primary_video`, compatible non-null values may fill missing fields only when none of its supplied known values conflicts. Any conflict in that group requires review of the entire group; do not assemble metadata from conflicting stream selections. Differences in other known metadata or origin details also require review. Return `409 collection_review_required` with conflict descriptions and save nothing, including no filename or origin additions.
 
-`detections` is an optional `DetectionSet` and is presence-sensitive: omitting it means the collector makes no claim, it is not materialized as a default, and a request without it keeps the digest it had before this field existed. A supplied set is applied in the same transaction by the replacement rule in DESIGN.md ([Detected issues](DESIGN.md#detected-issues)), which looks only at `detector_version` and `complete`. A file with no set takes it. A complete stored set is replaced only by a complete set with a higher version; an incomplete stored set is replaced by any complete set, or by an incomplete set with a higher version. Any other incoming set is ignored, without an error or warning. A replacement keeps `dismissed` for codes in both sets. Detected issues never produce conflicts or `collection_review_required`, and a save refused for any reason stores none of them. A changed set increments the file revision. Collection previews include the resulting set in the proposed file, and reviewed commits and merges that include a collection apply it by the same rule.
+`detections` is an optional `DetectionSet`, null by default: null means the collector makes no claim, and the stored set stays. A supplied set is applied in the same transaction by the replacement rule in DESIGN.md ([Detected issues](DESIGN.md#detected-issues)), which looks only at `detector_version` and `complete`. A file with no set takes it. A complete stored set is replaced only by a complete set with a higher version; an incomplete stored set is replaced by any complete set, or by an incomplete set with a higher version. Any other incoming set is ignored, without an error or warning. A replacement keeps `dismissed` for codes in both sets. Detected issues never produce conflicts or `collection_review_required`, and a save refused for any reason stores none of them. A changed set increments the file revision. Collection previews include the resulting set in the proposed file, and reviewed commits and merges that include a collection apply it by the same rule.
 
 `POST /collection-batches` takes `{items}`: 1–100 `/collections` bodies, each with its own distinct `operation_id`, and an optional `preview_token` like a single save. It is transport only: the batch has no operation ID or receipt of its own and returns no `Idempotency-Replayed` header. The server processes the items in order in one `BEGIN IMMEDIATE` transaction, each exactly as `POST /collections` would but in its own savepoint and under its own receipt (`collection.save.v1`, the same kind and digest as a single save). An item refused with an error (for example `collection_review_required`, `merge_required`, or an expired or stale preview) is rolled back to its savepoint, saves nothing, and does not stop the others; the items that succeed commit together. An unexpected server failure rolls back the whole transaction, and the server then saves the items again one transaction each, so the failure is reported only for the items it affects and the others are still saved. If the write transaction cannot start because the database is busy, the whole request returns `503 server_busy` and nothing is saved. The 200 response is `{items}`, one entry per item in order:
 
@@ -515,7 +512,7 @@ Implementation should validate these behaviors with shared request/response fixt
 11. Edits on one file cannot affect another file's origin labels/notes. Correction into an existing association unions only confirmed names and retains the earlier association date.
 12. Browser mutations reject missing/invalid CSRF, sessions expire without renewal, logout revokes immediately, and API-key rotation invalidates sessions across restarts. Collector authentication remains independent of browser sessions.
 13. A complete detected-issue set is never replaced by an incomplete set or by one with the same or a lower detector version; a newer complete set replaces it and keeps dismissals for codes in both. Detected issues never cause `collection_review_required`, and a refused save stores none of them.
-14. A collection without `detections` digests as it did before the field existed and leaves the stored set unchanged. An unknown well-formed code is stored and returned. The collector sends `detections` only to a server listing `collection_detections`.
+14. A collection without `detections` leaves the stored set unchanged. A code outside the list is rejected with 422, and nothing of that save is stored.
 
 ## 12. Follow-on specifications
 
@@ -524,7 +521,7 @@ The routes, payloads, token format, retry behavior, and confirmation boundaries 
 The following are deliberately left to specifications written alongside the relevant implementation work, not prerequisites for starting it:
 
 - Collector metadata extraction: inspection-tool field mapping, duration precedence, and unusual rotation handling. Written in the `videx_collector.inspection` module docstring (ffprobe).
-- Detected-issue checks: the initial codes and their `details` keys, thresholds such as the zero-filled block size, the ffprobe fields each check reads, and the current detector version. Written in the collector's detection module docstring, next to the checks.
+- Detected-issue checks: the initial codes and their `details` keys, thresholds such as the zero-filled block size, the ffprobe fields each check reads, and the current detector version. Written in the `videx_collector.detection` module docstring, next to the checks.
 - Filename parsing: recognizing existing identity, resolution, codec, `[vertical]`, and `[clip]` tags and isolating the original descriptive name. Implemented in `videx_contracts.tags` (identity tags) and `videx_server.naming.engine` (descriptive tags).
 - Suggestion ranking and thresholds, refined using real filenames and metadata. The current ranking (normalized-name similarity weighted by word rarity, sequence-number conflicts, graded duration, resolution and codec, provisional hash and size) is described and implemented in `videx_server.services.matching`; labelled name cases are in `fixtures/filenames/matching.json`.
 - Browser screens and filters. First version: videos, clips without a source, all files, unidentified, needs upgrade, rejected, and provisional views.

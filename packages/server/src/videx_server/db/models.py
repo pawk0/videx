@@ -9,6 +9,7 @@ from typing import override
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     ColumnElement,
     Dialect,
@@ -23,7 +24,9 @@ from sqlalchemy import (
     or_,
 )
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from videx_contracts.detections import DETECTION_CODES
 
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",
@@ -162,6 +165,10 @@ class File(Base):
     bitrate_bps: Mapped[int | None] = mapped_column(BigInteger)
     revision: Mapped[int] = mapped_column(Integer, default=1)
 
+    # Read-only and loaded in one query per batch of files (docs/DESIGN.md "Detected issues").
+    # Services write FileDetectionSet and FileDetection rows directly, then expire this.
+    detection_set: Mapped[FileDetectionSet | None] = relationship(lazy="selectin", viewonly=True)
+
     @hybrid_property
     def is_provisional(self) -> bool:
         """Without a complete fingerprint; also usable in queries (``File.is_provisional``)."""
@@ -186,6 +193,45 @@ class FileParent(Base):
     parent_file_id: Mapped[int] = mapped_column(
         ForeignKey("files.id", ondelete="RESTRICT"), primary_key=True
     )
+
+
+class FileDetectionSet(Base):
+    """The detected-issue set stored for a file: which checks found its issues."""
+
+    __tablename__ = "file_detection_sets"
+    __table_args__ = (
+        CheckConstraint("detector_version >= 1", name="detector_version_positive"),
+        CheckConstraint("complete IN (0, 1)", name="complete_boolean"),
+    )
+
+    file_id: Mapped[int] = mapped_column(
+        ForeignKey("files.id", ondelete="CASCADE"), primary_key=True
+    )
+    detector_version: Mapped[int] = mapped_column(Integer)
+    complete: Mapped[bool] = mapped_column(Boolean)
+
+    items: Mapped[list[FileDetection]] = relationship(
+        lazy="selectin", viewonly=True, order_by="FileDetection.code"
+    )
+
+
+class FileDetection(Base):
+    """One detected issue of a file's set; ``details`` is a JSON object."""
+
+    __tablename__ = "file_detections"
+    __table_args__ = (
+        CheckConstraint(_in("code", DETECTION_CODES), name="code"),
+        CheckConstraint("json_valid(details)", name="details_json"),
+        CheckConstraint("dismissed IN (0, 1)", name="dismissed_boolean"),
+        Index("ix_file_detections_code", "code", "dismissed"),
+    )
+
+    file_id: Mapped[int] = mapped_column(
+        ForeignKey("file_detection_sets.file_id", ondelete="CASCADE"), primary_key=True
+    )
+    code: Mapped[str] = mapped_column(Text, primary_key=True)
+    details: Mapped[str] = mapped_column(Text)
+    dismissed: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class Origin(Base):

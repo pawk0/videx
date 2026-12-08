@@ -36,11 +36,12 @@ from videx_contracts.common import (
     ORIGIN_KINDS,
     format_timestamp,
 )
+from videx_contracts.detections import DETECTION_CODES, DETECTION_LABELS, Detection, describe
 from videx_contracts.wire import canonical_value
 from videx_server.api.v1.common import validation_failure
 from videx_server.auth import credentials as cred
 from videx_server.db.models import File, Video
-from videx_server.errors import ApiError
+from videx_server.errors import ApiError, not_found
 from videx_server.logs import auth_log, client_address
 from videx_server.receipts import kinds
 from videx_server.receipts.store import MutationOutcome
@@ -140,6 +141,16 @@ def _static_url(path: str) -> str:
     return f"/static/{path}?v={digest}"
 
 
+def _issue(detection: Detection) -> str:
+    """The sentence for a detected issue (docs/DESIGN.md "Detected issues")."""
+    return describe(detection.code, detection.details)
+
+
+def _with_flaw(flaws: str | None, sentence: str) -> str:
+    """The flaws text with a detected issue's sentence added on its own line."""
+    return f"{flaws.rstrip()}\n{sentence}" if flaws and flaws.strip() else sentence
+
+
 _filters = cast(dict[str, object], templates.env.filters)
 _filters.update(
     duration=_duration,
@@ -149,10 +160,13 @@ _filters.update(
     bitrate=_bitrate,
     ts=_timestamp,
     pretty=_pretty,
+    issue=_issue,
 )
 _globals = cast(dict[str, object], templates.env.globals)
 _globals.update(
     ASSESSMENTS=ASSESSMENTS,
+    DETECTION_CODES=DETECTION_CODES,
+    DETECTION_LABELS=DETECTION_LABELS,
     CLIP_CLASSIFICATIONS=CLIP_CLASSIFICATIONS,
     DERIVATION_TYPES=DERIVATION_TYPES,
     ORIGIN_KINDS=ORIGIN_KINDS,
@@ -1038,6 +1052,9 @@ async def files_page(request: Request) -> Response:
     assessment = params.get("assessment") or view.get("assessment")
     if assessment not in (None, *ASSESSMENTS):
         assessment = None
+    issue = params.get("issue") or None
+    if issue not in DETECTION_CODES:
+        issue = None
     listing = browse.Listing.parse(
         browse.FILE_SORTS,
         params.get("sort"),
@@ -1055,6 +1072,7 @@ async def files_page(request: Request) -> Response:
             unassigned=view.get("unassigned"),
             assessment=cast(str | None, assessment),
             provisional=view.get("provisional"),
+            detection=issue,
         )
         ids = [f.id for f in result.items]
         video = None if video_id is None else session.get(Video, video_id)
@@ -1072,6 +1090,7 @@ async def files_page(request: Request) -> Response:
         "video": video_id,
         "q": text,
         "assessment": assessment if view_name == "all" else None,
+        "issue": issue,
     }
     return render(
         request,
@@ -1082,6 +1101,7 @@ async def files_page(request: Request) -> Response:
             "views": FILE_VIEWS,
             "q": text,
             "assessment": assessment,
+            "issue": issue,
             "listing": listing,
             "params": _listing_params(listing, filters),
             "queue": (Queue(listing, text).params if view.get("unassigned") else None),
@@ -1414,6 +1434,64 @@ async def file_assessment(request: Request, file_id: int) -> Response:
         lambda session: files.set_assessment(session, file_id, command),
     )
     return see_other(local_path(form.get("back"), f"/files/{file_id}"))
+
+
+@router.post("/files/{file_id}/detections")
+async def file_detection(request: Request, file_id: int) -> Response:
+    """Dismiss, or restore, one detected issue."""
+    _, form = await checked_form(request)
+    command = build(
+        c.DetectionDismissal,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "code": form.get("code"),
+            "dismissed": form.get("dismissed") == "1",
+        },
+    )
+    await mutate(
+        request,
+        kinds.FILE_DETECTION_DISMISS,
+        {"file_id": file_id},
+        command,
+        lambda session: files.set_detection_dismissed(session, file_id, command),
+    )
+    return see_other(f"/files/{file_id}#issues")
+
+
+@router.post("/files/{file_id}/detections/copy")
+async def file_detection_copy(request: Request, file_id: int) -> Response:
+    """Copy to flaws: add a detected issue's sentence to the file's flaws, nothing else.
+
+    The text is built from the flaws as read now; the submitted revision makes the edit fail
+    if the file changed since the page showed it."""
+    _, form = await checked_form(request)
+    code = form.get("code")
+
+    def load(session: Session) -> str:
+        file = s.file_summary(q.get_file(session, file_id))
+        detection = next((d for d in file.detections if d.code == code), None)
+        if detection is None:
+            raise not_found("detection", code or "")
+        return _with_flaw(file.flaws, _issue(detection))
+
+    flaws = await read(request, load)
+    command = build(
+        c.FileEdit,
+        {
+            "operation_id": _op(form),
+            "expected_revision": form.integer("expected_revision"),
+            "flaws": flaws,
+        },
+    )
+    await mutate(
+        request,
+        kinds.FILE_EDIT,
+        {"file_id": file_id},
+        command,
+        lambda session: files.edit_file(session, file_id, command),
+    )
+    return see_other(f"/files/{file_id}#issues")
 
 
 @router.post("/files/{file_id}/filenames")

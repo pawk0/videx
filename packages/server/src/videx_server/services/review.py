@@ -6,12 +6,14 @@ with ``persist``. Keeping the logic on plain data lets previews and commits shar
 implementation, and lets a commit recompute exactly what was reviewed.
 """
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, cast
 
 from pydantic import JsonValue
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from videx_contracts.api.previews import (
@@ -29,7 +31,16 @@ from videx_contracts.common import (
     TechnicalMetadata,
     format_timestamp,
 )
-from videx_server.db.models import File, FileOrigin, FileOriginFilename, Origin, Video
+from videx_contracts.detections import DetectionSet, replaces
+from videx_server.db.models import (
+    File,
+    FileDetection,
+    FileDetectionSet,
+    FileOrigin,
+    FileOriginFilename,
+    Origin,
+    Video,
+)
 from videx_server.errors import ApiError, validation_error
 from videx_server.services import queries as q
 from videx_server.services.origins import add_filename
@@ -57,6 +68,61 @@ class OriginDetail:
     names: set[str] = field(default_factory=set[str])
 
 
+def details_json(details: dict[str, bool | int | str]) -> str:
+    """The stored form of a detection's details: compact JSON with sorted keys."""
+    return json.dumps(details, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+@dataclass(frozen=True)
+class DetectionsState:
+    """A file's detected-issue set (docs/DESIGN.md "Detected issues"). Frozen, so copies of a
+    ``FileState`` may share it. ``items`` are ``(code, details_json, dismissed)`` by code."""
+
+    detector_version: int
+    complete: bool
+    items: tuple[tuple[str, str, bool], ...]
+
+    @classmethod
+    def of(cls, stored: FileDetectionSet) -> DetectionsState:
+        return cls(
+            stored.detector_version,
+            stored.complete,
+            tuple((i.code, i.details, i.dismissed) for i in stored.items),
+        )
+
+    def json(self) -> dict[str, JsonValue]:
+        return {
+            "detector_version": self.detector_version,
+            "complete": self.complete,
+            "items": [
+                {"code": code, "details": json.loads(details), "dismissed": dismissed}
+                for code, details, dismissed in self.items
+            ],
+        }
+
+
+def apply_detections(
+    stored: DetectionsState | None, incoming: DetectionSet
+) -> DetectionsState | None:
+    """The set a file keeps after a collection reports ``incoming``.
+
+    A replacement keeps the dismissal of every code both sets have; codes the new set lacks go,
+    dismissals included."""
+    if stored is not None and not replaces(
+        incoming.detector_version, incoming.complete, stored.detector_version, stored.complete
+    ):
+        return stored
+    dismissed = {code for code, _, d in (stored.items if stored else ()) if d}
+    return DetectionsState(
+        incoming.detector_version,
+        incoming.complete,
+        tuple(
+            (item.code, details_json(dict(item.details)), item.code in dismissed)
+            for item in incoming.items
+        ),
+    )
+
+
 @dataclass
 class FileState:
     id: int | None
@@ -72,6 +138,7 @@ class FileState:
     technical: TechnicalMetadata  # Frozen: merging replaces it, so copies may share it.
     filenames: set[str]
     origins: dict[tuple[str, str], OriginDetail]
+    detections: DetectionsState | None = None  # Only collection changes it.
 
     def copy(self) -> FileState:
         return replace(
@@ -138,6 +205,7 @@ def load_state(session: Session, file: File) -> FileState:
         technical=technical_of(file),
         filenames=set(filenames),
         origins=origins,
+        detections=None if file.detection_set is None else DetectionsState.of(file.detection_set),
     )
 
 
@@ -191,6 +259,7 @@ def state_json(state: FileState) -> dict[str, JsonValue]:
         "technical": state.technical.model_dump(mode="json"),
         "filenames": json_list(sorted(state.filenames)),
         "origin_details": details,
+        "detections": None if state.detections is None else state.detections.json(),
     }
 
 
@@ -350,6 +419,8 @@ def apply_collection(
     """Apply one collected encounter: filename, confirmed origins, compatible metadata."""
     state.filenames.add(collection.filename)
     merge_technical(state, collection.technical, resolver, prefix)
+    if collection.detections is not None:  # Never a conflict: newer or complete results win.
+        state.detections = apply_detections(state.detections, collection.detections)
     # Register new locators first so conflict keys use final sorted indices.
     for entry in collection.origins:
         origin = entry.origin
@@ -507,7 +578,33 @@ def persist(session: Session, file: File, state: FileState, now: datetime) -> bo
                 session.add(FileOriginFilename(file_id=file.id, origin_id=origin.id, filename=name))
                 changed = True
         session.flush()
-    return changed
+    return write_detections(session, file, state.detections) or changed
+
+
+def write_detections(session: Session, file: File, wanted: DetectionsState | None) -> bool:
+    """Store ``wanted`` as the file's detected-issue set; returns whether it changed.
+
+    ``None`` never removes a stored set: only a newer set replaces one."""
+    if wanted is None:
+        return False
+    stored = session.get(FileDetectionSet, file.id)
+    if stored is not None and DetectionsState.of(stored) == wanted:
+        return False
+    if stored is None:
+        stored = FileDetectionSet(file_id=file.id)
+        session.add(stored)
+    stored.detector_version, stored.complete = wanted.detector_version, wanted.complete
+    session.flush()
+    session.execute(delete(FileDetection).where(FileDetection.file_id == file.id))
+    session.add_all(
+        FileDetection(file_id=file.id, code=code, details=details, dismissed=dismissed)
+        for code, details, dismissed in wanted.items
+    )
+    session.flush()
+    # The relationships are read-only: load them again on next access.
+    session.expire(stored, ["items"])
+    session.expire(file, ["detection_set"])
+    return True
 
 
 def blocked(code: str, message: str, details: dict[str, JsonValue] | None = None) -> Blocker:

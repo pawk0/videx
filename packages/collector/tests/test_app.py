@@ -526,6 +526,9 @@ def summary(file_id: int, video_id: int | None, assessment: str) -> FileSummary:
             "derivation_type": None,
             "technical": UNKNOWN_TECHNICAL.model_dump(mode="json"),
             "flaws": None,
+            "detector_version": None,
+            "detections_complete": None,
+            "detections": [],
         },
         strict=False,
     )

@@ -272,8 +272,15 @@ def with_origin(item: dict[str, Any], url: str = "https://example.com/release") 
 def test_collection_batch_reads_known_files_in_a_fixed_number_of_queries(
     api: Api, services: Services
 ) -> None:
+    detections = {"detector_version": 1, "complete": True, "items": [{"code": "audio_missing"}]}
     known = [
-        with_origin(save(fingerprint=fingerprint(f"{i:02x}" * 32), filename=f"File {i}.mkv"))
+        with_origin(
+            save(
+                fingerprint=fingerprint(f"{i:02x}" * 32),
+                filename=f"File {i}.mkv",
+                detections=detections,
+            )
+        )
         for i in range(12)
     ]
     first = batch(api, known)
@@ -297,8 +304,9 @@ def test_collection_batch_reads_known_files_in_a_fixed_number_of_queries(
             "INSERT",
         }
         counts.append(statements.count("SELECT"))
-    # Receipts, files, and their origin filenames, origins, and filenames: one query each.
-    assert counts == [5, 5]
+    # Receipts, files, their detection sets and detected issues, origin filenames, origins,
+    # and filenames: one query each.
+    assert counts == [7, 7]
     stored = api.file(first[0]["acknowledgment"]["result"]["file_id"])
     assert stored["filenames"] == ["File 0.mkv"]
     assert stored["origins"][0]["filenames"] == ["File 0.mkv"]

@@ -1,6 +1,6 @@
 # Videx — database schema
 
-Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues (the `files.detector_version` and `files.detections_complete` columns and the `file_detections` table) are agreed but not yet implemented; they need a new migration.
+Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration.
 
 Last updated: 2026-12-08
 
@@ -32,7 +32,8 @@ erDiagram
     files ||--o{ file_parents : "output"
     files ||--o{ file_parents : "input"
     files ||--o{ file_filenames : "known names"
-    files ||--o{ file_detections : "detected issues"
+    files ||--o| file_detection_sets : "detected-issue set"
+    file_detection_sets ||--o{ file_detections : "detected issues"
     origins ||--o{ file_origins : "locator"
     files ||--o{ file_origins : "confirmed origin"
     file_origins ||--o{ file_origin_filenames : "confirmed names"
@@ -94,8 +95,6 @@ Positions need not be contiguous. Reordering is one transaction; use temporary u
 | `width`, `height` | integer? each | Positive whole-pixel dimensions in final display orientation/proportions, present together |
 | `scan_type` | text? | `progressive` or `interlaced`; NULL means unknown |
 | `bitrate_bps` | integer? | Positive overall file bitrate in bits per second, including all streams and container overhead |
-| `detector_version` | integer? | Positive collector detector version of the stored detected-issue set; NULL when no set was ever recorded |
-| `detections_complete` | integer? | 1 when every check of that version ran, 0 when some could not; NULL exactly when `detector_version` is NULL |
 | `revision` | integer | Positive; default 1 |
 
 Database constraints:
@@ -103,7 +102,6 @@ Database constraints:
 - Algorithm and hash are either both NULL or both present. Present values must have the supported algorithm and digest format. Size may be independently known or unknown.
 - `UQ(hash_algorithm, full_hash, byte_size)` enforces complete fingerprint uniqueness. SQLite permits multiple entries with a NULL key component, so provisional records can coexist. Never treat them as exact duplicates.
 - Numeric bounds, paired-field nullability, and enum membership have explicit checks. Pydantic additionally rejects nonfinite numbers and invalid input types.
-- `detector_version` and `detections_complete` are both NULL or both present, and `detections_complete` is 0 or 1. The service keeps a file with no set free of `file_detections` rows.
 
 Provisional status is computed from missing hash or size, not stored. A complete fingerprint can remain unassigned to a video. A complete fingerprint is immutable through ordinary metadata edits. An explicit Correct fingerprint action may fix a manually entered hash or size mistake after a before/after preview and confirmation. The corrected fingerprint must remain complete and must not duplicate another record's complete fingerprint; block such a collision without merging. The action corrects a description of the same bytes, never repurposes a record for different collected bytes. Revalidate the fingerprint, expected revision, and uniqueness inside the write transaction, increment the file revision, and save a retry receipt atomically. Changing a collected file's bytes requires a separate file record. General merging of complete records remains out of scope. Completing a provisional record, or merging it into a complete one, requires any already-known hash or size to equal the complete fingerprint; a contradiction blocks the action until the provisional value is fixed by an ordinary edit.
 
@@ -122,18 +120,26 @@ Composite PK `(child_file_id, parent_file_id)` prevents duplicate inputs. `CHECK
 
 The service enforces a non-NULL derivation type when links exist; at most one parent for re-encode, remux, and clip extraction; any number for assembly or other/unknown. These checks apply to type edits, relationship edits, and merges. Parent assignment never changes assessments.
 
+### `file_detection_sets`
+
+| Column | Type | Meaning / constraint |
+|---|---|---|
+| `file_id` | integer PK, FK → files | Owner; a file has at most one set, and none until a collection records one |
+| `detector_version` | integer | Positive collector detector version of the set |
+| `complete` | integer | 1 when every check of that version ran, 0 when some could not |
+
 ### `file_detections`
 
 | Column | Type | Meaning / constraint |
 |---|---|---|
-| `file_id` | integer FK → files | Owner |
-| `code` | text | Detected-issue code: a lowercase letter, then at most 63 lowercase letters, digits, or underscores |
-| `details` | text | JSON object of the few values behind the detection, in the shape the [API contracts](API.md#1-transport-and-common-types) define; `{}` when there are none |
+| `file_id` | integer FK → file_detection_sets | Owner set, and so its file: a detected issue cannot exist without a set |
+| `code` | text | One of `zero_filled_blocks`, `truncated`, `audio_missing`, `audio_video_length_mismatch`, `mixed_interlacing`, enforced by CHECK; adding a code needs a migration |
+| `details` | text | Valid JSON (CHECK): an object of the few values behind the detection, in the shape the [API contracts](API.md#1-transport-and-common-types) define, stored compactly with sorted keys; `{}` when there are none |
 | `dismissed` | integer | 0 or 1; default 0 |
 
 Composite PK `(file_id, code)`: a file has each code at most once, and a check that finds several places reports them in one row's details. Index `(code, dismissed)` for filtering files by detected issue.
 
-These rows and the file's `detector_version` and `detections_complete` are one set, replaced together in the collection write transaction under the rules in DESIGN.md ([Detected issues](DESIGN.md#detected-issues)). A replacement keeps `dismissed` for codes in both the old and new sets. Any change to the set or a dismissal increments the file revision. Codes the server does not know are stored as received. Details hold derived numbers and short strings only, never paths, filenames, or raw inspection output. Only collection writes these rows; manual entry, metadata edits, and fingerprint correction leave them unchanged, and a provisional record has none.
+Keeping the version and completeness in their own table, rather than on `files`, lets the migration add them without rebuilding `files`, and its foreign key enforces that rows belong to a set. A set and its rows are replaced together in the collection write transaction under the rules in DESIGN.md ([Detected issues](DESIGN.md#detected-issues)). A replacement keeps `dismissed` for codes in both the old and new sets. Any change to the set or a dismissal increments the file revision. Deleting a file cascades to its set and rows. Details hold derived numbers and short strings only, never paths, filenames, or raw inspection output. Only collection writes these rows; manual entry, metadata edits, and fingerprint correction leave them unchanged, and a provisional record has none.
 
 ## 3. Origins and encountered filenames
 
@@ -309,7 +315,7 @@ Initial resolution-table storage: versioned server configuration rather than cat
 8. **Identity-tag prefix scope — agreed 2026-11-21:** prefixes are unique catalog-wide among records with a full hash, including hash-only provisional records. Lookup by prefix does not require a video number, so a stale video number still resolves.
 9. **Session credential generation — agreed 2026-11-21:** derived from the configured API key by HMAC-SHA-256 over a fixed label rather than persisted state. API keys must be at least 32 characters and are compared in constant time. No application-level sign-in rate limiting in v1.
 10. **Deferred specifications — agreed 2026-11-21:** metadata extraction mapping, filename parsing, suggestion ranking, browser screens, and operational configuration are specified alongside their implementation, as listed in [API contracts section 12](API.md#12-follow-on-specifications).
-11. **Detected issues — agreed 2026-12-08:** defects the collector finds are stored as coded rows in `file_detections`, separate from the user's free-text `flaws`, which no automatic process writes. One set per file, tagged with the collector's detector version and whether every check ran, and replaced without review by the rules in DESIGN.md: a complete set gives way only to a complete set from a newer version. The user can only dismiss a detected issue. Unknown codes are stored so that collector and server versions can differ without failing collection.
+11. **Detected issues — agreed 2026-12-08:** defects the collector finds are stored as coded rows in `file_detections` under a `file_detection_sets` row per file, separate from the user's free-text `flaws`, which no automatic process writes. One set per file, tagged with the collector's detector version and whether every check ran, and replaced without review by the rules in DESIGN.md: a complete set gives way only to a complete set from a newer version. The user can only dismiss a detected issue. Codes are a fixed list shared by the collector and the server through the contracts package; the collector and server are released together.
 
 ## 10. Implementation acceptance cases
 
@@ -329,5 +335,5 @@ When implementing the schema and services, verify these behaviors with transacti
 - Blocked deletion leaves all data unchanged; successful deletion never reuses the video number.
 - Browser sessions expire seven days after sign-in without extension by activity, stop working immediately on logout, and are invalidated by API-key changes across restarts. CSRF checks cover sign-in, logout, and other browser mutations.
 - A file's detected-issue set is replaced only as DESIGN.md allows: a complete set never by an incomplete set or by one from the same or an older detector version. A replacement keeps dismissals for codes in both sets and drops the rows of codes no longer reported. Detected issues never cause a review or block a save, and a refused save stores none of them.
-- A collection without detected issues leaves the stored set unchanged. An unknown well-formed code is stored and returned. Deleting a file removes its detected issues.
+- A collection without detected issues leaves the stored set unchanged. A code outside the list is refused by the CHECK constraint. Deleting a file removes its set and detected issues.
 - At 30 minutes, preview tokens cannot authorize new operations; changed relevant state invalidates even unexpired previews. Expiry pauses a rename batch before the next local rename, but does not block an authenticated completed-operation retry or successful local rename report.

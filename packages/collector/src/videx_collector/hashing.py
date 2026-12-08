@@ -10,9 +10,11 @@ from pathlib import Path
 
 import blake3
 
+from videx_collector.detection import ZERO_BLOCK, ZeroBlocks, ZeroScan
 from videx_contracts.common import Fingerprint
 
 CHUNK_SIZE = 16 * 1024 * 1024
+assert CHUNK_SIZE % ZERO_BLOCK == 0  # Chunks hold whole blocks for the zero-block check.
 
 
 class HashError(Exception):
@@ -51,6 +53,8 @@ class LocalSnapshot:
 class HashResult:
     fingerprint: Fingerprint
     snapshot: LocalSnapshot
+    # The zero-block check made while reading; None when the file was not read (cached).
+    zero_blocks: ZeroBlocks | None = None
 
 
 def hash_file(
@@ -58,14 +62,17 @@ def hash_file(
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> HashResult:
-    """Hash the whole file, verifying it did not change while being read."""
+    """Hash the whole file, verifying it did not change while being read, and check it for
+    zero-filled blocks on the way (videx_collector.detection)."""
     try:
         before = LocalSnapshot.of(path)
         hasher = blake3.blake3(max_threads=blake3.blake3.AUTO)
+        zeros = ZeroScan()
         done = 0
         with path.open("rb") as handle:
             while chunk := handle.read(CHUNK_SIZE):
                 hasher.update(chunk)
+                zeros.feed(done, chunk)
                 done += len(chunk)
                 if progress is not None:
                     progress(done, before.size)
@@ -79,4 +86,5 @@ def hash_file(
     return HashResult(
         Fingerprint(hash_algorithm="blake3", full_hash=hasher.hexdigest(), byte_size=done),
         after,
+        zeros.result(),
     )

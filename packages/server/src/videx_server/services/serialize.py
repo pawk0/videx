@@ -1,5 +1,6 @@
 """Convert persistence rows into API contract models."""
 
+import json
 from typing import cast
 
 from sqlalchemy.orm import Session
@@ -18,6 +19,7 @@ from videx_contracts.common import (
     ScanType,
     TechnicalMetadata,
 )
+from videx_contracts.detections import Detection, DetectionCode
 from videx_server.db import models as m
 from videx_server.services import queries as q
 
@@ -42,6 +44,21 @@ def technical_of(file: m.File) -> TechnicalMetadata:
         ),
         bitrate_bps=file.bitrate_bps,
     )
+
+
+def detections_of(file: m.File) -> list[Detection]:
+    """The file's stored detected issues, sorted by code, including dismissed ones."""
+    detection_set = file.detection_set
+    if detection_set is None:
+        return []
+    return [
+        Detection.model_construct(
+            code=cast(DetectionCode, item.code),
+            details=json.loads(item.details),
+            dismissed=item.dismissed,
+        )
+        for item in detection_set.items
+    ]
 
 
 def video_summary(video: m.Video) -> r.VideoSummary:
@@ -81,6 +98,11 @@ def file_summary(file: m.File) -> r.FileSummary:
         derivation_type=cast(DerivationType | None, file.derivation_type),
         technical=technical_of(file),
         flaws=file.flaws,
+        detector_version=None
+        if file.detection_set is None
+        else file.detection_set.detector_version,
+        detections_complete=None if file.detection_set is None else file.detection_set.complete,
+        detections=detections_of(file),
     )
 
 

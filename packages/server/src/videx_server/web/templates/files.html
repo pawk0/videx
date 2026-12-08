@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, sort_th, pager, per_page_select, picker with context %}
+{% from "macros.html" import hidden, issue_list, sort_th, pager, per_page_select, picker with context %}
 {% block title %}{{ views[view].title }}{% endblock %}
 {% block content %}
 <h1>{{ views[view].title }}{% if video %} of <a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% endif %}</h1>
@@ -13,6 +13,10 @@
     {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == assessment %}selected{% endif %}>{{ a }}</option>{% endfor %}
   </select>
   {% endif %}
+  <select name="issue" aria-label="Detected issue">
+    <option value="">Any or no detected issue</option>
+    {% for code in DETECTION_CODES %}<option value="{{ code }}" {% if code == issue %}selected{% endif %}>{{ DETECTION_LABELS[code] }}</option>{% endfor %}
+  </select>
   {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
   {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
   {{ per_page_select(listing) }}
@@ -44,7 +48,7 @@
     <td>{{ f.technical.primary_video.video_codec or "" }}</td>
     <td>{% if f.technical.duration_us is not none %}{{ f.technical.duration_us | short_duration }}{% endif %}</td>
     <td class="nowrap">{{ f.fingerprint.byte_size | short_size }}</td>
-    <td class="wrap">{{ f.flaws or "" }}</td>
+    <td class="wrap">{{ f.flaws or "" }}{{ issue_list(f) }}</td>
     {% if view == "needs_upgrade" %}<td>{% for pid in parents[f.id] %}<a href="/files/{{ pid }}">#{{ pid }}</a> {% endfor %}</td>{% endif %}
   </tr>
   {% else %}<tr><td colspan="11" class="muted">No files match.</td></tr>{% endfor %}

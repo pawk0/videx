@@ -17,10 +17,12 @@ from videx_contracts.common import (
     Id,
     OriginAssociation,
     PartialFingerprint,
+    PositiveInt,
     Revision,
     TechnicalMetadata,
     Timestamp,
 )
+from videx_contracts.detections import Detection
 
 
 class ServerInfo(Contract):
@@ -68,6 +70,11 @@ class FileSummary(Contract):
     derivation_type: DerivationType | None
     technical: TechnicalMetadata
     flaws: str | None
+    # The stored detected-issue set (docs/DESIGN.md "Detected issues"): both None when no set
+    # was ever recorded. Detections are sorted by code and include dismissed ones.
+    detector_version: PositiveInt | None
+    detections_complete: bool | None
+    detections: list[Detection]
 
 
 class File(FileSummary):
