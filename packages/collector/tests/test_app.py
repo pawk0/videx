@@ -321,6 +321,24 @@ def test_rename_dialog_fits_columns_once_per_step_not_per_row(
     assert len(fits) <= 3  # Opening, starting the step, and finishing it.
 
 
+def test_rename_dialog_shows_progress_while_previewing(tmp_path: Path) -> None:
+    fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
+    items: list[RenameItem] = []
+    for n in range(3):
+        path = tmp_path / f"{n}.mkv"
+        path.write_bytes(b"1")
+        items.append(RenameItem(path, n + 1, HashResult(fingerprint, LocalSnapshot.of(path))))
+    dialog = RenameDialog(None, cast(VidexClient, ReadyClient()), items)
+    assert dialog.progress.isVisibleTo(dialog) and dialog.progress.maximum() == 3
+    assert dialog.status.text() == "Fetching previews: 0 of 3…"
+    seen: list[int] = []
+    dialog.progress.valueChanged.connect(seen.append)
+    wait_until(lambda: not dialog.busy)
+    assert seen == [1, 2, 3]
+    assert not dialog.progress.isVisibleTo(dialog)
+    assert dialog.status.text().startswith("3 file(s) ready")
+
+
 def test_reread_option_reaches_the_collect_job(tmp_path: Path) -> None:
     assert make_window(tmp_path).reread.isHidden()  # No cache: nothing to re-read.
     cache = HashCache(tmp_path / "cache.sqlite3")

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -458,6 +459,8 @@ class RenameDialog(QDialog):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.status = QLabel("Fetching previews…")
         self.status.setWordWrap(True)
+        self.progress = QProgressBar()
+        self.progress.setVisible(False)
         self.confirm = QPushButton("Confirm renames")
         self.confirm.setEnabled(False)
         self.confirm.clicked.connect(self._run)
@@ -470,6 +473,7 @@ class RenameDialog(QDialog):
         close.clicked.connect(self._close)
         layout = QVBoxLayout(self)
         layout.addWidget(self.table)
+        layout.addWidget(self.progress)
         layout.addWidget(self.status)
         row = QHBoxLayout()
         row.addWidget(self.refresh)
@@ -508,6 +512,7 @@ class RenameDialog(QDialog):
     def _set_busy(self, busy: bool, message: str) -> None:
         self.busy = busy
         self.status.setText(message)
+        self.progress.setVisible(busy)
         self._render()
 
     def _start(
@@ -516,15 +521,23 @@ class RenameDialog(QDialog):
         indexes: list[int],
         step: Callable[[list[RenameItem], Callable[[RenameItem], None]], None],
         then: Callable[[], None],
+        total: int | None = None,
     ) -> None:
         """Run ``step`` on copies of the given rows; each copy reported back replaces its row.
 
         The worker never touches ``self.items``: rows are copied here and put back on the UI
         thread, both as each item changes (``update``) and when the step ends.
+
+        ``message`` is shown with ``{done}`` and ``{total}`` filled in as rows report back;
+        ``total`` is how many rows ``step`` handles, all of ``indexes`` unless given.
         """
         copies = [self.items[i].copy() for i in indexes]
         rows = {id(c): i for c, i in zip(copies, indexes, strict=True)}
-        self._set_busy(True, message)
+        count = len(indexes) if total is None else total
+        handled: set[int] = set()
+        self.progress.setRange(0, max(count, 1))
+        self.progress.setValue(0)
+        self._set_busy(True, message.format(done=0, total=count))
 
         def work(report: tasks.Report) -> list[RowUpdate]:
             def update(item: RenameItem) -> None:
@@ -546,6 +559,11 @@ class RenameDialog(QDialog):
                 self._put(value)
                 self._render_row(value.row)
                 self._render_controls()
+                if self.busy and value.row not in handled:
+                    handled.add(value.row)
+                    done = min(len(handled), count)
+                    self.progress.setValue(done)
+                    self.status.setText(message.format(done=done, total=count))
 
         def finished(updates: list[RowUpdate]) -> None:
             for update in updates:
@@ -562,7 +580,7 @@ class RenameDialog(QDialog):
             preview_items(self.client, items, update)
 
         indexes = [i for i, item in enumerate(self.items) if item.previewable]
-        self._start("Fetching previews…", indexes, step, self._previewed)
+        self._start("Fetching previews: {done} of {total}…", indexes, step, self._previewed)
 
     def _previewed(self) -> None:
         ready = sum(1 for i in self.items if i.state == "ready")
@@ -573,7 +591,8 @@ class RenameDialog(QDialog):
             run_batch(self.client, items, on_update=update)
 
         indexes = list(range(len(self.items)))
-        self._start("Renaming one file at a time…", indexes, step, self._finished)
+        ready = sum(1 for item in self.items if item.state == "ready")
+        self._start("Renaming {done} of {total}…", indexes, step, self._finished, ready)
 
     def _retry_report(self) -> None:
         def step(items: list[RenameItem], update: Callable[[RenameItem], None]) -> None:
@@ -582,7 +601,9 @@ class RenameDialog(QDialog):
                 update(item)
 
         indexes = [i for i, item in enumerate(self.items) if item.state == "pending_report"]
-        self._start("Retrying the catalog update…", indexes, step, self._finished)
+        self._start(
+            "Retrying the catalog update: {done} of {total}…", indexes, step, self._finished
+        )
 
     def _finished(self) -> None:
         pending = any(i.state == "pending_report" for i in self.items)
