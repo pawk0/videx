@@ -34,7 +34,7 @@ from videx_collector.renaming import (
     report_pending,
     run_batch,
 )
-from videx_collector.trashing import find_rejected, move_to_trash
+from videx_collector.trashing import find_rejected, trash_all
 from videx_contracts.api.commands import AssessmentSet, VideoCreate
 from videx_contracts.api.previews import CollectionOrigin, CollectionSave, Resolution
 from videx_contracts.common import Fingerprint, OriginInput, PrimaryVideo, TechnicalMetadata
@@ -341,7 +341,9 @@ def test_trash_only_rejected_and_unchanged_files(
             ),
         )
 
-    check = find_rejected(client, items)
+    checked: list[object] = []
+    check = find_rejected(client, items, emit=checked.append)
+    assert checked == [1, 2, 3]
     assert [i.path.name for i in check.rejected] == ["Rejected.mkv", "Changed.mkv"]
     assert check.not_rejected == 1 and not check.errors
 
@@ -352,9 +354,12 @@ def test_trash_only_rejected_and_unchanged_files(
         return True
 
     (tmp_path / "Changed.mkv").write_bytes(b"\xff" * 10)
-    rejected, changed = check.rejected
-    assert move_to_trash(rejected, trash) is None
-    assert move_to_trash(changed, trash) is not None
+    rejected, _changed = check.rejected
+    handled: list[object] = []
+    result = trash_all(check.rejected, trash, handled.append)
+    assert handled == [1, 2]
+    assert result.moved == {tmp_path / "Rejected.mkv"}
+    assert [p.split(":")[0] for p in result.problems] == ["Changed.mkv"]
     assert trashed == [tmp_path / "Rejected.mkv"]
     # The catalog keeps the record.
     assert client.file(rejected.file_id).assessment == "rejected"

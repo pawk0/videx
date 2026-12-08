@@ -23,26 +23,54 @@ class RejectedCheck:
     errors: list[str] = field(default_factory=list[str])
 
 
+@dataclass(slots=True)
+class Trashed:
+    moved: set[Path] = field(default_factory=set[Path])
+    problems: list[str] = field(default_factory=list[str])
+
+
 def find_rejected(
     client: VidexClient,
     items: Iterable[SavedFile],
     cancelled: Callable[[], bool] | None = None,
+    emit: Callable[[object], None] | None = None,
 ) -> RejectedCheck:
-    """Ask the catalog for each file's current assessment and keep the rejected ones."""
+    """Ask the catalog for each file's current assessment and keep the rejected ones.
+
+    After each file, emits the number of files checked so far.
+    """
     check = RejectedCheck()
-    for item in items:
+    for index, item in enumerate(items):
         if cancelled is not None and cancelled():
             break
         try:
             detail = client.file(item.file_id)
         except (ApiError, UncertainOutcome) as exc:
             check.errors.append(f"{item.path.name}: {exc}")
-            continue
-        if detail.assessment == "rejected":
-            check.rejected.append(item)
         else:
-            check.not_rejected += 1
+            if detail.assessment == "rejected":
+                check.rejected.append(item)
+            else:
+                check.not_rejected += 1
+        if emit is not None:
+            emit(index + 1)
     return check
+
+
+def trash_all(
+    items: Iterable[SavedFile], trash: Trash, emit: Callable[[object], None] | None = None
+) -> Trashed:
+    """Trash each confirmed file; after each, emits the number of files handled so far."""
+    result = Trashed()
+    for index, item in enumerate(items):
+        problem = move_to_trash(item, trash)
+        if problem is None:
+            result.moved.add(item.path)
+        else:
+            result.problems.append(f"{item.path.name}: {problem}")
+        if emit is not None:
+            emit(index + 1)
+    return result
 
 
 def move_to_trash(item: SavedFile, trash: Trash) -> str | None:
