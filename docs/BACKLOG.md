@@ -101,3 +101,12 @@ raises the detector version.
 
 Upscaling, watermarks, burned-in subtitles, and compression quality are not reliably detectable;
 FFmpeg's `blockdetect` and `blurdetect` give too many false alarms to flag files.
+
+## Fold the detection set into `files` before v1.0
+
+`file_detection_sets` holds one row per file (`detector_version`, `complete`) only because the
+`0002` migration added detected issues without rebuilding `files` (see
+[SCHEMA.md](SCHEMA.md)). Before v1.0, consider moving those two columns onto `files`, with a
+check that both are null or both are set, and keeping only `file_detections` as a separate
+table. That needs a migration that rebuilds `files`, and it saves the extra query per batch of
+files and the join in the `detection` filter.
