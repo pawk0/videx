@@ -1,8 +1,8 @@
 # Videx — API contracts
 
-Status: agreed API contracts for the initial version; implemented as Pydantic models in `packages/contracts` and routes in `packages/server`. Section 12 points to the follow-on specifications written alongside the code.
+Status: agreed API contracts for the initial version; implemented as Pydantic models in `packages/contracts` and routes in `packages/server`. Section 12 points to the follow-on specifications written alongside the code. Detected issues (`DetectionSet`, the `features` list, the `detection` filter, detection dismissals, and `detections` in collection commands) are agreed but not yet implemented.
 
-Last updated: 2026-12-03
+Last updated: 2026-12-08
 
 This document translates [DESIGN.md](DESIGN.md) and [SCHEMA.md](SCHEMA.md) into the initial collector/server contract and the application commands used by the browser catalog. DESIGN.md takes precedence on behavior. Database models remain private to the server; request and response models are separate Pydantic contracts.
 
@@ -31,10 +31,15 @@ Shared metadata shapes:
 | `Component` | `id`, `component_video_id`, `position`, `notes: string|null` |
 | `RenameEvent` | `event_id`, `file_id`, `previous_filename`, `new_filename`, `completed_at` |
 | `Warning` | `code: string`, `message: string`, `field: string|null` |
+| `DetectionSet` | `detector_version: integer`, `complete: boolean`, `items: DetectionInput[]` |
+| `DetectionInput` | `code: string`, `details: object` |
+| `Detection` | `code: string`, `details: object`, `dismissed: boolean` |
 
 All fields in response objects are present. Technical metadata is nullable at the leaf fields, not at the object level. Width and height must both be known or both be null. Dimensions already include display proportions and rotation; do not transmit aspect ratio, rotation, track arrays, or encoded dimensions. `video_codec`, width, height, and scan type describe the same selected stream. Treat `primary_video` as one unit in conflict review and replacement. A supplied `PrimaryVideo` contains all four keys; a supplied `TechnicalMetadata` contains all its keys. Omitted technical metadata on create becomes an all-null object. A metadata PATCH may supply individual top-level technical fields, but any supplied `primary_video` is a complete object.
 
 Container/codec strings are inspection identifiers, not filename labels or encoder claims. Initial codec identifiers used by naming are `av1`, `h264`, `hevc`, and `vp9`; other nonblank identifiers are retained without inventing a supported tag. Extraction mappings and duration precedence belong in the later collector extraction specification.
+
+Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionSet`. `detector_version` is a positive integer and `complete` says whether every check of that version ran. `items` has at most 32 entries, sorted by `code` in code-point order, without repeated codes; an empty list means the checks found nothing. A `code` is a lowercase letter followed by at most 63 lowercase letters, digits, or underscores. `details` is a flat object of at most 16 keys of the same form, each value a JSON integer, a boolean, or a string of at most 200 characters; no nested values, nulls, or floats. The server accepts any well-formed code, including ones it does not know, so a newer collector never fails a save; it validates only this shape. The initial codes and their details are specified with the collector's checks (section 12).
 
 ## 2. Authentication and browser boundary
 
@@ -46,9 +51,12 @@ Container/codec strings are inspection identifiers, not filename labels or encod
   "server_time": "2026-11-14T12:00:00.000000Z",
   "hash_algorithms": ["blake3"],
   "preview_ttl_seconds": 1800,
-  "receipt_retention": "indefinite"
+  "receipt_retention": "indefinite",
+  "features": ["collection_detections"]
 }
 ```
+
+`features` lists optional request fields this server accepts; a missing list means none. Because unknown request fields are rejected, a client sends an optional field only to a server that lists its feature: `collection_detections` covers `detections` in collection commands (section 6).
 
 The browser uses server-rendered pages and HTMX forms calling the same application services. It does not retain the API key or use its session cookie to authenticate collector JSON routes. Browser routes are separate from `/api/v1`; form adapters produce the typed commands specified here and render their outcomes as HTML. This avoids requiring the browser to construct large integers or implement collector authentication.
 
@@ -107,7 +115,7 @@ Ordinary edits require `expected_revision` on the owner. An actual change to fie
 | `GET /videos` | Optional `q`, `clip_classification`, `source_missing`, `limit`, `cursor` | Page of `VideoSummary` |
 | `GET /videos/{video_id}` | — | `Video` |
 | `GET /videos/{video_id}/references` | `limit`, `cursor` | Page of incoming `VideoReference` |
-| `GET /files` | Optional `q`, `video_id`, `unassigned`, `assessment`, `provisional`, `origin_id`, `limit`, `cursor` | Page of `FileSummary` |
+| `GET /files` | Optional `q`, `video_id`, `unassigned`, `assessment`, `provisional`, `origin_id`, `detection`, `limit`, `cursor` | Page of `FileSummary` |
 | `GET /files/{file_id}` | — | `File` |
 | `GET /files/{file_id}/children` | `limit`, `cursor` | Page of direct child `FileSummary` |
 | `GET /files/{file_id}/rename-events` | `limit`, `cursor` | Page of `RenameEvent` |
@@ -116,7 +124,7 @@ Ordinary edits require `expected_revision` on the owner. An actual change to fie
 | `POST /identifications` | `fingerprint: Fingerprint`, `filename` | Identification result below; read-only, no receipt |
 | `POST /identification-batches` | `items`: 1–100 `/identifications` bodies | `{items}`: one identification result per item, in order; read-only, no receipt |
 
-All routes in this and subsequent tables have the `/api/v1` prefix. Boolean filters accept `true`/`false`; incompatible filters, such as `video_id` together with `unassigned=true`, return 422. `source_missing=true` means clips without a source, not every video with a null source. `q` searches video names for videos and encountered names for files; it never means an exact byte match.
+All routes in this and subsequent tables have the `/api/v1` prefix. Boolean filters accept `true`/`false`; incompatible filters, such as `video_id` together with `unassigned=true`, return 422. `source_missing=true` means clips without a source, not every video with a null source. `q` searches video names for videos and encountered names for files; it never means an exact byte match. `detection` takes one detected-issue code and returns the files that have it and have not dismissed it.
 
 Pages have `{items: [...], next_cursor: string|null}` with default limit 50 and maximum 200. Use ascending ID order, history order `(completed_at, event_id)`, and case-sensitive lexical order for restorable filenames. Reference order is `(kind, owner_id, occurrence_id)` with null occurrence first. Opaque cursors bind the ordering and filters; invalid/mismatched cursors return `422 invalid_cursor`. Pages are current reads, not a frozen catalog snapshot. Hint candidates are returned in ID order; no candidate is silently selected when multiple hashes share a prefix. Prefix lookup is catalog-wide over every record with a full hash, including hash-only provisional records. Each candidate carries its `video_id`, so the caller compares it with the tag's video itself.
 
@@ -125,7 +133,7 @@ Resource shapes:
 - `VideoSummary`: `id`, `revision`, `name`, `clip_classification`, `source_video_id`.
 - `Video`: all summary fields plus `notes`, `components: Component[]` in position order. File variants are retrieved through `/files?video_id=…`.
 - `VideoReference`: `kind: assigned_file|clip_source|component`, `owner_id`, `occurrence_id: integer|null` (only component references have an occurrence ID).
-- `FileSummary`: `id`, `revision`, `video_id`, `fingerprint: PartialFingerprint`, `is_provisional`, `assessment`, `derivation_type`, `technical`, `flaws`.
+- `FileSummary`: `id`, `revision`, `video_id`, `fingerprint: PartialFingerprint`, `is_provisional`, `assessment`, `derivation_type`, `technical`, `flaws`, `detector_version: integer|null`, `detections_complete: boolean|null`, `detections: Detection[]`. The two set fields are null together, when no set was ever recorded. `detections` is sorted by code and includes dismissed ones.
 - `File`: all summary fields plus `notes`, `parent_file_ids: integer[]`, `filenames: string[]`, `origins: OriginAssociation[]`. Rename history and children are separate reads. Parent details/origins remain explicitly those of the parent.
 
 A batch identification answers each item exactly as `POST /identifications` would, from one read of the catalog; the server looks up the exact matches of the whole batch together. An invalid item rejects the whole request with 422.
@@ -160,6 +168,9 @@ Identification does not return possible matches: scoring every video for every f
 | `PATCH /files/{file_id}` | `expected_revision`; optional `video_id`, `fingerprint`, `technical`, `derivation_type`, `parent_file_ids`, `notes`, `flaws` | `{file_id, revision}` / `file.edit.v1` |
 | `DELETE /files/{file_id}` | JSON body `expected_revision` | `{file_id, deleted: true}` / `file.delete.v1` |
 | `POST /files/{file_id}/filenames` | `expected_revision`, `filenames: string[]` | `{file_id, revision}` / `file.filenames.add.v1` |
+| `POST /files/{file_id}/detection-dismissals` | `expected_revision`, `code`, `dismissed: boolean` | `{file_id, revision}` / `file.detection.dismiss.v1` |
+
+File creation and PATCH take no detected issues; only collection records them (section 6). A dismissal sets or clears `dismissed` on one detected issue the file currently has; a code it does not have returns `404 not_found` with `resource_kind: "detection"` and the code as `id`. Setting the current value is a no-op that keeps the revision and still receives a receipt.
 
 Manual creation must leave at least one filename, origin, or full hash. A complete duplicate fingerprint returns `409 fingerprint_exists` with the existing file ID, without adding any part of the manual entry. Use collection for exact-match encounter handling. Manual entries may be complete and unassigned.
 
@@ -223,6 +234,13 @@ Collection saves each selected local file as its own command. A later failure do
     },
     "bitrate_bps": null
   },
+  "detections": {
+    "detector_version": 1,
+    "complete": true,
+    "items": [
+      {"code": "zero_filled_blocks", "details": {"blocks": 48, "first_offset": 734003200}}
+    ]
+  },
   "origins": [],
   "preview_token": null
 }
@@ -233,6 +251,8 @@ Collection saves each selected local file as its own command. A later failure do
 Without a token, the server finds or inserts the complete fingerprint, adds the encountered filename and confirmed origins, and fills compatible empty metadata. Existing assignments and assessments remain unchanged; a new file is unassigned/unreviewed. The result is `{file_id, revision, created}` under `collection.save.v1`.
 
 Unknown extracted values never clear known values. For `primary_video`, compatible non-null values may fill missing fields only when none of its supplied known values conflicts. Any conflict in that group requires review of the entire group; do not assemble metadata from conflicting stream selections. Differences in other known metadata or origin details also require review. Return `409 collection_review_required` with conflict descriptions and save nothing, including no filename or origin additions.
+
+`detections` is an optional `DetectionSet` and is presence-sensitive: omitting it means the collector makes no claim, it is not materialized as a default, and a request without it keeps the digest it had before this field existed. A supplied set is applied in the same transaction by the replacement rule in DESIGN.md ([Detected issues](DESIGN.md#detected-issues)), which looks only at `detector_version` and `complete`. A file with no set takes it. A complete stored set is replaced only by a complete set with a higher version; an incomplete stored set is replaced by any complete set, or by an incomplete set with a higher version. Any other incoming set is ignored, without an error or warning. A replacement keeps `dismissed` for codes in both sets. Detected issues never produce conflicts or `collection_review_required`, and a save refused for any reason stores none of them. A changed set increments the file revision. Collection previews include the resulting set in the proposed file, and reviewed commits and merges that include a collection apply it by the same rule.
 
 `POST /collection-batches` takes `{items}`: 1–100 `/collections` bodies, each with its own distinct `operation_id`, and an optional `preview_token` like a single save. It is transport only: the batch has no operation ID or receipt of its own and returns no `Idempotency-Replayed` header. The server processes the items in order in one `BEGIN IMMEDIATE` transaction, each exactly as `POST /collections` would but in its own savepoint and under its own receipt (`collection.save.v1`, the same kind and digest as a single save). An item refused with an error (for example `collection_review_required`, `merge_required`, or an expired or stale preview) is rolled back to its savepoint, saves nothing, and does not stop the others; the items that succeed commit together. An unexpected server failure rolls back the whole transaction, and the server then saves the items again one transaction each, so the failure is reported only for the items it affects and the others are still saved. If the write transaction cannot start because the database is busy, the whole request returns `503 server_busy` and nothing is saved. The 200 response is `{items}`, one entry per item in order:
 
@@ -433,6 +453,9 @@ A batch is a collection of per-file previews, never one transaction or reusable 
 | Normal rename check | Exact identity, assignment, assessment, clip classification, naming metadata/configuration, prefix uniqueness |
 | Restoration check | Exact identity and historical target validity; assessment alone is irrelevant |
 | Successful rename report | Receipt first; otherwise signed completed-work binding and target existence, without preview freshness checks |
+| Detection dismissal | Owner revision and that the file currently has the code |
+
+Detected issues and their dismissals are not naming metadata and are not part of any rename, replacement, or keep-encode state digest.
 
 Preview recomputation and database commit happen in one short write transaction. Hashing, inspection, network calls, local renames, and user confirmation never occur within it. Use the serialized state-dependent transaction rules from SCHEMA.md. A database timeout rolls back the whole new command; an interrupted HTTP response can still leave a committed command, so retry by operation ID.
 
@@ -491,6 +514,8 @@ Implementation should validate these behaviors with shared request/response fixt
 10. Platform-invalid/occupied destinations and local snapshot changes produce no successful event. The server never receives paths or retained filesystem snapshots.
 11. Edits on one file cannot affect another file's origin labels/notes. Correction into an existing association unions only confirmed names and retains the earlier association date.
 12. Browser mutations reject missing/invalid CSRF, sessions expire without renewal, logout revokes immediately, and API-key rotation invalidates sessions across restarts. Collector authentication remains independent of browser sessions.
+13. A complete detected-issue set is never replaced by an incomplete set or by one with the same or a lower detector version; a newer complete set replaces it and keeps dismissals for codes in both. Detected issues never cause `collection_review_required`, and a refused save stores none of them.
+14. A collection without `detections` digests as it did before the field existed and leaves the stored set unchanged. An unknown well-formed code is stored and returned. The collector sends `detections` only to a server listing `collection_detections`.
 
 ## 12. Follow-on specifications
 
@@ -499,6 +524,7 @@ The routes, payloads, token format, retry behavior, and confirmation boundaries 
 The following are deliberately left to specifications written alongside the relevant implementation work, not prerequisites for starting it:
 
 - Collector metadata extraction: inspection-tool field mapping, duration precedence, and unusual rotation handling. Written in the `videx_collector.inspection` module docstring (ffprobe).
+- Detected-issue checks: the initial codes and their `details` keys, thresholds such as the zero-filled block size, the ffprobe fields each check reads, and the current detector version. Written in the collector's detection module docstring, next to the checks.
 - Filename parsing: recognizing existing identity, resolution, codec, `[vertical]`, and `[clip]` tags and isolating the original descriptive name. Implemented in `videx_contracts.tags` (identity tags) and `videx_server.naming.engine` (descriptive tags).
 - Suggestion ranking and thresholds, refined using real filenames and metadata. The current ranking (normalized-name similarity weighted by word rarity, sequence-number conflicts, graded duration, resolution and codec, provisional hash and size) is described and implemented in `videx_server.services.matching`; labelled name cases are in `fixtures/filenames/matching.json`.
 - Browser screens and filters. First version: videos, clips without a source, all files, unidentified, needs upgrade, rejected, and provisional views.
