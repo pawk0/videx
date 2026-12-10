@@ -70,6 +70,50 @@ def test_complete_fingerprints_unique_but_provisional_coexist(api: Api) -> None:
     assert len(unassigned) == 3
 
 
+def test_provisional_fingerprint_edits(api: Api) -> None:
+    partial = {"hash_algorithm": "blake3", "full_hash": HASH_A, "byte_size": None}
+    file_id = make_file(api, fingerprint=partial)
+    unchanged = api.mutate("PATCH", f"/files/{file_id}", expected_revision=1, fingerprint=partial)
+    assert unchanged["revision"] == 1
+    completing = api.send(
+        "PATCH",
+        f"/files/{file_id}",
+        {"operation_id": str(uuid.uuid4()), "expected_revision": 1, "fingerprint": fingerprint()},
+    )
+    assert error_code(completing) == "invalid_action_state"
+    assert "completion workflow" in completing.json()["error"]["message"]
+    detail = api.file(file_id)
+    assert detail["is_provisional"] is True
+    assert detail["fingerprint"]["byte_size"] is None
+
+
+def test_edit_cannot_remove_a_files_last_identity(api: Api) -> None:
+    partial = {"hash_algorithm": "blake3", "full_hash": HASH_A, "byte_size": None}
+    file_id = make_file(api, fingerprint=partial, filenames=[])
+    cleared: dict[str, None] = {"hash_algorithm": None, "full_hash": None, "byte_size": None}
+    response = api.send(
+        "PATCH",
+        f"/files/{file_id}",
+        {"operation_id": str(uuid.uuid4()), "expected_revision": 1, "fingerprint": cleared},
+    )
+    assert response.status_code == 409
+    assert error_code(response) == "insufficient_file_identity"
+    detail = api.file(file_id)
+    assert detail["revision"] == 1
+    assert detail["fingerprint"]["full_hash"] == HASH_A
+
+
+def test_technical_patch_without_primary_video_keeps_it(api: Api) -> None:
+    file_id = make_file(api, fingerprint=fingerprint(), technical=technical())
+    result = api.mutate(
+        "PATCH", f"/files/{file_id}", expected_revision=1, technical={"container": "mp4"}
+    )
+    assert result["revision"] == 2
+    detail = api.file(file_id)["technical"]
+    assert detail["container"] == "mp4"
+    assert detail["primary_video"]["width"] == 1920
+
+
 def test_origins_shared_locator_with_separate_details(api: Api) -> None:
     url = "https://example.com/release?a=1&b=2"
     f1 = make_file(

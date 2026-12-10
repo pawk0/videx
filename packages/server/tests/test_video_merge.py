@@ -108,6 +108,8 @@ def test_links_between_the_two_videos_block(api: Api) -> None:
     assert plan["status"] == "blocked"
     assert plan["preview_token"] is None
     assert blocker_codes(plan) == ["self_link"]
+    # The other way round: the survivor is a clip of the duplicate.
+    assert blocker_codes(merge_preview(api, survivor, duplicate)) == ["self_link"]
 
     other = video(api, "C")
     combined = video(api, "D", components=[{"component_video_id": other, "position": 0}])
