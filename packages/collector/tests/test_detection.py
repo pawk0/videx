@@ -737,7 +737,7 @@ def test_prepare_sends_a_complete_set_after_a_read(tmp_path: Path) -> None:
     assert "Detected: The file has no audio track." in item.warnings
     # From the cache, without reading the file again: the same complete set.
     again = prepare(path, cache=cache)
-    assert again.from_cache
+    assert again.from_cache and not again.needs_read
     assert again.detections == item.detections
 
 
@@ -754,9 +754,20 @@ def test_prepare_from_an_older_cache_entry_sends_an_incomplete_set(
     assert item.from_cache
     assert item.detections is not None and not item.detections.complete
     assert codes(item.detections.items) == ["audio_missing"]
+    assert item.needs_read and collecting.NEEDS_READ_WARNING in item.warnings
     # Re-reading makes it complete again.
     verified = prepare(path, cache=cache, verify=True)
     assert verified.detections is not None and verified.detections.complete
+    assert not verified.needs_read and collecting.NEEDS_READ_WARNING not in verified.warnings
+    # And the cache then remembers every check.
+    again = prepare(path, cache=cache)
+    assert again.from_cache and not again.needs_read
+
+
+def test_the_note_counts_files_that_need_a_read() -> None:
+    assert collecting.needs_read_note(0) == ""
+    assert collecting.needs_read_note(1).startswith("1 file was not read again,")
+    assert collecting.needs_read_note(3).startswith("3 files were not read again,")
 
 
 @pytest.mark.usefixtures("silent_inspection")

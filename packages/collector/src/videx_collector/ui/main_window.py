@@ -69,7 +69,12 @@ from videx_collector.batch import (
 )
 from videx_collector.cache import HashCache
 from videx_collector.client import VidexClient
-from videx_collector.collecting import VIDEO_EXTENSIONS, CollectedFile, CollectState
+from videx_collector.collecting import (
+    VIDEO_EXTENSIONS,
+    CollectedFile,
+    CollectState,
+    needs_read_note,
+)
 from videx_collector.comparing import (
     DEFAULT_PROGRAM,
     CompareSettings,
@@ -995,6 +1000,7 @@ class MainWindow(QMainWindow):
             self.remember_origin(origins[0].origin.value)
         job = replace(job, origins=origins)
         cancelled = self.cancel_event.is_set
+        needing_read: list[CollectedFile] = []  # Sent with incomplete detected issues.
 
         def work(client: VidexClient, emit: tasks.Report) -> None:
             collect_batch(client, job, emit, cancelled)
@@ -1008,12 +1014,19 @@ class MainWindow(QMainWindow):
             elif isinstance(value, Collected):
                 self.batch.replace(targets[value.index], value.item)
                 self.redraw_later(value.item)
+                if value.item.needs_read:
+                    needing_read.append(value.item)
 
         def done(_: None) -> None:
             self._redraw_changed()
+            note = needs_read_note(len(needing_read))
+
+            def show(message: str) -> None:
+                self.status.setText(f"{message.removesuffix('.')}. {note}" if note else message)
+
             if self.cancel_event.is_set():
                 # The origin stays for the files left queued, collected by the next Collect.
-                self.status.setText("Cancelled. " + self._summary())
+                show("Cancelled. " + self._summary())
                 return
             message = self._summary()
             if origins:
@@ -1024,7 +1037,7 @@ class MainWindow(QMainWindow):
                     f". Origin {origins[0].origin.value} was attached to this batch and is "
                     "now cleared; recent origins are suggested as you type."
                 )
-            self.status.setText(message)
+            show(message)
 
         self._run(client, work, done, "Collection stopped", progress=progress, cancellable=True)
 

@@ -3,7 +3,7 @@ import threading
 import weakref
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from keyring.backends.fail import Keyring
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QMessageBox, QTableWi
 
 from qt_helpers import make_window, wait_until
 from videx_collector import app
-from videx_collector.batch import CollectJob
+from videx_collector.batch import Collected, CollectJob
 from videx_collector.cache import HashCache
 from videx_collector.client import UncertainOutcome, VidexClient
 from videx_collector.collecting import CollectedFile
@@ -473,6 +473,35 @@ def test_the_origin_is_cleared_after_its_batch(
             "recent origins are suggested as you type."
         )
         assert window.recent_origins.stringList() == ["example.org"]
+
+
+@pytest.mark.parametrize("origin", [False, True])
+def test_files_the_cache_spared_reading_are_counted_after_the_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: bool
+) -> None:
+    for name in ("a.mkv", "b.mkv", "c.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    if origin:
+        window.origin_value.setText("example.org")
+
+    def collect_batch(_client: object, job: CollectJob, emit: Any, *_args: object) -> None:
+        for index, path in enumerate(job.paths):
+            emit(Collected(index, CollectedFile(path, needs_read=index > 0)))
+
+    monkeypatch.setattr(main_window, "collect_batch", collect_batch)
+    monkeypatch.setattr(window, "client", ClosingClient)
+    window.collect()
+    wait_until(lambda: not window.running)
+    note = (
+        "2 files were not read again, so their detected issues are incomplete; collect them "
+        'again with "Re-read known files" to complete them.'
+    )
+    if origin:
+        assert window.status.text().endswith("suggested as you type. " + note)
+    else:
+        assert window.status.text() == "Queued: 3. " + note
 
 
 def conflict(key: str, current: object, incoming: object, choices: list[str]) -> Conflict:

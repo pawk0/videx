@@ -110,6 +110,9 @@ class CollectedFile(Lifecycle[CollectState]):
     conflicts: list[Conflict] = field(default_factory=list[Conflict])
     from_cache: bool = False  # The fingerprint came from the local cache, not a fresh read.
     detections: DetectionSet | None = None  # What the checks found; sent with the save.
+    # From the cache, and a check that needs a full read has not run under this detector
+    # version: reading the file again would complete its detected issues.
+    needs_read: bool = False
 
     @property
     def collection(self) -> CollectionInput | None:
@@ -290,12 +293,22 @@ def prepare(
             cache.store(path, entry)
         except CacheError as exc:
             item.warnings.append(f"The local hash cache could not be updated: {exc}")
+    _add_detections(item, timeline)
+    return item
+
+
+def _add_detections(item: CollectedFile, timeline: Timeline | None) -> None:
+    """The set to send, with a warning for each issue found, and one when the cache spared a
+    read that checks still needed."""
+    assert item.hashed is not None and item.inspection is not None
     item.detections = detection_set(item.hashed.zero_blocks, item.inspection.detections, timeline)
+    if item.from_cache and (item.hashed.zero_blocks is None or timeline is None):
+        item.needs_read = True
+        item.warnings.append(NEEDS_READ_WARNING)
     if item.detections is not None:
         item.warnings.extend(
             f"Detected: {describe(d.code, dict(d.details))}" for d in item.detections.items
         )
-    return item
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,6 +361,24 @@ def _scan_timeline(
             "issues of this file are incomplete."
         )
     return timeline
+
+
+NEEDS_READ_WARNING = (
+    "Not read again (known to the hash cache), so the detected-issue checks that need a full "
+    'read did not run; collect it again with "Re-read known files" to run them.'
+)
+
+
+def needs_read_note(count: int) -> str:
+    """The end-of-collection note for files sent with incomplete detected issues because the
+    cache spared reading them; empty when there are none."""
+    if not count:
+        return ""
+    files = "1 file was" if count == 1 else f"{count} files were"
+    return (
+        f"{files} not read again, so their detected issues are incomplete; collect them again "
+        'with "Re-read known files" to complete them.'
+    )
 
 
 def ready(item: CollectedFile) -> bool:
