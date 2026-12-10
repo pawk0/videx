@@ -571,6 +571,7 @@ def test_prepare_reports_gaps_and_splits_progress_between_the_reads(
         return found
 
     monkeypatch.setattr(collecting, "scan_gaps", scan)
+
     def found_ffprobe(_configured: str | None) -> str:
         return "ffprobe"
 
