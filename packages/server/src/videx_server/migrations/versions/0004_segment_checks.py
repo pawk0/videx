@@ -1,4 +1,5 @@
-"""The ``missing_fragments`` detected-issue code (docs/SCHEMA.md section 2).
+"""The ``missing_fragments`` and ``continuity_breaks`` detected-issue codes (docs/SCHEMA.md
+section 2).
 
 SQLite cannot change a CHECK constraint in place, so ``file_detections`` is rebuilt: its rows
 are copied aside, the table is created again with the new list of codes, and the rows are
@@ -23,7 +24,7 @@ depends_on: str | Sequence[str] | None = None
 # The codes as of this revision; adding a code needs a migration that rebuilds the check.
 CODES = (
     "'zero_filled_blocks', 'truncated', 'timestamp_gaps', 'missing_fragments', "
-    "'audio_missing', 'audio_video_length_mismatch', 'mixed_interlacing'"
+    "'continuity_breaks', 'audio_missing', 'audio_video_length_mismatch', 'mixed_interlacing'"
 )
 OLD_CODES = (
     "'zero_filled_blocks', 'truncated', 'timestamp_gaps', 'audio_missing', "
@@ -70,11 +71,14 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # The old check refuses the new code, so those detections go, and their sets no longer
+    # The old check refuses the new codes, so those detections go, and their sets no longer
     # hold everything the checks found.
     op.execute(
         "UPDATE file_detection_sets SET complete = 0 WHERE file_id IN"
-        " (SELECT file_id FROM file_detections WHERE code = 'missing_fragments')"
+        " (SELECT file_id FROM file_detections"
+        " WHERE code IN ('missing_fragments', 'continuity_breaks'))"
     )
-    op.execute("DELETE FROM file_detections WHERE code = 'missing_fragments'")
+    op.execute(
+        "DELETE FROM file_detections WHERE code IN ('missing_fragments', 'continuity_breaks')"
+    )
     _rebuild(OLD_CODES)

@@ -94,7 +94,7 @@ from typing import BinaryIO, cast
 
 from videx_contracts.detections import DetectionInput, DetectionSet
 
-DETECTOR_VERSION = 4
+DETECTOR_VERSION = 3
 ZERO_BLOCK = 1024 * 1024
 LENGTH_TOLERANCE_US = 2_000_000
 TAIL_US = 60_000_000
