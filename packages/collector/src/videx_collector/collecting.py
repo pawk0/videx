@@ -268,6 +268,8 @@ def prepare(
             item.hashed = None
             item.message = "Cancelled before it was saved."  # Stays queued for the next Collect.
             return item
+    if not item.from_cache:
+        reading.finished(item.hashed.snapshot.size)  # Also when the packet scan did not run.
     item.inspection = UNKNOWN if inspected is None else inspected
     item.warnings.extend(item.inspection.warnings)
     if not item.hashed.snapshot.matches(path):
@@ -312,6 +314,10 @@ class _ReadProgress:
         if self.report is not None:
             self.report(done // self.passes, size)
 
+    def finished(self, size: int) -> None:
+        if self.report is not None:
+            self.report(size, size)
+
     def scanning(self, size: int) -> Callable[[int], None]:
         def reached(position: int) -> None:
             if self.report is not None:
@@ -338,8 +344,8 @@ def _scan_timeline(
     )
     if not timeline.complete:
         item.warnings.append(
-            "Gaps in the timestamps could not be checked, so the detected issues of this file "
-            "are incomplete."
+            "Gaps left by skipped download segments could not be checked, so the detected "
+            "issues of this file are incomplete."
         )
     return timeline
 

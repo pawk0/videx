@@ -822,9 +822,17 @@ def test_fragment_numbers_complete_a_set_the_timestamps_cannot(
         return Timeline(None, holes)
 
     monkeypatch.setattr(collecting, "scan_timeline", untimed)
+
+    def found_ffprobe(_configured: str | None) -> str:
+        return "ffprobe"
+
+    monkeypatch.setattr(collecting, "find_ffprobe", found_ffprobe)
     cache = HashCache(tmp_path / "cache.sqlite3")
-    path = old_file(tmp_path / "a.mp4", data_block())
-    item = prepare(path, cache=cache)
+    path = old_file(tmp_path / "a.mp4", data_block(2))
+    seen: list[int] = []
+    item = prepare(path, cache=cache, progress=lambda done, _total: seen.append(done))
+    # The packet scan did not run, yet the file's progress still ends full.
+    assert seen[-1] == path.stat().st_size
     assert item.detections is not None and item.detections.complete
     assert codes(item.detections.items) == ["audio_missing", "missing_fragments"]
     assert not any("could not be checked" in w for w in item.warnings)
