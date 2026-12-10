@@ -58,33 +58,15 @@ def _blank(value: str | None) -> bool:
     return value is None or not value.strip()
 
 
-def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:  # noqa: C901
-    duplicate = q.get_video(session, params.duplicate_video_id)
-    survivor = q.get_video(session, params.survivor_video_id)
-    if duplicate.id == survivor.id:
-        raise invalid_state("Select two different videos to merge.")
+def _self_link_blockers(
+    survivor: Video,
+    duplicate: Video,
+    s_components: list[VideoComponent],
+    d_components: list[VideoComponent],
+) -> list[Blocker]:
+    """Links between the two videos, which would become self-links."""
     did, sid = duplicate.id, survivor.id
-
-    files = list(session.scalars(select(File).where(File.video_id == did).order_by(File.id)))
-    clips = list(
-        session.scalars(
-            select(Video).where(Video.source_video_id == did, Video.id != sid).order_by(Video.id)
-        )
-    )
-    incoming = list(
-        session.scalars(
-            select(VideoComponent)
-            .where(VideoComponent.component_video_id == did, VideoComponent.video_id != sid)
-            .order_by(VideoComponent.video_id, VideoComponent.id)
-        )
-    )
-    owners = {o.video_id: q.get_video(session, o.video_id) for o in incoming}
-    d_components = q.components_of(session, did)
-    s_components = q.components_of(session, sid)
-
     blockers: list[Blocker] = []
-
-    # Links between the two videos would become self-links.
     if survivor.source_video_id == did:
         blockers.append(
             blocked(
@@ -110,10 +92,22 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:  # noq
                     {"video_id": owner, "field": "components"},
                 )
             )
+    return blockers
 
-    # Fill the survivor's empty values; conflicting values must be reconciled first.
-    classifications = {survivor.clip_classification, duplicate.clip_classification}
-    if {"clip", "not_clip"} <= classifications:
+
+def _conflict_blockers(
+    survivor: Video,
+    duplicate: Video,
+    sources: tuple[int | None, int | None],
+    s_components: list[VideoComponent],
+    d_components: list[VideoComponent],
+) -> list[Blocker]:
+    """Values both videos set differently, which must be reconciled before merging.
+
+    `sources` are the survivor's and duplicate's source videos, without links to each other.
+    """
+    blockers: list[Blocker] = []
+    if {"clip", "not_clip"} <= {survivor.clip_classification, duplicate.clip_classification}:
         blockers.append(
             blocked(
                 "classification_conflict",
@@ -125,14 +119,7 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:  # noq
                 },
             )
         )
-    classification = (
-        survivor.clip_classification
-        if survivor.clip_classification != "unknown"
-        else duplicate.clip_classification
-    )
-
-    d_source = None if duplicate.source_video_id == sid else duplicate.source_video_id
-    s_source = None if survivor.source_video_id == did else survivor.source_video_id
+    s_source, d_source = sources
     if s_source is not None and d_source is not None and s_source != d_source:
         blockers.append(
             blocked(
@@ -142,8 +129,6 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:  # noq
                 {"survivor": s_source, "duplicate": d_source},
             )
         )
-    source = s_source if s_source is not None else d_source
-
     if (
         not _blank(survivor.notes)
         and not _blank(duplicate.notes)
@@ -157,9 +142,6 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:  # noq
                 {},
             )
         )
-    notes = survivor.notes if not _blank(survivor.notes) else duplicate.notes
-
-    move_components = not s_components and bool(d_components)
     if s_components and d_components and _comparable(s_components) != _comparable(d_components):
         blockers.append(
             blocked(
@@ -169,22 +151,71 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:  # noq
                 {},
             )
         )
+    return blockers
+
+
+def _cycle_blockers(session: Session, did: int, sid: int) -> list[Blocker]:
+    """A cycle the video graph would contain once the duplicate's edges move to the survivor."""
+    edges: dict[int, set[int]] = {}
+    for node, targets in graph.video_edges(session).items():
+        key = sid if node == did else node
+        edges.setdefault(key, set()).update(sid if t == did else t for t in targets)
+    cycle = graph.find_cycle(edges)
+    if cycle is None:
+        return []
+    return [
+        blocked(
+            "cycle_detected",
+            "The merged video graph would contain a cycle.",
+            {"cycle": list(cycle)},
+        )
+    ]
+
+
+def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:
+    duplicate = q.get_video(session, params.duplicate_video_id)
+    survivor = q.get_video(session, params.survivor_video_id)
+    if duplicate.id == survivor.id:
+        raise invalid_state("Select two different videos to merge.")
+    did, sid = duplicate.id, survivor.id
+
+    files = list(session.scalars(select(File).where(File.video_id == did).order_by(File.id)))
+    clips = list(
+        session.scalars(
+            select(Video).where(Video.source_video_id == did, Video.id != sid).order_by(Video.id)
+        )
+    )
+    incoming = list(
+        session.scalars(
+            select(VideoComponent)
+            .where(VideoComponent.component_video_id == did, VideoComponent.video_id != sid)
+            .order_by(VideoComponent.video_id, VideoComponent.id)
+        )
+    )
+    owners = {o.video_id: q.get_video(session, o.video_id) for o in incoming}
+    d_components = q.components_of(session, did)
+    s_components = q.components_of(session, sid)
+
+    d_source = None if duplicate.source_video_id == sid else duplicate.source_video_id
+    s_source = None if survivor.source_video_id == did else survivor.source_video_id
+    blockers = [
+        *_self_link_blockers(survivor, duplicate, s_components, d_components),
+        *_conflict_blockers(survivor, duplicate, (s_source, d_source), s_components, d_components),
+    ]
+
+    # Fill the survivor's empty values; conflicting values block above.
+    classification = (
+        survivor.clip_classification
+        if survivor.clip_classification != "unknown"
+        else duplicate.clip_classification
+    )
+    source = s_source if s_source is not None else d_source
+    notes = survivor.notes if not _blank(survivor.notes) else duplicate.notes
+    move_components = not s_components and bool(d_components)
     final_components = d_components if move_components else s_components
 
     if not blockers:
-        edges: dict[int, set[int]] = {}
-        for node, targets in graph.video_edges(session).items():
-            key = sid if node == did else node
-            edges.setdefault(key, set()).update(sid if t == did else t for t in targets)
-        cycle = graph.find_cycle(edges)
-        if cycle is not None:
-            blockers.append(
-                blocked(
-                    "cycle_detected",
-                    "The merged video graph would contain a cycle.",
-                    {"cycle": list(cycle)},
-                )
-            )
+        blockers.extend(_cycle_blockers(session, did, sid))
 
     state: dict[str, JsonValue] = {
         "survivor": _video_state(survivor, s_components),

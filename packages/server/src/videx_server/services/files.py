@@ -17,8 +17,9 @@ from videx_contracts.api.commands import (
     FileEdit,
     FilenamesAdd,
     FileResult,
+    TechnicalPatch,
 )
-from videx_contracts.common import Assessment
+from videx_contracts.common import Assessment, PartialFingerprint
 from videx_server.db.models import File, FileDetection, FileParent, RenameEvent, Video
 from videx_server.errors import ApiError, conflict, invalid_state, not_found
 from videx_server.services import graph
@@ -119,7 +120,43 @@ def create_file(session: Session, command: FileCreate, now: datetime) -> FileRes
     return FileResult(file_id=file.id, revision=file.revision)
 
 
-def edit_file(session: Session, file_id: int, command: FileEdit) -> FileResult:  # noqa: C901
+def _apply_fingerprint(file: File, fp: PartialFingerprint) -> bool:
+    """Replace a provisional file's partial fingerprint; report whether it changed."""
+    current = (file.hash_algorithm, file.full_hash, file.byte_size)
+    wanted = (fp.hash_algorithm, fp.full_hash, fp.byte_size)
+    if wanted == current:
+        return False
+    if not file.is_provisional:
+        raise invalid_state(
+            "A complete fingerprint changes only through the correction action.",
+            {"file_id": file.id},
+        )
+    if not fp.is_provisional:
+        raise invalid_state(
+            "Completing a fingerprint requires the confirmed completion workflow.",
+            {"file_id": file.id},
+        )
+    file.hash_algorithm, file.full_hash, file.byte_size = wanted
+    return True
+
+
+def _apply_technical(file: File, patch: TechnicalPatch) -> bool:
+    """Apply the technical metadata fields the patch sets; report whether any changed."""
+    changed = False
+    for name in ("duration_us", "container", "bitrate_bps"):
+        if name in patch.model_fields_set and getattr(file, name) != getattr(patch, name):
+            setattr(file, name, getattr(patch, name))
+            changed = True
+    if "primary_video" in patch.model_fields_set and patch.primary_video is not None:
+        pv = patch.primary_video
+        wanted = (pv.video_codec, pv.width, pv.height, pv.scan_type)
+        if wanted != (file.video_codec, file.width, file.height, file.scan_type):
+            file.video_codec, file.width, file.height, file.scan_type = wanted
+            changed = True
+    return changed
+
+
+def edit_file(session: Session, file_id: int, command: FileEdit) -> FileResult:
     file = q.get_file(session, file_id)
     q.check_revision(file, command.expected_revision)
     fields = command.model_fields_set
@@ -131,35 +168,9 @@ def edit_file(session: Session, file_id: int, command: FileEdit) -> FileResult: 
         changed = True
 
     if "fingerprint" in fields and command.fingerprint is not None:
-        fp = command.fingerprint
-        current = (file.hash_algorithm, file.full_hash, file.byte_size)
-        wanted = (fp.hash_algorithm, fp.full_hash, fp.byte_size)
-        if wanted != current:
-            if not file.is_provisional:
-                raise invalid_state(
-                    "A complete fingerprint changes only through the correction action.",
-                    {"file_id": file.id},
-                )
-            if not fp.is_provisional:
-                raise invalid_state(
-                    "Completing a fingerprint requires the confirmed completion workflow.",
-                    {"file_id": file.id},
-                )
-            file.hash_algorithm, file.full_hash, file.byte_size = wanted
-            changed = True
-
+        changed = _apply_fingerprint(file, command.fingerprint) or changed
     if "technical" in fields and command.technical is not None:
-        patch = command.technical
-        for name in ("duration_us", "container", "bitrate_bps"):
-            if name in patch.model_fields_set and getattr(file, name) != getattr(patch, name):
-                setattr(file, name, getattr(patch, name))
-                changed = True
-        if "primary_video" in patch.model_fields_set and patch.primary_video is not None:
-            pv = patch.primary_video
-            wanted_pv = (pv.video_codec, pv.width, pv.height, pv.scan_type)
-            if wanted_pv != (file.video_codec, file.width, file.height, file.scan_type):
-                file.video_codec, file.width, file.height, file.scan_type = wanted_pv
-                changed = True
+        changed = _apply_technical(file, command.technical) or changed
 
     for name in ("notes", "flaws", "derivation_type"):
         if name in fields and getattr(file, name) != getattr(command, name):
