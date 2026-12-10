@@ -81,6 +81,8 @@ max-complexity = 15
 # Pydantic copies mutable field defaults per instance.
 "packages/contracts/src/videx_contracts/api/*.py" = ["RUF012"]
 "packages/contracts/src/videx_contracts/detections.py" = ["RUF012"]
+# Agent drivers for running the apps (.claude/skills): printing is their interface.
+".claude/skills/**" = ["T201"]
 
 [tool.pyrefly]
 project-includes = ["packages"]
