@@ -7,10 +7,10 @@ the file was last modified well before hashing began: otherwise a write in the s
 tick (2 s on FAT/exFAT) could change the content without changing the snapshot.
 
 Entries also remember the detected issues found then (``videx_collector.detection``): the
-zero-block result of the read and the timeline checked after it (timestamp gaps and fragment
-numbers), and the ffprobe checks' findings with the inspection. All are reused only under the
-current ``DETECTOR_VERSION``; otherwise the inspection runs again and the zero-block and
-timeline checks wait for the next full read.
+zero-block result of the read and the timeline checked after it (timestamp gaps, fragment
+numbers and MPEG-TS continuity), and the ffprobe checks' findings with the inspection. All are
+reused only under the current ``DETECTOR_VERSION``; otherwise the inspection runs again and the
+zero-block and timeline checks wait for the next full read.
 
 The cache never stops a collection: an unreadable or broken database is treated as empty, and
 a failed write is reported to the caller as ``CacheError``. It lives on this computer only and
@@ -24,7 +24,14 @@ from contextlib import closing
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from videx_collector.detection import DETECTOR_VERSION, Fragments, Gaps, Timeline, ZeroBlocks
+from videx_collector.detection import (
+    DETECTOR_VERSION,
+    Continuity,
+    Fragments,
+    Gaps,
+    Timeline,
+    ZeroBlocks,
+)
 from videx_collector.hashing import LocalSnapshot
 from videx_collector.inspection import INSPECTION_VERSION, Inspection
 from videx_contracts.common import Fingerprint, TechnicalMetadata
@@ -54,6 +61,7 @@ _ADDED_COLUMNS = {
     "detections": "TEXT",
     "gaps": "TEXT",
     "fragments": "TEXT",
+    "continuity": "TEXT",
 }
 
 
@@ -116,7 +124,8 @@ class HashCache:
                 row = conn.execute(
                     "SELECT size, mtime_ns, hash_algorithm, full_hash, hashed_at_ns,"
                     " inspection_version, technical, warnings, detector_version, zero_blocks,"
-                    " zero_first_offset, detections, gaps, fragments FROM files WHERE key = ?",
+                    " zero_first_offset, detections, gaps, fragments, continuity"
+                    " FROM files WHERE key = ?",
                     (cache_key(path, snapshot),),
                 ).fetchone()
         except OSError, sqlite3.Error:
@@ -124,7 +133,9 @@ class HashCache:
         if row is None:
             return None
         (size, mtime_ns, algorithm, full_hash, hashed_at_ns, version, technical, warnings) = row[:8]
-        detector, zero_blocks, zero_first_offset, detections, gap_scan, fragment_walk = row[8:]
+        detector, zero_blocks, zero_first_offset, detections, gap_scan, fragment_walk, counters = (
+            row[8:]
+        )
         current = detector == DETECTOR_VERSION
         if (size, mtime_ns) != (snapshot.size, snapshot.mtime_ns):
             return None
@@ -149,6 +160,7 @@ class HashCache:
                 timeline = Timeline(
                     None if gap_scan is None else Gaps(**json.loads(gap_scan)),
                     None if fragment_walk is None else Fragments(**json.loads(fragment_walk)),
+                    Continuity() if counters is None else Continuity(**json.loads(counters)),
                 )
         except ValueError, TypeError:
             return None  # A damaged row is a miss; the next store replaces it.
@@ -166,7 +178,8 @@ class HashCache:
                     "INSERT OR REPLACE INTO files (key, size, mtime_ns, hash_algorithm,"
                     " full_hash, hashed_at_ns, inspection_version, technical, warnings,"
                     " detector_version, zero_blocks, zero_first_offset, detections, gaps,"
-                    " fragments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " fragments, continuity)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         cache_key(path, entry.snapshot),
                         entry.snapshot.size,
@@ -190,12 +203,14 @@ class HashCache:
             raise CacheError(str(exc)) from exc
 
 
-def _timeline_columns(timeline: Timeline | None) -> tuple[str | None, str | None]:
-    """The ``gaps`` and ``fragments`` columns; a timeline with neither reads back as None."""
+def _timeline_columns(timeline: Timeline | None) -> tuple[str | None, str | None, str | None]:
+    """The ``gaps``, ``fragments`` and ``continuity`` columns; a timeline with neither gaps nor
+    fragments reads back as None."""
     if timeline is None:
-        return None, None
+        return None, None, None
     gaps, fragments = timeline.gaps, timeline.fragments
     return (
         None if gaps is None else json.dumps(asdict(gaps)),
         None if fragments is None else json.dumps(asdict(fragments)),
+        json.dumps(asdict(timeline.continuity)),
     )

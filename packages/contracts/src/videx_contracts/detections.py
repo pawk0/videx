@@ -17,6 +17,7 @@ type DetectionCode = Literal[
     "truncated",
     "timestamp_gaps",
     "missing_fragments",
+    "continuity_breaks",
     "audio_missing",
     "audio_video_length_mismatch",
     "mixed_interlacing",
@@ -28,6 +29,7 @@ DETECTION_CODES: tuple[str, ...] = (
     "truncated",
     "timestamp_gaps",
     "missing_fragments",
+    "continuity_breaks",
     "audio_missing",
     "audio_video_length_mismatch",
     "mixed_interlacing",
@@ -38,6 +40,7 @@ DETECTION_LABELS: dict[str, str] = {
     "truncated": "Cut off",
     "timestamp_gaps": "Gaps in the timeline",
     "missing_fragments": "Missing fragments",
+    "continuity_breaks": "Broken MPEG-TS continuity",
     "audio_missing": "No audio",
     "audio_video_length_mismatch": "Audio and video lengths differ",
     "mixed_interlacing": "Mixed interlacing",
@@ -171,6 +174,8 @@ def describe(code: str, details: Details) -> str:
         return _describe_gaps(details)
     if code == "missing_fragments":
         return _describe_fragments(details)
+    if code == "continuity_breaks":
+        return _describe_continuity(details)
     if code == "audio_missing":
         return "The file has no audio track."
     if code == "audio_video_length_mismatch":
@@ -239,4 +244,18 @@ def _describe_fragments(details: Details) -> str:
     return (
         f"{fragments} missing from the numbering in {holes} places, the first "
         f"{format_bytes(offset)} into the file: parts of the download may be missing."
+    )
+
+
+def _describe_continuity(details: Details) -> str:
+    breaks, first = _int(details, "breaks"), _int(details, "first_at_us")
+    if breaks is None or breaks < 1:
+        return "The MPEG-TS continuity counters break: parts of the download may be missing."
+    if breaks == 1:
+        where = "" if first is None else f" at {format_seconds(first)}"
+        return f"The MPEG-TS continuity counters break{where}: part of the download may be missing."
+    where = "" if first is None else f", first at {format_seconds(first)}"
+    return (
+        f"The MPEG-TS continuity counters break {breaks} times{where}: parts of the download may "
+        "be missing."
     )

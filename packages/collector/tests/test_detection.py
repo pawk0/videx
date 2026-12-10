@@ -22,6 +22,8 @@ from videx_collector.collecting import collect_one, prepare
 from videx_collector.detection import (
     DETECTOR_VERSION,
     ZERO_BLOCK,
+    Continuity,
+    ContinuityLog,
     Fragments,
     Gaps,
     GapScan,
@@ -397,6 +399,67 @@ def test_the_timestamp_scan_does_not_run_without_tfdt(tmp_path: Path) -> None:
         scan_timeline(path, "mp4", cancelled=lambda: True)
 
 
+# ---------------------------------------------------------------- MPEG-TS continuity
+
+
+def log_lines(*lines: str) -> ContinuityLog:
+    log = ContinuityLog()
+    for line in lines:
+        log.feed(f"[mpegts @ 0x55] {line}\n".encode())
+    return log
+
+
+def test_breaks_logged_while_probing_are_not_counted_twice() -> None:
+    lost_segment = [
+        "Continuity check failed for pid 0 expected 2 got 3",
+        "Continuity check failed for pid 256 expected 4 got 3",
+        "Packet corrupt (stream = 0, dts = 477000).",
+        "Continuity check failed for pid 257 expected 1 got 4",
+    ]
+    log = log_lines(
+        *lost_segment,
+        "After avformat_find_stream_info() pos: 0 bytes read:240996 seeks:2 frames:273",
+        *lost_segment,
+        "Continuity check failed for pid 256 expected 9 got 12",
+    )
+    # pid 256 broke twice after probing; every pid once at the lost segment.
+    assert log.breaks() == 2
+    # Without the line that ends probing, everything counts.
+    assert log_lines(*lost_segment, *lost_segment).breaks() == 2
+    assert log_lines("Packet corrupt (stream = 0, dts = 477000).").breaks() == 0
+
+
+def test_continuity_details() -> None:
+    assert Continuity().detection() is None
+    placed = Continuity(2, 3_800_000).detection()
+    assert placed is not None and placed.code == "continuity_breaks"
+    assert placed.details == {"breaks": 2, "first_at_us": 3_800_000}
+    unplaced = Continuity(1).detection()
+    assert unplaced is not None and unplaced.details == {"breaks": 1}
+
+
+def test_the_first_corrupt_packet_is_placed_like_the_gaps() -> None:
+    scan = GapScan()
+    feed_steady(scan, 0, 2 * SECOND, 4 * SECOND, 100_000)
+    assert scan.first_corrupt_us() is None
+    scan.feed(0, 6 * SECOND, 6 * SECOND, corrupt=True)
+    scan.feed(0, 7 * SECOND, 7 * SECOND, corrupt=True)  # Only the first counts.
+    assert scan.first_corrupt_us() == 4 * SECOND
+
+
+def test_continuity_breaks_need_a_gap_or_a_failed_timestamp_scan() -> None:
+    broken = Continuity(1, 4_000_000)
+    gapped = Gaps(1, 4_000_000, 2_000_000, True, 0)
+    # Counters that break while the timestamps run on: maybe a packager restarting them.
+    assert Timeline(Gaps(), Fragments(), broken).detections() == []
+    found = Timeline(gapped, Fragments(), broken).detections()
+    assert codes(found) == ["timestamp_gaps", "continuity_breaks"]
+    # The scan failed after logging the break: the break stands alone, and the set stays
+    # incomplete.
+    failed = Timeline(None, Fragments(), broken)
+    assert codes(failed.detections()) == ["continuity_breaks"] and not failed.complete
+
+
 # ---------------------------------------------------------------- with real FFmpeg
 
 
@@ -472,6 +535,29 @@ def test_gap_scan_on_real_files(tmp_path: Path) -> None:
     broken = tmp_path / "broken.mp4"
     broken.write_bytes(b"not a video" * 100)
     assert scan_timeline(broken, None) == Timeline(None, Fragments())
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+def test_continuity_breaks_on_real_files(tmp_path: Path) -> None:
+    folder = segmented(tmp_path)
+
+    def raw(segments: list[int], name: str) -> Timeline:
+        """The segments joined as raw bytes and kept as MPEG-TS, without a fixup."""
+        path = folder / name
+        path.write_bytes(b"".join((folder / f"seg{i}.ts").read_bytes() for i in segments))
+        container = inspect(path).technical.container
+        assert container == "mpegts"
+        return scan_timeline(path, container)
+
+    assert raw([0, 1, 2, 3, 4, 5], "complete.ts") == Timeline(Gaps(), Fragments(), Continuity())
+    gap = raw([0, 1, 3, 4, 5], "gap.ts")
+    assert codes(gap.detections()) == ["timestamp_gaps", "continuity_breaks"]
+    assert gap.continuity.breaks == 1 and gap.continuity.first_at_us is not None
+    # Segment 2 (4 s to 6 s) is missing; the first corrupt packet is the one after it.
+    assert 3_700_000 <= gap.continuity.first_at_us <= 4_100_000
+    # A remux to another container drops the counters.
+    remuxed = joined(folder, [0, 1, 3, 4, 5], "gap.mkv")
+    assert scan_timeline(remuxed, "matroska").continuity == Continuity()
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
@@ -565,7 +651,11 @@ def test_cache_keeps_zero_blocks_and_ffprobe_findings(tmp_path: Path) -> None:
         time.time_ns(),
         Inspection(TECHNICAL, [], SILENT),
         hashed.zero_blocks,
-        Timeline(Gaps(2, 4_000_000, 2_500_000, False, 1), Fragments(True, True, True, 1, 1, 4096)),
+        Timeline(
+            Gaps(2, 4_000_000, 2_500_000, False, 1),
+            Fragments(True, True, True, 1, 1, 4096),
+            Continuity(3, 4_100_000),
+        ),
     )
     cache.store(path, entry)
     assert cache.lookup(path) == entry

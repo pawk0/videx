@@ -64,9 +64,25 @@ only where the timestamps cannot contradict it: with a timestamp gap, when the f
 ``tfdt``, or when the timestamp scan failed. The two checks make up the ``Timeline``; it is
 complete when the timestamp scan ran, or when it could not run for lack of ``tfdt`` and the
 fragment numbers stand in for it.
+
+- ``continuity_breaks`` (ffprobe's debug log of the timestamp-gap scan, for MPEG-TS files only):
+  the 4-bit continuity counter of a transport-stream PID skips, as where a downloader skipped
+  HLS segments and joined the rest as they were. Details: ``breaks`` (the most breaks of any
+  one PID; one lost segment breaks every PID once), and ``first_at_us`` where the first packet
+  the demuxer marked corrupt starts, measured like the timestamp gaps; left out when no audio
+  or video packet was marked.
+
+ffmpeg logs a break ("Continuity check failed for pid N") only at debug level, so the packet
+scan of an MPEG-TS file runs at that level. Probing reads the start of the file and seeks back,
+so breaks there are logged twice; only lines after ``After avformat_find_stream_info()`` count,
+or all of them when that line is missing. Some packagers restart the counters in every segment,
+so breaks are reported under the same rule as fragment numbers: with a timestamp gap, or when
+the timestamp scan failed. They come from the same ffprobe run, so a scan that failed or ran
+out of time still reports the breaks it logged before stopping.
 """
 
 import os
+import re
 import statistics
 import struct
 from collections.abc import Iterator, Sequence
@@ -78,7 +94,7 @@ from typing import BinaryIO, cast
 
 from videx_contracts.detections import DetectionInput, DetectionSet
 
-DETECTOR_VERSION = 3
+DETECTOR_VERSION = 4
 ZERO_BLOCK = 1024 * 1024
 LENGTH_TOLERANCE_US = 2_000_000
 TAIL_US = 60_000_000
@@ -165,17 +181,36 @@ class GapScan:
         self._times: dict[int, list[int]] = {}
         self._last_dts: dict[int, int] = {}
         self._backward: dict[int, int] = {}
+        self._first_corrupt: int | None = None
 
-    def feed(self, stream: int, pts_us: int | None, dts_us: int | None) -> None:
-        """One packet of an audio or video stream; times in microseconds, None when unknown."""
+    def feed(
+        self, stream: int, pts_us: int | None, dts_us: int | None, corrupt: bool = False
+    ) -> None:
+        """One packet of an audio or video stream; times in microseconds, None when unknown.
+        ``corrupt``: the demuxer marked the packet corrupt (in MPEG-TS, after a counter break)."""
         at = pts_us if pts_us is not None else dts_us
         if at is not None:
             self._times.setdefault(stream, []).append(at)
+            if corrupt and self._first_corrupt is None:
+                self._first_corrupt = at
         if dts_us is not None:
             last = self._last_dts.get(stream)
             if last is not None and dts_us < last - GAP_MIN_US:
                 self._backward[stream] = self._backward.get(stream, 0) + 1
             self._last_dts[stream] = dts_us
+
+    def _origin(self) -> int | None:
+        """The earliest timestamp of the streams checked, from which positions count."""
+        return min(
+            (min(t) for t in self._times.values() if len(t) >= GAP_MIN_PACKETS), default=None
+        )
+
+    def first_corrupt_us(self) -> int | None:
+        """Where the first packet marked corrupt starts, measured like the gaps."""
+        origin = self._origin()
+        if self._first_corrupt is None or origin is None:
+            return None
+        return max(0, self._first_corrupt - origin)
 
     def result(self) -> Gaps:
         found: list[tuple[int, int]] = []  # (start, end) of every stream's gaps
@@ -218,6 +253,56 @@ def _stream_gaps(times: list[int]) -> list[tuple[int, int]]:
     median = int(statistics.median(positive))
     threshold = max(GAP_MIN_US, GAP_FACTOR * median)
     return [(times[i] + median, times[i + 1]) for i, step in enumerate(steps) if step > threshold]
+
+
+# ---------------------------------------------------------------- MPEG-TS continuity
+
+_BREAK = re.compile(rb"Continuity check failed for pid (\d+)")
+_PROBED = b"After avformat_find_stream_info()"
+
+
+@dataclass(frozen=True, slots=True)
+class Continuity:
+    """What ffprobe's debug log of an MPEG-TS file showed of its continuity counters; the
+    default also stands for any other file."""
+
+    breaks: int = 0
+    first_at_us: int | None = None
+
+    def detection(self) -> DetectionInput | None:
+        if not self.breaks:
+            return None
+        details: dict[str, bool | int | str] = {"breaks": self.breaks}
+        if self.first_at_us is not None:
+            details["first_at_us"] = self.first_at_us
+        return DetectionInput(code="continuity_breaks", details=details)
+
+
+class ContinuityLog:
+    """Counts the continuity-counter breaks of each PID in ffprobe's debug log, fed line by
+    line; only those logged after probing, unless probing never ended."""
+
+    def __init__(self) -> None:
+        self._probing: dict[int, int] = {}
+        self._reading: dict[int, int] = {}
+        self._probed = False
+
+    def feed(self, line: bytes) -> None:
+        if _PROBED in line:
+            self._probed = True
+            return
+        found = _BREAK.search(line)
+        if found is not None:
+            counts = self._reading if self._probed else self._probing
+            pid = int(found.group(1))
+            counts[pid] = counts.get(pid, 0) + 1
+
+    def breaks(self) -> int:
+        """The most breaks of any one PID."""
+        return max((self._reading if self._probed else self._probing).values(), default=0)
+
+
+# ---------------------------------------------------------------- fragmented MP4
 
 
 def _boxes(handle: BinaryIO, start: int, end: int) -> Iterator[tuple[bytes, int, int, int]]:
@@ -323,11 +408,13 @@ def _numbering(sequences: list[int | None], offsets: list[int], timed: bool) -> 
 @dataclass(frozen=True, slots=True)
 class Timeline:
     """The checks for segments a downloader skipped, which run after a read: the timestamp-gap
-    scan (``gaps``; None when it could not run) and the fragment walk (``fragments``; None when
-    the file's boxes could not be read)."""
+    scan (``gaps``; None when it could not run), the fragment walk (``fragments``; None when the
+    file's boxes could not be read), and the MPEG-TS continuity counters, read from the same
+    ffprobe run as the gaps, so they need not count towards completeness."""
 
     gaps: Gaps | None = None
     fragments: Fragments | None = None
+    continuity: Continuity = Continuity()
 
     @property
     def complete(self) -> bool:
@@ -343,10 +430,12 @@ class Timeline:
         gap = None if self.gaps is None else self.gaps.detection()
         if gap is not None:
             found.append(gap)
-        # Numbering that skips while the timestamps run on may be the packager's.
+        # Numbering that skips, or counters that break, while the timestamps run on may be the
+        # packager's.
         hole = None if self.fragments is None else self.fragments.detection()
-        if hole is not None and (gap is not None or self.gaps is None):
-            found.append(hole)
+        for doubtful in (hole, self.continuity.detection()):
+            if doubtful is not None and (gap is not None or self.gaps is None):
+                found.append(doubtful)
         return found
 
 

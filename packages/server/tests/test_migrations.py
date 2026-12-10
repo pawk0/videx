@@ -106,3 +106,28 @@ def test_adding_missing_fragments_keeps_stored_detections(tmp_path: Path) -> Non
         connection.execute("INSERT INTO file_detections VALUES (1, 'missing_fragments', '{}', 0)")
         rows = connection.execute("SELECT * FROM file_detections ORDER BY code").fetchall()
     assert rows == [(1, "missing_fragments", "{}", 0), (1, "timestamp_gaps", "{}", 1)]
+
+
+def test_adding_continuity_breaks_keeps_stored_detections(tmp_path: Path) -> None:
+    path = tmp_path / "catalog.sqlite3"
+    database = Database(path)
+    try:
+        upgrade(database, "0004")
+    finally:
+        database.dispose()
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("INSERT INTO file_detection_sets VALUES (1, 3, 1)")
+        connection.execute("INSERT INTO file_detections VALUES (1, 'missing_fragments', '{}', 1)")
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO file_detections VALUES (1, 'continuity_breaks', '{}', 0)"
+            )
+    database = Database(path)
+    try:
+        upgrade(database)
+    finally:
+        database.dispose()
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("INSERT INTO file_detections VALUES (1, 'continuity_breaks', '{}', 0)")
+        rows = connection.execute("SELECT * FROM file_detections ORDER BY code").fetchall()
+    assert rows == [(1, "continuity_breaks", "{}", 0), (1, "missing_fragments", "{}", 1)]

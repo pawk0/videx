@@ -150,6 +150,12 @@ def test_describe_uses_details() -> None:
         "5 fragments are missing from the numbering in 3 places, the first 12 MiB into the file: "
         "parts of the download may be missing."
     )
+    assert describe("continuity_breaks", {"breaks": 1, "first_at_us": 3_800_000}) == (
+        "The MPEG-TS continuity counters break at 0:04: part of the download may be missing."
+    )
+    assert describe("continuity_breaks", {"breaks": 3}) == (
+        "The MPEG-TS continuity counters break 3 times: parts of the download may be missing."
+    )
     # Missing details still give a sentence.
     for code in DETECTION_CODES:
         assert describe(code, {}).endswith(".")
