@@ -73,19 +73,22 @@ class CollectJob:
     origins: list[CollectionOrigin]
     cache: HashCache | None = None
     verify: bool = False  # Read every file, even those the cache knows.
+    read_again: frozenset[int] = frozenset()  # Indexes of files to read even if known.
 
     @property
     def total(self) -> int:
         return sum(self.sizes)
 
+    def must_read(self, index: int) -> bool:
+        """Read this file even if the cache knows it."""
+        return self.verify or index in self.read_again
+
     def bytes_to_read(self) -> list[int]:
         """Each file's size, or 0 when the cache already knows it unchanged."""
-        if self.cache is None or self.verify:
-            return list(self.sizes)
         cache = self.cache
         return [
-            0 if cache.lookup(path) is not None else size
-            for path, size in zip(self.paths, self.sizes, strict=True)
+            0 if cache is not None and not self.must_read(i) and cache.lookup(path) else size
+            for i, (path, size) in enumerate(zip(self.paths, self.sizes, strict=True))
         ]
 
 
@@ -121,7 +124,7 @@ def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: C
         def read(done: int, _total: int, base: int = finished_bytes) -> None:
             emit(BatchProgress(base + done, total, time.monotonic() - started))
 
-        item = prepare(path, job.ffprobe, read, cancelled, job.cache, job.verify)
+        item = prepare(path, job.ffprobe, read, cancelled, job.cache, job.must_read(index))
         if ready(item):
             pending.append((index, item))
             if len(pending) >= MAX_BATCH_ITEMS:
@@ -216,6 +219,17 @@ class Batch:
                 added += 1
         return Added(added, len(selection.files) - added, selection)
 
+    def read_again(self, selected: Iterable[CollectedFile]) -> list[CollectedFile]:
+        """Put a fresh item, to be read even if the cache knows it, in the row of each selected
+        file that can be read again; returns the new items."""
+        wanted = {id(i) for i in selected if i.can_read_again}
+        fresh: list[CollectedFile] = []
+        for index, item in enumerate(self.items):
+            if id(item) in wanted:
+                self.items[index] = CollectedFile(item.path, read_again=True)
+                fresh.append(self.items[index])
+        return fresh
+
     def clear(self) -> None:
         self.items = []
 
@@ -258,17 +272,20 @@ class Batch:
         origins: list[CollectionOrigin],
         cache: HashCache | None = None,
         verify: bool = False,
+        only: list[CollectedFile] | None = None,
     ) -> tuple[list[CollectedFile], CollectJob]:
-        """The rows still to collect, and the job for them (``Collected.index`` is the row)."""
-        targets = [i for i in self.items if i.collectable]
+        """The rows still to collect (among ``only``, when given), and the job for them
+        (``Collected.index`` is the row)."""
+        targets = [i for i in (self.items if only is None else only) if i.collectable]
         sizes: list[int] = []
         for item in targets:
             try:
                 sizes.append(item.path.stat().st_size)
             except OSError:
                 sizes.append(0)
+        read_again = frozenset(n for n, item in enumerate(targets) if item.read_again)
         return targets, CollectJob(
-            [i.path for i in targets], sizes, ffprobe, origins, cache, verify
+            [i.path for i in targets], sizes, ffprobe, origins, cache, verify, read_again
         )
 
     def refresh_targets(self) -> list[RefreshTarget]:

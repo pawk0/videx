@@ -455,6 +455,14 @@ def test_batch_progress_counts_only_files_read(
     assert job.bytes_to_read() == [0, 0]
     verify = CollectJob([known, new], [4096, 8192], None, [], cache, verify=True)
     assert verify.bytes_to_read() == [4096, 8192]
+    # "Read again" reads only the files it names, though the cache knows both.
+    again = CollectJob([known, new], [4096, 8192], None, [], cache, read_again=frozenset({0}))
+    assert again.bytes_to_read() == [4096, 0]
+    events.clear()
+    collect_batch(client, again, events.append, lambda: False)
+    items = [e.item for e in events if isinstance(e, Collected)]
+    assert [i.from_cache for i in items] == [False, True]
+    assert {e.total for e in events if isinstance(e, BatchProgress)} == {4096}
 
 
 # ---------------------------------------------------------------- batched server requests

@@ -138,7 +138,7 @@
     {% if file.detector_version is none %}
     <p class="muted">Not checked: the file has not been collected since the collector began checking for issues.</p>
     {% else %}
-    {% for d in file.detections %}
+    {% for d in file.detections | display_order %}
     {% set sentence = d | issue %}
     <div class="{{ 'muted' if d.dismissed else 'warn' }}">{{ '' if d.dismissed else '⚠ ' }}{{ sentence }}{% if d.dismissed %} <span class="tag">dismissed</span>{% endif %}
       <form method="post" action="/files/{{ file.id }}/detections" class="inline">

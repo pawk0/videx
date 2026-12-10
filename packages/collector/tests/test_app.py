@@ -3,7 +3,7 @@ import threading
 import weakref
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from keyring.backends.fail import Keyring
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QMessageBox, QTableWi
 
 from qt_helpers import make_window, wait_until
 from videx_collector import app
-from videx_collector.batch import CollectJob
+from videx_collector.batch import Collected, CollectJob
 from videx_collector.cache import HashCache
 from videx_collector.client import UncertainOutcome, VidexClient
 from videx_collector.collecting import CollectedFile
@@ -166,6 +166,27 @@ def test_results_redraw_only_their_rows_together(tmp_path: Path) -> None:
     assert window.table.item(1, 0) is untouched  # b's row was left as it was.
     window.table.selectRow(2)
     assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
+
+
+def test_details_read_as_sentences(tmp_path: Path) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path / "a.mkv"])
+    item = window.items[0]
+    item.move_to("saved", "Added to the catalog")
+    item.warnings += ["Detected: The file has no audio track.", "Inspection failed: no ffprobe"]
+    window.refresh_table()
+    details = window.table.item(0, 4)
+    assert details is not None
+    assert details.text() == (
+        "Added to the catalog. Detected: The file has no audio track. Inspection failed: no "
+        "ffprobe."
+    )
+    assert details.toolTip().split("\n") == [
+        "Added to the catalog.",
+        "Detected: The file has no audio track.",
+        "Inspection failed: no ffprobe.",
+    ]
 
 
 def test_window_preferences_survive_a_restart(tmp_path: Path) -> None:
@@ -473,6 +494,68 @@ def test_the_origin_is_cleared_after_its_batch(
             "recent origins are suggested as you type."
         )
         assert window.recent_origins.stringList() == ["example.org"]
+
+
+@pytest.mark.parametrize("origin", [False, True])
+def test_files_the_cache_spared_reading_are_counted_after_the_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: bool
+) -> None:
+    for name in ("a.mkv", "b.mkv", "c.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    if origin:
+        window.origin_value.setText("example.org")
+
+    def collect_batch(_client: object, job: CollectJob, emit: Any, *_args: object) -> None:
+        for index, path in enumerate(job.paths):
+            emit(Collected(index, CollectedFile(path, needs_read=index > 0)))
+
+    monkeypatch.setattr(main_window, "collect_batch", collect_batch)
+    monkeypatch.setattr(window, "client", ClosingClient)
+    window.collect()
+    wait_until(lambda: not window.running)
+    note = (
+        "2 files were not read again, so their detected issues are incomplete; right-click "
+        'them and choose "Read again" to complete them.'
+    )
+    if origin:
+        assert window.status.text().endswith("suggested as you type. " + note)
+    else:
+        assert window.status.text() == "Queued: 3. " + note
+
+
+def test_read_again_collects_only_the_files_it_can_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a.mkv", "b.mkv", "c.mkv", "d.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    spared, pending, complete, queued = window.items
+    spared.state, spared.needs_read = "saved", True
+    # A save waiting for review would be lost with its row: it stays.
+    pending.state, pending.needs_read = "review", True
+    complete.state = "saved"
+    window.refresh_table()
+    jobs: list[CollectJob] = []
+
+    def collect_batch(_client: object, job: CollectJob, *_args: object) -> None:
+        jobs.append(job)
+
+    monkeypatch.setattr(main_window, "collect_batch", collect_batch)
+    monkeypatch.setattr(window, "client", ClosingClient)
+    window.table.selectAll()
+    window.read_again_selected()
+    wait_until(lambda: not window.running)
+    # Only the spared file, read even though the cache knows it; the queued file waits for
+    # Collect.
+    assert len(jobs) == 1
+    assert jobs[0].paths == [spared.path] and jobs[0].must_read(0)
+    fresh = window.items[0]
+    assert fresh is not spared and fresh.path == spared.path
+    assert fresh.state == "queued" and fresh.read_again
+    assert window.items[1:] == [pending, complete, queued]
 
 
 def conflict(key: str, current: object, incoming: object, choices: list[str]) -> Conflict:

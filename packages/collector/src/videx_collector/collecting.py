@@ -10,9 +10,9 @@ identify and save). The server part sends several prepared files per request, bu
 keeps its own command, so its outcome and any retry are its own.
 
 Preparing also runs the checks for detected issues (``videx_collector.detection``): the
-zero-block check while hashing, the timestamp-gap scan after it, and the others with the
-inspection. A file whose fingerprint came from the cache was not read, so its set is complete
-only if the cache remembers the zero-block and gap checks.
+zero-block check while hashing, the checks for skipped segments (the timeline) after it, and
+the others with the inspection. A file whose fingerprint came from the cache was not read, so
+its set is complete only if the cache remembers the zero-block check and the timeline.
 """
 
 import dataclasses
@@ -32,7 +32,7 @@ from videx_collector.client import (
     VidexClient,
     new_operation_id,
 )
-from videx_collector.detection import Gaps, detection_set
+from videx_collector.detection import Timeline, detection_set
 from videx_collector.hashing import (
     FileChangedError,
     HashCancelled,
@@ -47,7 +47,7 @@ from videx_collector.inspection import (
     ScanCancelled,
     find_ffprobe,
     inspect,
-    scan_gaps,
+    scan_timeline,
 )
 from videx_collector.lifecycle import Lifecycle, SavedFile
 from videx_contracts.api.previews import (
@@ -60,7 +60,7 @@ from videx_contracts.api.previews import (
 )
 from videx_contracts.api.resources import IdentificationRequest, IdentificationResult
 from videx_contracts.common import MAX_BATCH_ITEMS
-from videx_contracts.detections import DetectionSet, describe
+from videx_contracts.detections import DetectionSet, describe, display_order
 
 VIDEO_EXTENSIONS = frozenset(
     {
@@ -110,6 +110,10 @@ class CollectedFile(Lifecycle[CollectState]):
     conflicts: list[Conflict] = field(default_factory=list[Conflict])
     from_cache: bool = False  # The fingerprint came from the local cache, not a fresh read.
     detections: DetectionSet | None = None  # What the checks found; sent with the save.
+    # From the cache, and a check that needs a full read has not run under this detector
+    # version: reading the file again would complete its detected issues.
+    needs_read: bool = False
+    read_again: bool = False  # Read the file even if the cache knows it ("Read again").
 
     @property
     def collection(self) -> CollectionInput | None:
@@ -119,6 +123,12 @@ class CollectedFile(Lifecycle[CollectState]):
     def collectable(self) -> bool:
         """Collect (hash and save) this file: never tried, or the last try failed."""
         return self.state in COLLECTABLE
+
+    @property
+    def can_read_again(self) -> bool:
+        """Collect again with a read, to run the checks the cache spared: never while a save
+        waits for review or confirmation, which a new item would drop."""
+        return self.needs_read and (self.state == "saved" or self.collectable)
 
     @property
     def retryable(self) -> bool:
@@ -260,14 +270,16 @@ def prepare(
             inspected = inspect(path, ffprobe)
         except InspectionError as exc:
             item.warnings.append(f"Inspection failed: {exc}. Saved without technical metadata.")
-    gaps = None if cached is None or verify else cached.gaps
+    timeline = None if cached is None or verify else cached.timeline
     if not item.from_cache and inspected is not None:
         try:
-            gaps = _scan_gaps(item, inspected, ffprobe, reading, cancelled)
+            timeline = _scan_timeline(item, inspected, ffprobe, reading, cancelled)
         except ScanCancelled:
             item.hashed = None
             item.message = "Cancelled before it was saved."  # Stays queued for the next Collect.
             return item
+    if not item.from_cache:
+        reading.finished(item.hashed.snapshot.size)  # Also when the packet scan did not run.
     item.inspection = UNKNOWN if inspected is None else inspected
     item.warnings.extend(item.inspection.warnings)
     if not item.hashed.snapshot.matches(path):
@@ -282,18 +294,29 @@ def prepare(
             hashed_at_ns,
             inspected,
             item.hashed.zero_blocks,
-            gaps,
+            timeline,
         )
         try:
             cache.store(path, entry)
         except CacheError as exc:
             item.warnings.append(f"The local hash cache could not be updated: {exc}")
-    item.detections = detection_set(item.hashed.zero_blocks, item.inspection.detections, gaps)
+    _add_detections(item, timeline)
+    return item
+
+
+def _add_detections(item: CollectedFile, timeline: Timeline | None) -> None:
+    """The set to send, with a warning for each issue found, and one when the cache spared a
+    read that checks still needed."""
+    assert item.hashed is not None and item.inspection is not None
+    item.detections = detection_set(item.hashed.zero_blocks, item.inspection.detections, timeline)
+    if item.from_cache and (item.hashed.zero_blocks is None or timeline is None):
+        item.needs_read = True
+        item.warnings.append(NEEDS_READ_WARNING)
     if item.detections is not None:
         item.warnings.extend(
-            f"Detected: {describe(d.code, dict(d.details))}" for d in item.detections.items
+            f"Detected: {describe(d.code, dict(d.details))}"
+            for d in display_order(item.detections.items)
         )
-    return item
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +335,10 @@ class _ReadProgress:
         if self.report is not None:
             self.report(done // self.passes, size)
 
+    def finished(self, size: int) -> None:
+        if self.report is not None:
+            self.report(size, size)
+
     def scanning(self, size: int) -> Callable[[int], None]:
         def reached(position: int) -> None:
             if self.report is not None:
@@ -320,28 +347,46 @@ class _ReadProgress:
         return reached
 
 
-def _scan_gaps(
+def _scan_timeline(
     item: CollectedFile,
     inspected: Inspection,
     ffprobe: str | None,
     reading: _ReadProgress,
     cancelled: Callable[[], bool] | None,
-) -> Gaps | None:
-    """The timestamp-gap scan after a read; None, with a warning, when it cannot run."""
+) -> Timeline:
+    """The checks for skipped segments after a read, with a warning when they are incomplete."""
     assert item.hashed is not None
-    gaps = scan_gaps(
+    timeline = scan_timeline(
         item.path,
         inspected.technical.container,
         ffprobe,
         reading.scanning(item.hashed.snapshot.size),
         cancelled,
     )
-    if gaps is None:
+    if not timeline.complete:
         item.warnings.append(
-            "Gaps in the timestamps could not be checked, so the detected issues of this file "
-            "are incomplete."
+            "Gaps left by skipped download segments could not be checked, so the detected "
+            "issues of this file are incomplete."
         )
-    return gaps
+    return timeline
+
+
+NEEDS_READ_WARNING = (
+    "Not read again (known to the hash cache), so the detected-issue checks that need a full "
+    'read did not run; choose "Read again" from its menu to run them.'
+)
+
+
+def needs_read_note(count: int) -> str:
+    """The end-of-collection note for files sent with incomplete detected issues because the
+    cache spared reading them; empty when there are none."""
+    if not count:
+        return ""
+    files = "1 file was" if count == 1 else f"{count} files were"
+    return (
+        f"{files} not read again, so their detected issues are incomplete; right-click them "
+        'and choose "Read again" to complete them.'
+    )
 
 
 def ready(item: CollectedFile) -> bool:

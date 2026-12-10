@@ -41,6 +41,7 @@ from videx_collector.renaming import (
     run_batch,
 )
 from videx_collector.ui import tasks
+from videx_collector.ui.text import notes_line
 from videx_contracts.api.previews import Conflict, Resolution
 from videx_contracts.api.resources import ServerInfo
 
@@ -495,7 +496,7 @@ class RenameDialog(QDialog):
 
     def _render_row(self, row: int) -> None:
         item = self.items[row]
-        notes = "; ".join([item.message, *item.warnings]) if item.warnings else item.message
+        notes = notes_line([item.message, *item.warnings])
         values = [item.path.name, item.new_filename or "", STATE_LABELS[item.state], notes]
         for col, value in enumerate(values):
             cell = QTableWidgetItem(value)

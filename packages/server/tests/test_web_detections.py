@@ -46,7 +46,11 @@ def test_file_page_lists_detected_issues(client: TestClient, api: Api) -> None:
     page = html.unescape(client.get(f"/files/{file_id}").text)
     assert "⚠ The file has no audio track." in page
     assert f"⚠ {CUT_SENTENCE}" in page
+    # In display order, not code order: a cut-off file before a silent one.
+    assert page.index(CUT_SENTENCE) < page.index("The file has no audio track.")
     assert "Some checks could not run" in page
+    files = html.unescape(client.get("/files").text)
+    assert files.index(CUT_SENTENCE) < files.index("The file has no audio track.")
     page = client.get(f"/files/{unchecked}").text
     assert "Not checked" in page
 

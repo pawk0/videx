@@ -89,26 +89,12 @@ raises the detector version.
   picture, `idet` for telecine or a poor deinterlace (it could also replace the frame-flag scan
   type fallback), and `freezedetect` for frozen frames. `blackdetect` and `silencedetect` find
   black or silent stretches that are often intentional, so they are weak signals.
-- More signs of segments a downloader skipped, beside `timestamp_gaps` (the packet scan in
-  `videx_collector.inspection.scan_gaps`, about 3.7 s per hour of video). Both are ported from
-  `find_truncated.py` in [pawk0/streamdl-tools](https://github.com/pawk0/streamdl-tools),
-  whose README records what was verified against real yt-dlp downloads. Each reads the file
-  once more, so fold them into the packet scan's pass where possible:
-  - MPEG-TS continuity breaks, for files still in MPEG-TS: ffmpeg logs "Continuity check
-    failed" only at debug level (`ffmpeg -v debug -map 0 -c copy -f null -`), and logs the
-    start of the file twice while probing, so count only lines after
-    `After avformat_find_stream_info()`. Some packagers restart the counters in every segment,
-    so report breaks only with a timestamp gap, or when the timestamp check could not run.
-  - Missing DASH fragment numbers, for fragmented MP4: a hole in the `mfhd` sequence numbers
-    of the `moof` boxes shows a lost fragment even where the timestamps hide it, including
-    fragmented MP4 without `tfdt`, where `timestamp_gaps` cannot run. The box walk in
-    `detection.fragmented_without_tfdt` already visits every `moof`. As with
-    continuity breaks, numbering that skips while timestamps run on may be the packager's.
 - Compare every audio and video stream in `audio_video_length_mismatch`, not only the primary
   video stream with the longest audio stream, so a second audio track cut short is found.
 - Decoding the whole file (`ffmpeg -v error -f null`) is the only reliable way to find corrupt
   data, but it takes many times longer than hashing. Offer it only on request. At `-v error` it
-  does not report MPEG-TS continuity breaks (ffmpeg 6.1), so it does not replace that check.
+  does not report MPEG-TS continuity breaks (ffmpeg 6.1), so it does not replace
+  `continuity_breaks`.
 - Low bits per pixel (bitrate divided by width × height × frame rate). The threshold depends on
   codec and resolution, and audio dominates the overall bitrate of small files, so this needs
   real files to tune. It also judges quality rather than a defect.

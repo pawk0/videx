@@ -9,6 +9,7 @@ from videx_contracts.detections import (
     DetectionInput,
     DetectionSet,
     describe,
+    display_order,
     format_bytes,
     format_seconds,
     replaces,
@@ -111,6 +112,15 @@ def test_dismissal_names_a_known_code() -> None:
         )
 
 
+def test_display_order_follows_the_list_of_codes() -> None:
+    found = [DetectionInput.model_validate({"code": c}) for c in sorted(DETECTION_CODES)]
+    assert [d.code for d in display_order(found)] == list(DETECTION_CODES)
+    # The set itself keeps code order.
+    assert [d.code for d in DetectionSet(detector_version=1, complete=True, items=found).items] == (
+        sorted(DETECTION_CODES)
+    )
+
+
 def test_describe_uses_details() -> None:
     assert describe("zero_filled_blocks", {"blocks": 48, "first_offset": 700 * 1024**2}) == (
         "48 MiB of the file is zero bytes, starting at 700 MiB: probably an unfinished download."
@@ -140,6 +150,21 @@ def test_describe_uses_details() -> None:
         "download may be missing. Not every track jumps, so it may be a dropout at the source. "
         "The timestamps also jump backwards, as at a spliced-in ad, so the jumps may be splices "
         "rather than lost segments."
+    )
+    holes: dict[str, bool | int | str] = {"missing": 1, "holes": 1, "first_offset": 12 * 1024**2}
+    assert describe("missing_fragments", holes) == (
+        "One fragment is missing from the numbering, 12 MiB into the file: part of the download "
+        "may be missing."
+    )
+    assert describe("missing_fragments", {**holes, "missing": 5, "holes": 3}) == (
+        "5 fragments are missing from the numbering in 3 places, the first 12 MiB into the file: "
+        "parts of the download may be missing."
+    )
+    assert describe("continuity_breaks", {"breaks": 1, "first_at_us": 3_800_000}) == (
+        "The MPEG-TS continuity counters break at 0:04: part of the download may be missing."
+    )
+    assert describe("continuity_breaks", {"breaks": 3}) == (
+        "The MPEG-TS continuity counters break 3 times: parts of the download may be missing."
     )
     # Missing details still give a sentence.
     for code in DETECTION_CODES:

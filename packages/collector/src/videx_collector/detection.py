@@ -46,11 +46,43 @@ falls back by more than ``GAP_MIN_US``: HLS discontinuities, such as inserted ad
 that and can also cause forward jumps. A gap in only some streams can be a dropout at the
 source rather than a lost segment, though separate DASH audio and video lose fragments
 separately. Fragmented MP4 without ``tfdt`` boxes closes up over a lost fragment, so the scan
-cannot see gaps there and does not run (``fragmented_without_tfdt``); nor does it run when
-ffprobe fails, so the set is then incomplete.
+cannot see gaps there and does not run (``Fragments.hides_gaps``); nor does it run when ffprobe
+fails.
+
+- ``missing_fragments`` (a walk of the boxes of an ISO BMFF file, run with the timestamp-gap
+  scan): a hole in the ``mfhd`` sequence numbers of the fragments (``moof`` boxes) of a
+  fragmented MP4, as left where a downloader skipped DASH fragments and joined the rest as they
+  were. Details: ``missing`` (how many fragments the numbering skips), ``holes`` (in how many
+  places), ``first_offset`` (bytes; where the fragment after the first hole starts).
+
+The fragment walk reads box headers and each fragment's ``mfhd``, not the media data. It counts
+the numbering only when every fragment has a number and the numbers rise; their most common step
+is the usual one (some packagers count by more than 1), and a step of at least twice that is a
+hole. Numbering can legitimately start anywhere, so a missing first fragment is not seen.
+Numbering that skips while the timestamps run on may be the packager's, so a hole is reported
+only where the timestamps cannot contradict it: with a timestamp gap, when the fragments have no
+``tfdt``, or when the timestamp scan failed. The two checks make up the ``Timeline``; it is
+complete when the timestamp scan ran, or when it could not run for lack of ``tfdt`` and the
+fragment numbers stand in for it.
+
+- ``continuity_breaks`` (ffprobe's debug log of the timestamp-gap scan, for MPEG-TS files only):
+  the 4-bit continuity counter of a transport-stream PID skips, as where a downloader skipped
+  HLS segments and joined the rest as they were. Details: ``breaks`` (the most breaks of any
+  one PID; one lost segment breaks every PID once), and ``first_at_us`` where the first packet
+  the demuxer marked corrupt starts, measured like the timestamp gaps; left out when no audio
+  or video packet was marked.
+
+ffmpeg logs a break ("Continuity check failed for pid N") only at debug level, so the packet
+scan of an MPEG-TS file runs at that level. Probing reads the start of the file and seeks back,
+so breaks there are logged twice; only lines after ``After avformat_find_stream_info()`` count,
+or all of them when that line is missing. Some packagers restart the counters in every segment,
+so breaks are reported under the same rule as fragment numbers: with a timestamp gap, or when
+the timestamp scan failed. They come from the same ffprobe run, so a scan that failed or ran
+out of time still reports the breaks it logged before stopping.
 """
 
 import os
+import re
 import statistics
 import struct
 from collections.abc import Iterator, Sequence
@@ -62,7 +94,7 @@ from typing import BinaryIO, cast
 
 from videx_contracts.detections import DetectionInput, DetectionSet
 
-DETECTOR_VERSION = 2
+DETECTOR_VERSION = 3
 ZERO_BLOCK = 1024 * 1024
 LENGTH_TOLERANCE_US = 2_000_000
 TAIL_US = 60_000_000
@@ -149,17 +181,36 @@ class GapScan:
         self._times: dict[int, list[int]] = {}
         self._last_dts: dict[int, int] = {}
         self._backward: dict[int, int] = {}
+        self._first_corrupt: int | None = None
 
-    def feed(self, stream: int, pts_us: int | None, dts_us: int | None) -> None:
-        """One packet of an audio or video stream; times in microseconds, None when unknown."""
+    def feed(
+        self, stream: int, pts_us: int | None, dts_us: int | None, corrupt: bool = False
+    ) -> None:
+        """One packet of an audio or video stream; times in microseconds, None when unknown.
+        ``corrupt``: the demuxer marked the packet corrupt (in MPEG-TS, after a counter break)."""
         at = pts_us if pts_us is not None else dts_us
         if at is not None:
             self._times.setdefault(stream, []).append(at)
+            if corrupt and self._first_corrupt is None:
+                self._first_corrupt = at
         if dts_us is not None:
             last = self._last_dts.get(stream)
             if last is not None and dts_us < last - GAP_MIN_US:
                 self._backward[stream] = self._backward.get(stream, 0) + 1
             self._last_dts[stream] = dts_us
+
+    def _origin(self) -> int | None:
+        """The earliest timestamp of the streams checked, from which positions count."""
+        return min(
+            (min(t) for t in self._times.values() if len(t) >= GAP_MIN_PACKETS), default=None
+        )
+
+    def first_corrupt_us(self) -> int | None:
+        """Where the first packet marked corrupt starts, measured like the gaps."""
+        origin = self._origin()
+        if self._first_corrupt is None or origin is None:
+            return None
+        return max(0, self._first_corrupt - origin)
 
     def result(self) -> Gaps:
         found: list[tuple[int, int]] = []  # (start, end) of every stream's gaps
@@ -204,6 +255,56 @@ def _stream_gaps(times: list[int]) -> list[tuple[int, int]]:
     return [(times[i] + median, times[i + 1]) for i, step in enumerate(steps) if step > threshold]
 
 
+# ---------------------------------------------------------------- MPEG-TS continuity
+
+_BREAK = re.compile(rb"Continuity check failed for pid (\d+)")
+_PROBED = b"After avformat_find_stream_info()"
+
+
+@dataclass(frozen=True, slots=True)
+class Continuity:
+    """What ffprobe's debug log of an MPEG-TS file showed of its continuity counters; the
+    default also stands for any other file."""
+
+    breaks: int = 0
+    first_at_us: int | None = None
+
+    def detection(self) -> DetectionInput | None:
+        if not self.breaks:
+            return None
+        details: dict[str, bool | int | str] = {"breaks": self.breaks}
+        if self.first_at_us is not None:
+            details["first_at_us"] = self.first_at_us
+        return DetectionInput(code="continuity_breaks", details=details)
+
+
+class ContinuityLog:
+    """Counts the continuity-counter breaks of each PID in ffprobe's debug log, fed line by
+    line; only those logged after probing, unless probing never ended."""
+
+    def __init__(self) -> None:
+        self._probing: dict[int, int] = {}
+        self._reading: dict[int, int] = {}
+        self._probed = False
+
+    def feed(self, line: bytes) -> None:
+        if _PROBED in line:
+            self._probed = True
+            return
+        found = _BREAK.search(line)
+        if found is not None:
+            counts = self._reading if self._probed else self._probing
+            pid = int(found.group(1))
+            counts[pid] = counts.get(pid, 0) + 1
+
+    def breaks(self) -> int:
+        """The most breaks of any one PID."""
+        return max((self._reading if self._probed else self._probing).values(), default=0)
+
+
+# ---------------------------------------------------------------- fragmented MP4
+
+
 def _boxes(handle: BinaryIO, start: int, end: int) -> Iterator[tuple[bytes, int, int, int]]:
     """(type, offset, header size, size) of the ISO BMFF boxes between two file offsets; stops
     at the first damaged header."""
@@ -227,25 +328,115 @@ def _boxes(handle: BinaryIO, start: int, end: int) -> Iterator[tuple[bytes, int,
         pos += size
 
 
-def fragmented_without_tfdt(path: Path) -> bool:
-    """Whether an ISO BMFF file (MP4, MOV) is fragmented and no fragment has a ``tfdt`` box:
-    then a demuxer runs the timestamps on across a lost fragment. Reads box headers only."""
+@dataclass(frozen=True, slots=True)
+class Fragments:
+    """What the fragment walk of an ISO BMFF file found; the default also stands for a file
+    that is not fragmented, or not ISO BMFF at all."""
+
+    fragmented: bool = False
+    timed: bool = False  # Some fragment has a ``tfdt`` box.
+    numbered: bool = False  # Every fragment has a sequence number and they rise.
+    missing: int = 0
+    holes: int = 0
+    first_offset: int = 0
+
+    @property
+    def hides_gaps(self) -> bool:
+        """Fragmented without ``tfdt``: a demuxer runs the timestamps on across a lost
+        fragment, so the timestamp-gap scan cannot see it."""
+        return self.fragmented and not self.timed
+
+    def detection(self) -> DetectionInput | None:
+        if not self.missing:
+            return None
+        return DetectionInput(
+            code="missing_fragments",
+            details={
+                "missing": self.missing,
+                "holes": self.holes,
+                "first_offset": self.first_offset,
+            },
+        )
+
+
+def read_fragments(path: Path) -> Fragments:
+    """The fragment walk of an ISO BMFF file (MP4, MOV): reads box headers and each fragment's
+    ``mfhd`` sequence number, and stops at the first damaged header."""
+    sequences: list[int | None] = []
+    offsets: list[int] = []
+    timed = False
     with path.open("rb") as handle:
         file_end = handle.seek(0, os.SEEK_END)
-        fragmented = False
         for kind, pos, header, size in _boxes(handle, 0, file_end):
             if kind != b"moof":
                 continue
-            fragmented = True
+            sequence = None
             for child, child_pos, child_header, child_size in _boxes(
                 handle, pos + header, pos + size
             ):
-                if child != b"traf":
-                    continue
-                start, end = child_pos + child_header, child_pos + child_size
-                if any(k == b"tfdt" for k, *_ in _boxes(handle, start, end)):
-                    return False
-        return fragmented
+                if child == b"mfhd" and child_size >= child_header + 8:
+                    _ = handle.seek(child_pos + child_header + 4)  # After version and flags.
+                    sequence = int.from_bytes(handle.read(4), "big")
+                elif child == b"traf" and not timed:
+                    start, end = child_pos + child_header, child_pos + child_size
+                    timed = any(k == b"tfdt" for k, *_ in _boxes(handle, start, end))
+            sequences.append(sequence)
+            offsets.append(pos)
+    return _numbering(sequences, offsets, timed)
+
+
+def _numbering(sequences: list[int | None], offsets: list[int], timed: bool) -> Fragments:
+    """The holes in the fragments' sequence numbers; ``offsets`` are where the fragments start."""
+    if not sequences:
+        return Fragments()
+    numbers = [n for n in sequences if n is not None]
+    steps = [b - a for a, b in pairwise(numbers)]
+    if len(numbers) != len(sequences) or not steps or min(steps) <= 0:
+        return Fragments(fragmented=True, timed=timed)
+    usual = statistics.mode(steps)
+    holes = [i for i, step in enumerate(steps) if step >= 2 * usual]
+    return Fragments(
+        fragmented=True,
+        timed=timed,
+        numbered=True,
+        missing=sum(steps[i] // usual - 1 for i in holes),
+        holes=len(holes),
+        first_offset=offsets[holes[0] + 1] if holes else 0,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Timeline:
+    """The checks for segments a downloader skipped, which run after a read: the timestamp-gap
+    scan (``gaps``; None when it could not run), the fragment walk (``fragments``; None when the
+    file's boxes could not be read), and the MPEG-TS continuity counters, read from the same
+    ffprobe run as the gaps, so they need not count towards completeness."""
+
+    gaps: Gaps | None = None
+    fragments: Fragments | None = None
+    continuity: Continuity = Continuity()
+
+    @property
+    def complete(self) -> bool:
+        """Whether a skipped segment would have been seen."""
+        if self.fragments is None:
+            return False
+        if self.gaps is not None:
+            return True
+        return self.fragments.hides_gaps and self.fragments.numbered
+
+    def detections(self) -> list[DetectionInput]:
+        found: list[DetectionInput] = []
+        gap = None if self.gaps is None else self.gaps.detection()
+        if gap is not None:
+            found.append(gap)
+        # Numbering that skips, or counters that break, while the timestamps run on may be the
+        # packager's.
+        hole = None if self.fragments is None else self.fragments.detection()
+        for doubtful in (hole, self.continuity.detection()):
+            if doubtful is not None and (gap is not None or self.gaps is None):
+                found.append(doubtful)
+        return found
 
 
 # ---------------------------------------------------------------- ffprobe checks
@@ -358,19 +549,23 @@ def probe_detections(
 def detection_set(
     zeros: ZeroBlocks | None,
     probed: tuple[DetectionInput, ...] | None,
-    gaps: Gaps | None = None,
+    timeline: Timeline | None = None,
 ) -> DetectionSet | None:
-    """The set a collection sends: complete only when the zero-block, ffprobe and
-    timestamp-gap checks all ran, and None when none did (no claim at all)."""
-    if zeros is None and probed is None and gaps is None:
+    """The set a collection sends: complete only when the zero-block and ffprobe checks ran and
+    the timeline was checked, and None when no check ran (no claim at all)."""
+    if zeros is None and probed is None and timeline is None:
         return None
     items = [*(probed or ())]
-    for found in (zeros, gaps):
-        detection = None if found is None else found.detection()
-        if detection is not None:
-            items.append(detection)
+    zero = None if zeros is None else zeros.detection()
+    if zero is not None:
+        items.append(zero)
+    if timeline is not None:
+        items.extend(timeline.detections())
     return DetectionSet(
         detector_version=DETECTOR_VERSION,
-        complete=zeros is not None and probed is not None and gaps is not None,
+        complete=zeros is not None
+        and probed is not None
+        and timeline is not None
+        and timeline.complete,
         items=sorted(items, key=lambda d: d.code),
     )
