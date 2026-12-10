@@ -168,6 +168,27 @@ def test_results_redraw_only_their_rows_together(tmp_path: Path) -> None:
     assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
 
 
+def test_details_read_as_sentences(tmp_path: Path) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path / "a.mkv"])
+    item = window.items[0]
+    item.move_to("saved", "Added to the catalog")
+    item.warnings += ["Detected: The file has no audio track.", "Inspection failed: no ffprobe"]
+    window.refresh_table()
+    details = window.table.item(0, 4)
+    assert details is not None
+    assert details.text() == (
+        "Added to the catalog. Detected: The file has no audio track. Inspection failed: no "
+        "ffprobe."
+    )
+    assert details.toolTip().split("\n") == [
+        "Added to the catalog.",
+        "Detected: The file has no audio track.",
+        "Inspection failed: no ffprobe.",
+    ]
+
+
 def test_window_preferences_survive_a_restart(tmp_path: Path) -> None:
     window = make_window(tmp_path)
     window.subfolders.setChecked(True)

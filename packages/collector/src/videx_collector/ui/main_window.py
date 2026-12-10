@@ -89,6 +89,7 @@ from videx_collector.renaming import RenameItem
 from videx_collector.trashing import RejectedCheck, Trash, Trashed, find_rejected, trash_all
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
+from videx_collector.ui.text import notes_line, notes_lines
 from videx_collector.viewer_windows import Placement, ViewerWindows, window_system
 from videx_contracts.api.previews import CollectionOrigin, Resolution
 from videx_contracts.common import OriginInput
@@ -806,7 +807,8 @@ class MainWindow(QMainWindow):
         else:
             catalog_tip = ""
         hint, hint_tip = identification_cell(item)
-        details = "; ".join([m for m in [item.message, *item.warnings] if m])
+        notes = [item.message, *item.warnings]
+        details = notes_line(notes)
         cells = [
             SortItem(item.path.name, (0, item.path.name.casefold())),
             SortItem(STATE_LABELS[item.state], (STATE_ORDER[item.state], "")),
@@ -823,7 +825,7 @@ class MainWindow(QMainWindow):
             font.setItalic(True)  # Known, but this encounter is not saved.
             cells[2].setFont(font)
         cells[3].setToolTip(hint_tip)
-        cells[4].setToolTip(details)
+        cells[4].setToolTip(notes_lines(notes))
         if color := STATE_COLORS.get(item.state):
             cells[1].setBackground(QColor(color))
             cells[1].setForeground(QColor(STATE_TEXT_COLOR))
