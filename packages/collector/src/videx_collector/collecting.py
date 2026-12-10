@@ -10,9 +10,9 @@ identify and save). The server part sends several prepared files per request, bu
 keeps its own command, so its outcome and any retry are its own.
 
 Preparing also runs the checks for detected issues (``videx_collector.detection``): the
-zero-block check while hashing, the timestamp-gap scan after it, and the others with the
-inspection. A file whose fingerprint came from the cache was not read, so its set is complete
-only if the cache remembers the zero-block and gap checks.
+zero-block check while hashing, the checks for skipped segments (the timeline) after it, and
+the others with the inspection. A file whose fingerprint came from the cache was not read, so
+its set is complete only if the cache remembers the zero-block check and the timeline.
 """
 
 import dataclasses
@@ -32,7 +32,7 @@ from videx_collector.client import (
     VidexClient,
     new_operation_id,
 )
-from videx_collector.detection import Gaps, detection_set
+from videx_collector.detection import Timeline, detection_set
 from videx_collector.hashing import (
     FileChangedError,
     HashCancelled,
@@ -47,7 +47,7 @@ from videx_collector.inspection import (
     ScanCancelled,
     find_ffprobe,
     inspect,
-    scan_gaps,
+    scan_timeline,
 )
 from videx_collector.lifecycle import Lifecycle, SavedFile
 from videx_contracts.api.previews import (
@@ -260,10 +260,10 @@ def prepare(
             inspected = inspect(path, ffprobe)
         except InspectionError as exc:
             item.warnings.append(f"Inspection failed: {exc}. Saved without technical metadata.")
-    gaps = None if cached is None or verify else cached.gaps
+    timeline = None if cached is None or verify else cached.timeline
     if not item.from_cache and inspected is not None:
         try:
-            gaps = _scan_gaps(item, inspected, ffprobe, reading, cancelled)
+            timeline = _scan_timeline(item, inspected, ffprobe, reading, cancelled)
         except ScanCancelled:
             item.hashed = None
             item.message = "Cancelled before it was saved."  # Stays queued for the next Collect.
@@ -282,13 +282,13 @@ def prepare(
             hashed_at_ns,
             inspected,
             item.hashed.zero_blocks,
-            gaps,
+            timeline,
         )
         try:
             cache.store(path, entry)
         except CacheError as exc:
             item.warnings.append(f"The local hash cache could not be updated: {exc}")
-    item.detections = detection_set(item.hashed.zero_blocks, item.inspection.detections, gaps)
+    item.detections = detection_set(item.hashed.zero_blocks, item.inspection.detections, timeline)
     if item.detections is not None:
         item.warnings.extend(
             f"Detected: {describe(d.code, dict(d.details))}" for d in item.detections.items
@@ -320,28 +320,28 @@ class _ReadProgress:
         return reached
 
 
-def _scan_gaps(
+def _scan_timeline(
     item: CollectedFile,
     inspected: Inspection,
     ffprobe: str | None,
     reading: _ReadProgress,
     cancelled: Callable[[], bool] | None,
-) -> Gaps | None:
-    """The timestamp-gap scan after a read; None, with a warning, when it cannot run."""
+) -> Timeline:
+    """The checks for skipped segments after a read, with a warning when they are incomplete."""
     assert item.hashed is not None
-    gaps = scan_gaps(
+    timeline = scan_timeline(
         item.path,
         inspected.technical.container,
         ffprobe,
         reading.scanning(item.hashed.snapshot.size),
         cancelled,
     )
-    if gaps is None:
+    if not timeline.complete:
         item.warnings.append(
             "Gaps in the timestamps could not be checked, so the detected issues of this file "
             "are incomplete."
         )
-    return gaps
+    return timeline
 
 
 def ready(item: CollectedFile) -> bool:

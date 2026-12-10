@@ -141,6 +141,15 @@ def test_describe_uses_details() -> None:
         "The timestamps also jump backwards, as at a spliced-in ad, so the jumps may be splices "
         "rather than lost segments."
     )
+    holes: dict[str, bool | int | str] = {"missing": 1, "holes": 1, "first_offset": 12 * 1024**2}
+    assert describe("missing_fragments", holes) == (
+        "One fragment is missing from the numbering, 12 MiB into the file: part of the download "
+        "may be missing."
+    )
+    assert describe("missing_fragments", {**holes, "missing": 5, "holes": 3}) == (
+        "5 fragments are missing from the numbering in 3 places, the first 12 MiB into the file: "
+        "parts of the download may be missing."
+    )
     # Missing details still give a sentence.
     for code in DETECTION_CODES:
         assert describe(code, {}).endswith(".")

@@ -16,6 +16,7 @@ type DetectionCode = Literal[
     "zero_filled_blocks",
     "truncated",
     "timestamp_gaps",
+    "missing_fragments",
     "audio_missing",
     "audio_video_length_mismatch",
     "mixed_interlacing",
@@ -26,6 +27,7 @@ DETECTION_CODES: tuple[str, ...] = (
     "zero_filled_blocks",
     "truncated",
     "timestamp_gaps",
+    "missing_fragments",
     "audio_missing",
     "audio_video_length_mismatch",
     "mixed_interlacing",
@@ -35,6 +37,7 @@ DETECTION_LABELS: dict[str, str] = {
     "zero_filled_blocks": "Zero-filled data",
     "truncated": "Cut off",
     "timestamp_gaps": "Gaps in the timeline",
+    "missing_fragments": "Missing fragments",
     "audio_missing": "No audio",
     "audio_video_length_mismatch": "Audio and video lengths differ",
     "mixed_interlacing": "Mixed interlacing",
@@ -166,6 +169,8 @@ def describe(code: str, details: Details) -> str:
         )
     if code == "timestamp_gaps":
         return _describe_gaps(details)
+    if code == "missing_fragments":
+        return _describe_fragments(details)
     if code == "audio_missing":
         return "The file has no audio track."
     if code == "audio_video_length_mismatch":
@@ -218,3 +223,20 @@ def _describe_gaps(details: Details) -> str:
             "splices rather than lost segments."
         )
     return text
+
+
+def _describe_fragments(details: Details) -> str:
+    missing, holes = _int(details, "missing"), _int(details, "holes")
+    offset = _int(details, "first_offset")
+    if missing is None or holes is None or offset is None or missing < 1 or holes < 1:
+        return "The fragment numbers skip: parts of the download may be missing."
+    fragments = "One fragment is" if missing == 1 else f"{missing} fragments are"
+    if holes == 1:
+        return (
+            f"{fragments} missing from the numbering, {format_bytes(offset)} into the file: part "
+            "of the download may be missing."
+        )
+    return (
+        f"{fragments} missing from the numbering in {holes} places, the first "
+        f"{format_bytes(offset)} into the file: parts of the download may be missing."
+    )

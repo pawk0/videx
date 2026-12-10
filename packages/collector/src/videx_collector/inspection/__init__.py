@@ -23,8 +23,9 @@ Extraction specification (docs/API.md section 12, first item), using ``ffprobe``
 
 The ffprobe checks for detected issues (``videx_collector.detection``) run with the inspection
 and are kept with it; one more ffprobe run reads the packets near the end of the file.
-``scan_gaps`` runs the timestamp-gap check, which lists every packet of the file; it is not
-part of the inspection, since it reads the whole file and so runs only after a full read.
+``scan_timeline`` runs the checks for skipped segments: the fragment walk of an ISO BMFF file,
+and the timestamp-gap check, which lists every packet of the file. They are not part of the
+inspection, since the packet listing reads the whole file and so runs only after a full read.
 """
 
 import json
@@ -41,10 +42,12 @@ from pathlib import Path
 from typing import cast
 
 from videx_collector.detection import (
+    Fragments,
     Gaps,
     GapScan,
-    fragmented_without_tfdt,
+    Timeline,
     probe_detections,
+    read_fragments,
     tail_start_us,
 )
 from videx_contracts.common import UNKNOWN_TECHNICAL, PrimaryVideo, TechnicalMetadata
@@ -465,26 +468,40 @@ def _read_packets(
     return True
 
 
-def scan_gaps(
+def scan_timeline(
     path: Path,
     container: str | None,
     ffprobe: str | None = None,
     progress: Callable[[int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
-) -> Gaps | None:
-    """The timestamp-gap check (``videx_collector.detection``): lists every packet of the file.
+) -> Timeline:
+    """The checks for skipped segments (``videx_collector.detection``): the fragment walk of an
+    ISO BMFF file, then the timestamp-gap check, which lists every packet of the file.
 
     ``container`` is the inspection's; ``progress`` gets how far into the file (in bytes) the
-    packets reached. None when the check cannot run: no ffprobe, ffprobe failed or ran out of
-    time, or fragmented MP4 without ``tfdt``. Raises ``ScanCancelled`` when ``cancelled``."""
-    executable = find_ffprobe(ffprobe)
-    if executable is None:
-        return None
+    packets reached. The timeline's ``gaps`` is None when the timestamp check cannot run: no
+    ffprobe, ffprobe failed or ran out of time, or fragmented MP4 without ``tfdt``; and both are
+    None when the file's boxes could not be read. Raises ``ScanCancelled`` when ``cancelled``."""
     if cancelled is not None and cancelled():
         raise ScanCancelled("cancelled")
     try:
-        if container in ISO_CONTAINERS and fragmented_without_tfdt(path):
-            return None
+        fragments = read_fragments(path) if container in ISO_CONTAINERS else Fragments()
+    except OSError:
+        return Timeline()
+    executable = find_ffprobe(ffprobe)
+    if executable is None or fragments.hides_gaps:
+        return Timeline(None, fragments)
+    return Timeline(_scan_gaps(path, executable, progress, cancelled), fragments)
+
+
+def _scan_gaps(
+    path: Path,
+    executable: str,
+    progress: Callable[[int], None] | None,
+    cancelled: Callable[[], bool] | None,
+) -> Gaps | None:
+    """The timestamp-gap check; None when ffprobe failed or ran out of time."""
+    try:
         size = path.stat().st_size
         process = subprocess.Popen(
             [

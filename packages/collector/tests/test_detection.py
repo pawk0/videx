@@ -1,10 +1,12 @@
 """Detected issues in the collector (docs/DESIGN.md "Detected issues")."""
 
+import dataclasses
 import os
 import shutil
 import sqlite3
 import subprocess
 import time
+from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -20,17 +22,19 @@ from videx_collector.collecting import collect_one, prepare
 from videx_collector.detection import (
     DETECTOR_VERSION,
     ZERO_BLOCK,
+    Fragments,
     Gaps,
     GapScan,
+    Timeline,
     ZeroBlocks,
     ZeroScan,
     detection_set,
-    fragmented_without_tfdt,
     probe_detections,
+    read_fragments,
     stream_ends,
 )
 from videx_collector.hashing import hash_file
-from videx_collector.inspection import Inspection, ScanCancelled, inspect, scan_gaps
+from videx_collector.inspection import Inspection, ScanCancelled, inspect, scan_timeline
 from videx_contracts.common import UNKNOWN_TECHNICAL, PrimaryVideo, TechnicalMetadata
 from videx_contracts.detections import DetectionInput
 
@@ -186,13 +190,16 @@ def test_detection_set_completeness() -> None:
     silent = (DetectionInput(code="audio_missing"),)
     gapped = Gaps(1, 4_000_000, 2_000_000, True, 0)
     assert detection_set(None, None, None) is None
-    full = detection_set(zero, silent, gapped)
+    full = detection_set(zero, silent, Timeline(gapped, Fragments()))
     assert full is not None and full.complete and full.detector_version == DETECTOR_VERSION
     assert codes(full.items) == ["audio_missing", "timestamp_gaps", "zero_filled_blocks"]
     no_gap_scan = detection_set(zero, silent, None)
     assert no_gap_scan is not None and not no_gap_scan.complete
     assert codes(no_gap_scan.items) == ["audio_missing", "zero_filled_blocks"]
-    partial = detection_set(None, silent, Gaps())
+    for timeline in (Timeline(), Timeline(Gaps(), None), Timeline(None, Fragments())):
+        incomplete = detection_set(zero, silent, timeline)
+        assert incomplete is not None and not incomplete.complete
+    partial = detection_set(None, silent, Timeline(Gaps(), Fragments()))
     assert partial is not None and not partial.complete
     unread = detection_set(ZeroBlocks(), None, None)
     assert unread is not None and not unread.complete and unread.items == []
@@ -290,30 +297,104 @@ def full_box(kind: bytes, payload: bytes) -> bytes:
     return box(kind, bytes(4) + payload)  # version and flags
 
 
-def fragment(sequence: int, tfdt: bool) -> bytes:
+def fragment(sequence: int | None, tfdt: bool) -> bytes:
     traf = full_box(b"tfhd", (1).to_bytes(4, "big"))
     if tfdt:
-        traf += full_box(b"tfdt", (sequence * 90_000).to_bytes(4, "big"))
-    moof = box(b"moof", full_box(b"mfhd", sequence.to_bytes(4, "big")) + box(b"traf", traf))
+        traf += full_box(b"tfdt", ((sequence or 0) * 90_000).to_bytes(4, "big"))
+    mfhd = b"" if sequence is None else full_box(b"mfhd", sequence.to_bytes(4, "big"))
+    moof = box(b"moof", mfhd + box(b"traf", traf))
     return moof + box(b"mdat", bytes(64))
 
 
-def test_fragmented_mp4_without_tfdt_is_recognized(tmp_path: Path) -> None:
-    head = box(b"ftyp", b"iso5" + bytes(4)) + box(b"moov", box(b"mvhd", bytes(100)))
+HEAD = box(b"ftyp", b"iso5" + bytes(4)) + box(b"moov", box(b"mvhd", bytes(100)))
+FRAGMENT_SIZE = len(fragment(1, False))
+
+
+def fragmented(
+    tmp_path: Path, name: str, numbers: Sequence[int | None], tfdt: bool = False
+) -> Path:
+    path = tmp_path / name
+    path.write_bytes(HEAD + b"".join(fragment(n, tfdt) for n in numbers))
+    return path
+
+
+def test_the_fragment_walk_finds_holes_in_the_numbering(tmp_path: Path) -> None:
     plain = tmp_path / "plain.mp4"
-    plain.write_bytes(head + box(b"mdat", bytes(100)))
-    with_tfdt = tmp_path / "with.mp4"
-    with_tfdt.write_bytes(head + fragment(1, True) + fragment(2, True))
-    without = tmp_path / "without.mp4"
-    without.write_bytes(head + fragment(1, False) + fragment(3, False))
+    plain.write_bytes(HEAD + box(b"mdat", bytes(100)))
+    assert read_fragments(plain) == Fragments()
+    timed = read_fragments(fragmented(tmp_path, "timed.mp4", [1, 2, 3], tfdt=True))
+    assert timed == Fragments(fragmented=True, timed=True, numbered=True)
+    assert not timed.hides_gaps
+    found = read_fragments(fragmented(tmp_path, "hole.mp4", [1, 2, 5, 6]))
+    assert found.hides_gaps and found.numbered
+    # Fragments 3 and 4 are missing; fragment 5 is the third in the file.
+    assert (found.missing, found.holes) == (2, 1)
+    assert found.first_offset == len(HEAD) + 2 * FRAGMENT_SIZE
+    detection = found.detection()
+    assert detection is not None and detection.code == "missing_fragments"
+    assert detection.details == {"missing": 2, "holes": 1, "first_offset": found.first_offset}
+
+
+def test_fragment_numbers_may_count_by_more_than_one(tmp_path: Path) -> None:
+    found = read_fragments(fragmented(tmp_path, "by-two.mp4", [2, 4, 8, 10, 16, 18, 20]))
+    assert (found.missing, found.holes) == (3, 2)
+    assert found.first_offset == len(HEAD) + 2 * FRAGMENT_SIZE
+    # A step that is not a whole number of usual steps is the packager's, not a hole.
+    odd = read_fragments(fragmented(tmp_path, "odd.mp4", [2, 4, 7, 9, 11]))
+    assert odd.numbered and odd.missing == 0
+
+
+def test_unusable_numbering_is_not_counted(tmp_path: Path) -> None:
+    for name, numbers in (
+        ("repeated.mp4", [1, 2, 2, 5]),
+        ("falling.mp4", [5, 4, 9]),
+        ("unnumbered.mp4", [1, None, 4]),
+        ("single.mp4", [7]),
+    ):
+        found = read_fragments(fragmented(tmp_path, name, numbers))
+        assert found == Fragments(fragmented=True), name
+        assert found.hides_gaps and found.detection() is None
     damaged = tmp_path / "damaged.mp4"
-    damaged.write_bytes(head + fragment(1, False) + b"\x00\x00\x00\x02junk")
-    assert not fragmented_without_tfdt(plain)
-    assert not fragmented_without_tfdt(with_tfdt)
-    assert fragmented_without_tfdt(without)
-    assert fragmented_without_tfdt(damaged)
-    # The scan then makes no claim, whatever ffprobe would list.
-    assert scan_gaps(without, "mp4") is None
+    numbered = b"".join(fragment(n, False) for n in (1, 2, 3, 5))
+    damaged.write_bytes(HEAD + numbered + b"\x00\x00\x00\x02junk")
+    assert read_fragments(damaged).missing == 1
+
+
+def test_the_timeline_reports_holes_the_timestamps_cannot_contradict() -> None:
+    hole = Fragments(fragmented=True, timed=True, numbered=True, missing=1, holes=1)
+    gapped = Gaps(1, 4_000_000, 2_000_000, True, 0)
+    # Timestamps that run on across a hole in the numbering: the packager's numbering.
+    assert Timeline(Gaps(), hole).detections() == []
+    assert codes(Timeline(gapped, hole).detections()) == ["timestamp_gaps", "missing_fragments"]
+    # The timestamp scan failed, or the fragments have no tfdt: the numbering stands alone.
+    assert codes(Timeline(None, hole).detections()) == ["missing_fragments"]
+    untimed = dataclasses.replace(hole, timed=False)
+    assert codes(Timeline(None, untimed).detections()) == ["missing_fragments"]
+
+
+def test_fragment_numbers_complete_the_timeline_only_where_timestamps_cannot() -> None:
+    assert Timeline(Gaps(), Fragments()).complete
+    assert not Timeline(Gaps(), None).complete
+    assert not Timeline(None, None).complete
+    # The timestamp scan failed on a file it could have checked.
+    assert not Timeline(None, Fragments()).complete
+    assert not Timeline(None, Fragments(fragmented=True, timed=True, numbered=True)).complete
+    # No tfdt: complete when the numbering can be counted.
+    assert Timeline(None, Fragments(fragmented=True, numbered=True)).complete
+    assert not Timeline(None, Fragments(fragmented=True)).complete
+
+
+def test_the_timestamp_scan_does_not_run_without_tfdt(tmp_path: Path) -> None:
+    path = fragmented(tmp_path, "untimed.mp4", [1, 2, 3, 5])
+    found = scan_timeline(path, "mp4", ffprobe=str(tmp_path / "no-ffprobe"))
+    assert found == Timeline(None, read_fragments(path))
+    assert found.complete and codes(found.detections()) == ["missing_fragments"]
+    # Only ISO BMFF files are walked.
+    assert scan_timeline(path, "matroska", ffprobe=str(tmp_path / "no-ffprobe")) == Timeline(
+        None, Fragments()
+    )
+    with pytest.raises(ScanCancelled):
+        scan_timeline(path, "mp4", cancelled=lambda: True)
 
 
 # ---------------------------------------------------------------- with real FFmpeg
@@ -378,10 +459,11 @@ def joined(folder: Path, segments: list[int], name: str) -> Path:
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
 def test_gap_scan_on_real_files(tmp_path: Path) -> None:
     folder = segmented(tmp_path)
-    assert scan_gaps(joined(folder, [0, 1, 2, 3, 4, 5], "complete.mp4"), "mp4") == Gaps()
+    complete = joined(folder, [0, 1, 2, 3, 4, 5], "complete.mp4")
+    assert scan_timeline(complete, "mp4") == Timeline(Gaps(), Fragments())
     for name in ("gap.mp4", "gap.mkv"):
         path = joined(folder, [0, 1, 3, 4, 5], name)
-        found = scan_gaps(path, inspect(path).technical.container)
+        found = scan_timeline(path, inspect(path).technical.container).gaps
         assert found is not None and found.gaps == 1 and found.in_all_streams
         # Segment 2 (4 s to 6 s) is missing; the audio frames around it blur the edges.
         assert 3_700_000 <= found.first_at_us <= 4_100_000
@@ -389,17 +471,67 @@ def test_gap_scan_on_real_files(tmp_path: Path) -> None:
     # A file ffprobe cannot read makes no claim.
     broken = tmp_path / "broken.mp4"
     broken.write_bytes(b"not a video" * 100)
-    assert scan_gaps(broken, None) is None
+    assert scan_timeline(broken, None) == Timeline(None, Fragments())
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
 def test_gap_scan_reports_progress_and_can_be_cancelled(tmp_path: Path) -> None:
     path = joined(segmented(tmp_path), [0, 1, 2, 3, 4, 5], "complete.mkv")
     reached: list[int] = []
-    assert scan_gaps(path, "matroska", progress=reached.append) == Gaps()
+    assert scan_timeline(path, "matroska", progress=reached.append) == Timeline(Gaps(), Fragments())
     assert reached and reached[-1] == path.stat().st_size
     with pytest.raises(ScanCancelled):
-        scan_gaps(path, "matroska", cancelled=lambda: True)
+        scan_timeline(path, "matroska", cancelled=lambda: True)
+
+
+def dash(tmp_path: Path) -> bytes:
+    """A fragmented MP4 of six 2 s fragments, as DASH serves it, with ``tfdt`` boxes."""
+    path = tmp_path / "dash.mp4"
+    args = [
+        "ffmpeg", "-nostdin", "-v", "error",
+        "-f", "lavfi", "-i", "testsrc=duration=12:size=160x120:rate=10",
+        "-c:v", "libx264", "-g", "20", "-keyint_min", "20", "-sc_threshold", "0",
+        "-movflags", "+dash", "-frag_duration", "2000000", str(path),
+    ]  # fmt: skip
+    subprocess.run(args, check=True)
+    return path.read_bytes()
+
+
+def without_fragments(data: bytes, drop: set[int]) -> bytes:
+    """The file without the ``moof`` and ``mdat`` of the fragments in ``drop`` (from 0), as a
+    downloader joins the fragments it fetched."""
+    out = bytearray()
+    index, pos = -1, 0
+    while pos < len(data):
+        size, kind = int.from_bytes(data[pos : pos + 4], "big"), data[pos + 4 : pos + 8]
+        if kind == b"moof":
+            index += 1
+        if not (index in drop and kind in (b"moof", b"mdat")):
+            out += data[pos : pos + size]
+        pos += size
+    return bytes(out)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+def test_missing_fragments_on_real_files(tmp_path: Path) -> None:
+    data = dash(tmp_path)
+
+    def scanned(name: str, content: bytes) -> Timeline:
+        path = tmp_path / name
+        path.write_bytes(content)
+        return scan_timeline(path, inspect(path).technical.container)
+
+    complete = scanned("complete.mp4", without_fragments(data, set()))
+    assert complete.complete and complete.detections() == []
+    assert complete.fragments is not None and complete.fragments.numbered
+    gap = scanned("gap.mp4", without_fragments(data, {2}))
+    assert gap.complete and codes(gap.detections()) == ["timestamp_gaps", "missing_fragments"]
+    assert gap.fragments is not None and gap.fragments.missing == 1
+    # Without tfdt (renamed to a box players skip) the timestamps close up over the hole, and
+    # only the numbering shows it.
+    untimed = scanned("untimed.mp4", without_fragments(data, {2}).replace(b"tfdt", b"free"))
+    assert untimed.gaps is None and untimed.complete
+    assert codes(untimed.detections()) == ["missing_fragments"]
 
 
 # ---------------------------------------------------------------- cache
@@ -433,10 +565,13 @@ def test_cache_keeps_zero_blocks_and_ffprobe_findings(tmp_path: Path) -> None:
         time.time_ns(),
         Inspection(TECHNICAL, [], SILENT),
         hashed.zero_blocks,
-        Gaps(2, 4_000_000, 2_500_000, False, 1),
+        Timeline(Gaps(2, 4_000_000, 2_500_000, False, 1), Fragments(True, True, True, 1, 1, 4096)),
     )
     cache.store(path, entry)
     assert cache.lookup(path) == entry
+    unnumbered = dataclasses.replace(entry, timeline=Timeline(None, Fragments(fragmented=True)))
+    cache.store(path, unnumbered)
+    assert cache.lookup(path) == unnumbered
     unscanned = CachedFile(hashed.fingerprint, hashed.snapshot, time.time_ns(), None, None, None)
     cache.store(path, unscanned)
     assert cache.lookup(path) == unscanned
@@ -456,14 +591,14 @@ def test_a_new_detector_version_drops_cached_findings(
             time.time_ns(),
             Inspection(TECHNICAL, [], SILENT),
             hashed.zero_blocks,
-            Gaps(),
+            Timeline(Gaps(), Fragments()),
         ),
     )
     monkeypatch.setattr(cache_module, "DETECTOR_VERSION", DETECTOR_VERSION + 1)
     found = cache.lookup(path)
     assert found is not None
     assert found.fingerprint == hashed.fingerprint
-    assert found.inspection is None and found.zero_blocks is None and found.gaps is None
+    assert found.inspection is None and found.zero_blocks is None and found.timeline is None
 
 
 def test_a_cache_from_before_detections_is_upgraded(tmp_path: Path) -> None:
@@ -494,12 +629,12 @@ def silent_inspection(monkeypatch: pytest.MonkeyPatch) -> None:
         del path, ffprobe
         return Inspection(TECHNICAL, [], SILENT)
 
-    def fake_scan(path: Path, container: str | None, ffprobe: str | None, *_: object) -> Gaps:
+    def fake_scan(path: Path, container: str | None, ffprobe: str | None, *_: object) -> Timeline:
         del path, container, ffprobe
-        return Gaps()
+        return Timeline(Gaps(), Fragments())
 
     monkeypatch.setattr(collecting, "inspect", fake_inspect)
-    monkeypatch.setattr(collecting, "scan_gaps", fake_scan)
+    monkeypatch.setattr(collecting, "scan_timeline", fake_scan)
 
 
 @pytest.mark.usefixtures("silent_inspection")
@@ -538,10 +673,10 @@ def test_prepare_from_an_older_cache_entry_sends_an_incomplete_set(
 def test_a_gap_scan_that_cannot_run_leaves_the_set_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def unscannable(*_args: object) -> None:
-        return None
+    def unscannable(*_args: object) -> Timeline:
+        return Timeline(None, Fragments())
 
-    monkeypatch.setattr(collecting, "scan_gaps", unscannable)
+    monkeypatch.setattr(collecting, "scan_timeline", unscannable)
     cache = HashCache(tmp_path / "cache.sqlite3")
     path = old_file(tmp_path / "a.mkv", data_block())
     item = prepare(path, cache=cache)
@@ -564,13 +699,13 @@ def test_prepare_reports_gaps_and_splits_progress_between_the_reads(
         ffprobe: str | None,
         progress: Any,
         cancelled: Any,
-    ) -> Gaps:
+    ) -> Timeline:
         del path, container, ffprobe, cancelled
         progress(0)
         progress(size)
-        return found
+        return Timeline(found, Fragments())
 
-    monkeypatch.setattr(collecting, "scan_gaps", scan)
+    monkeypatch.setattr(collecting, "scan_timeline", scan)
 
     def found_ffprobe(_configured: str | None) -> str:
         return "ffprobe"
@@ -588,13 +723,37 @@ def test_prepare_reports_gaps_and_splits_progress_between_the_reads(
 
 
 @pytest.mark.usefixtures("silent_inspection")
+def test_fragment_numbers_complete_a_set_the_timestamps_cannot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holes = Fragments(fragmented=True, numbered=True, missing=2, holes=1, first_offset=3 * MIB)
+
+    def untimed(*_args: object) -> Timeline:
+        return Timeline(None, holes)
+
+    monkeypatch.setattr(collecting, "scan_timeline", untimed)
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mp4", data_block())
+    item = prepare(path, cache=cache)
+    assert item.detections is not None and item.detections.complete
+    assert codes(item.detections.items) == ["audio_missing", "missing_fragments"]
+    assert not any("could not be checked" in w for w in item.warnings)
+    assert (
+        "Detected: 2 fragments are missing from the numbering, 3 MiB into the file: part of the "
+        "download may be missing."
+    ) in item.warnings
+    again = prepare(path, cache=cache)
+    assert again.from_cache and again.detections == item.detections
+
+
+@pytest.mark.usefixtures("silent_inspection")
 def test_cancelling_the_gap_scan_leaves_the_file_queued(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def cancelled_scan(*_args: object) -> Gaps:
+    def cancelled_scan(*_args: object) -> Timeline:
         raise ScanCancelled("cancelled")
 
-    monkeypatch.setattr(collecting, "scan_gaps", cancelled_scan)
+    monkeypatch.setattr(collecting, "scan_timeline", cancelled_scan)
     item = prepare(old_file(tmp_path / "a.mkv", data_block()))
     assert item.state == "queued" and not collecting.ready(item)
     assert item.message == "Cancelled before it was saved."
