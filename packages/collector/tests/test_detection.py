@@ -20,14 +20,17 @@ from videx_collector.collecting import collect_one, prepare
 from videx_collector.detection import (
     DETECTOR_VERSION,
     ZERO_BLOCK,
+    Gaps,
+    GapScan,
     ZeroBlocks,
     ZeroScan,
     detection_set,
+    fragmented_without_tfdt,
     probe_detections,
     stream_ends,
 )
 from videx_collector.hashing import hash_file
-from videx_collector.inspection import Inspection, inspect
+from videx_collector.inspection import Inspection, ScanCancelled, inspect, scan_gaps
 from videx_contracts.common import UNKNOWN_TECHNICAL, PrimaryVideo, TechnicalMetadata
 from videx_contracts.detections import DetectionInput
 
@@ -181,14 +184,136 @@ def test_found_issues_are_sorted_by_code() -> None:
 def test_detection_set_completeness() -> None:
     zero = ZeroBlocks(2, 0)
     silent = (DetectionInput(code="audio_missing"),)
-    assert detection_set(None, None) is None
-    full = detection_set(zero, silent)
+    gapped = Gaps(1, 4_000_000, 2_000_000, True, 0)
+    assert detection_set(None, None, None) is None
+    full = detection_set(zero, silent, gapped)
     assert full is not None and full.complete and full.detector_version == DETECTOR_VERSION
-    assert codes(full.items) == ["audio_missing", "zero_filled_blocks"]
-    partial = detection_set(None, silent)
+    assert codes(full.items) == ["audio_missing", "timestamp_gaps", "zero_filled_blocks"]
+    no_gap_scan = detection_set(zero, silent, None)
+    assert no_gap_scan is not None and not no_gap_scan.complete
+    assert codes(no_gap_scan.items) == ["audio_missing", "zero_filled_blocks"]
+    partial = detection_set(None, silent, Gaps())
     assert partial is not None and not partial.complete
-    unread = detection_set(ZeroBlocks(), None)
+    unread = detection_set(ZeroBlocks(), None, None)
     assert unread is not None and not unread.complete and unread.items == []
+
+
+# ---------------------------------------------------------------- timestamp gaps
+
+SECOND = 1_000_000
+
+
+def feed_steady(
+    scan: GapScan, stream: int, start: int, end: int, step: int, offset: int = 0
+) -> None:
+    for at in range(start, end, step):
+        scan.feed(stream, at + offset, at)
+
+
+def test_a_jump_in_every_stream_is_one_gap() -> None:
+    scan = GapScan()
+    for stream, step in ((0, 40_000), (1, 21_333)):
+        feed_steady(scan, stream, 0, 4 * SECOND, step)
+        feed_steady(scan, stream, 6 * SECOND, 12 * SECOND, step)
+    result = scan.result()
+    assert (result.gaps, result.in_all_streams, result.backward_jumps) == (1, True, 0)
+    # Each stream's gap starts one median step after its last packet (video: 3.96 s + 40 ms,
+    # audio: 3.989271 s + 21.333 ms); the earliest wins.
+    assert result.first_at_us == 4 * SECOND
+    assert result.longest_us == 2 * SECOND
+    assert result.detection() == DetectionInput(
+        code="timestamp_gaps",
+        details={
+            "gaps": 1,
+            "first_at_us": result.first_at_us,
+            "longest_us": result.longest_us,
+            "in_all_streams": True,
+            "backward_jumps": 0,
+        },
+    )
+
+
+def test_positions_count_from_the_earliest_timestamp_and_bframes_are_sorted() -> None:
+    scan = GapScan()
+    # Decode order with B-frames: pts runs 0, 120, 40, 80, ... ahead of a 10 s start time.
+    start = 10 * SECOND
+    for block in range(0, 100):
+        base = start + block * 160_000
+        for pts in (0, 120_000, 40_000, 80_000):
+            scan.feed(0, base + pts, None)
+    for block in range(150, 200):
+        for pts in (0, 120_000, 40_000, 80_000):
+            scan.feed(0, start + block * 160_000 + pts, None)
+    result = scan.result()
+    assert result.gaps == 1
+    assert result.first_at_us == 99 * 160_000 + 120_000 + 40_000
+    assert result.longest_us == 150 * 160_000 - result.first_at_us
+
+
+def test_small_or_usual_steps_are_not_gaps() -> None:
+    scan = GapScan()
+    feed_steady(scan, 0, 0, 60 * SECOND, 2 * SECOND)  # A slideshow: every step is 2 s.
+    feed_steady(scan, 1, 0, 3 * SECOND, 40_000)
+    feed_steady(scan, 1, 3 * SECOND + 900_000, 9 * SECOND, 40_000)  # Under 1 s.
+    feed_steady(scan, 2, 0, 3 * SECOND, 200_000)
+    feed_steady(scan, 2, 4_800_000, 9 * SECOND, 200_000)  # Under 10 median steps.
+    assert scan.result() == Gaps()
+
+
+def test_a_jump_in_some_streams_and_backward_jumps_are_reported() -> None:
+    scan = GapScan()
+    feed_steady(scan, 0, 0, 2 * SECOND, 40_000)
+    feed_steady(scan, 0, 5 * SECOND, 8 * SECOND, 40_000)
+    feed_steady(scan, 0, 1 * SECOND, 3 * SECOND, 40_000)  # dts falls back 7 s.
+    feed_steady(scan, 1, 0, 8 * SECOND, 20_000)
+    scan.feed(2, 0, 0)  # Too few packets to check: not counted against in_all_streams.
+    scan.feed(2, 50 * SECOND, 50 * SECOND)
+    result = scan.result()
+    assert result.gaps >= 1 and not result.in_all_streams and result.backward_jumps == 1
+
+
+def test_separate_gaps_are_counted() -> None:
+    scan = GapScan()
+    feed_steady(scan, 0, 0, 2 * SECOND, 40_000)
+    feed_steady(scan, 0, 4 * SECOND, 6 * SECOND, 40_000)
+    feed_steady(scan, 0, 9 * SECOND, 12 * SECOND, 40_000)
+    result = scan.result()
+    assert (result.gaps, result.first_at_us) == (2, 2 * SECOND)
+    assert result.longest_us == 9 * SECOND - (6 * SECOND - 40_000 + 40_000)
+
+
+def box(kind: bytes, payload: bytes = b"") -> bytes:
+    return (8 + len(payload)).to_bytes(4, "big") + kind + payload
+
+
+def full_box(kind: bytes, payload: bytes) -> bytes:
+    return box(kind, bytes(4) + payload)  # version and flags
+
+
+def fragment(sequence: int, tfdt: bool) -> bytes:
+    traf = full_box(b"tfhd", (1).to_bytes(4, "big"))
+    if tfdt:
+        traf += full_box(b"tfdt", (sequence * 90_000).to_bytes(4, "big"))
+    moof = box(b"moof", full_box(b"mfhd", sequence.to_bytes(4, "big")) + box(b"traf", traf))
+    return moof + box(b"mdat", bytes(64))
+
+
+def test_fragmented_mp4_without_tfdt_is_recognized(tmp_path: Path) -> None:
+    head = box(b"ftyp", b"iso5" + bytes(4)) + box(b"moov", box(b"mvhd", bytes(100)))
+    plain = tmp_path / "plain.mp4"
+    plain.write_bytes(head + box(b"mdat", bytes(100)))
+    with_tfdt = tmp_path / "with.mp4"
+    with_tfdt.write_bytes(head + fragment(1, True) + fragment(2, True))
+    without = tmp_path / "without.mp4"
+    without.write_bytes(head + fragment(1, False) + fragment(3, False))
+    damaged = tmp_path / "damaged.mp4"
+    damaged.write_bytes(head + fragment(1, False) + b"\x00\x00\x00\x02junk")
+    assert not fragmented_without_tfdt(plain)
+    assert not fragmented_without_tfdt(with_tfdt)
+    assert fragmented_without_tfdt(without)
+    assert fragmented_without_tfdt(damaged)
+    # The scan then makes no claim, whatever ffprobe would list.
+    assert scan_gaps(without, "mp4") is None
 
 
 # ---------------------------------------------------------------- with real FFmpeg
@@ -222,6 +347,61 @@ def test_checks_on_real_files(tmp_path: Path) -> None:
     assert found(make("short-audio.mkv", 5)) == ["audio_video_length_mismatch"]
 
 
+def segmented(tmp_path: Path) -> Path:
+    """An HLS stream of six 2 s MPEG-TS segments, as a downloader fetches it."""
+    folder = tmp_path / "hls"
+    folder.mkdir()
+    args = [
+        "ffmpeg", "-nostdin", "-v", "error",
+        "-f", "lavfi", "-i", "testsrc=duration=12:size=160x120:rate=10",
+        "-f", "lavfi", "-i", "sine=duration=12",
+        "-c:v", "libx264", "-g", "20", "-c:a", "aac", "-shortest",
+        "-hls_time", "2", "-hls_list_size", "0",
+        "-hls_segment_filename", "seg%d.ts", "index.m3u8",
+    ]  # fmt: skip
+    subprocess.run(args, cwd=folder, check=True)
+    return folder
+
+
+def joined(folder: Path, segments: list[int], name: str) -> Path:
+    """The segments joined as raw bytes, then remuxed like yt-dlp's MPEG-TS fixup."""
+    ts = folder / f"{name}.ts"
+    ts.write_bytes(b"".join((folder / f"seg{i}.ts").read_bytes() for i in segments))
+    out = folder / name
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(ts), "-map", "0", "-c", "copy"]
+    if name.endswith(".mp4"):
+        args += ["-bsf:a", "aac_adtstoasc"]
+    subprocess.run([*args, str(out)], check=True)
+    return out
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+def test_gap_scan_on_real_files(tmp_path: Path) -> None:
+    folder = segmented(tmp_path)
+    assert scan_gaps(joined(folder, [0, 1, 2, 3, 4, 5], "complete.mp4"), "mp4") == Gaps()
+    for name in ("gap.mp4", "gap.mkv"):
+        path = joined(folder, [0, 1, 3, 4, 5], name)
+        found = scan_gaps(path, inspect(path).technical.container)
+        assert found is not None and found.gaps == 1 and found.in_all_streams
+        # Segment 2 (4 s to 6 s) is missing; the audio frames around it blur the edges.
+        assert 3_700_000 <= found.first_at_us <= 4_100_000
+        assert 1_900_000 <= found.longest_us <= 2_300_000
+    # A file ffprobe cannot read makes no claim.
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"not a video" * 100)
+    assert scan_gaps(broken, None) is None
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+def test_gap_scan_reports_progress_and_can_be_cancelled(tmp_path: Path) -> None:
+    path = joined(segmented(tmp_path), [0, 1, 2, 3, 4, 5], "complete.mkv")
+    reached: list[int] = []
+    assert scan_gaps(path, "matroska", progress=reached.append) == Gaps()
+    assert reached and reached[-1] == path.stat().st_size
+    with pytest.raises(ScanCancelled):
+        scan_gaps(path, "matroska", cancelled=lambda: True)
+
+
 # ---------------------------------------------------------------- cache
 
 
@@ -253,9 +433,13 @@ def test_cache_keeps_zero_blocks_and_ffprobe_findings(tmp_path: Path) -> None:
         time.time_ns(),
         Inspection(TECHNICAL, [], SILENT),
         hashed.zero_blocks,
+        Gaps(2, 4_000_000, 2_500_000, False, 1),
     )
     cache.store(path, entry)
     assert cache.lookup(path) == entry
+    unscanned = CachedFile(hashed.fingerprint, hashed.snapshot, time.time_ns(), None, None, None)
+    cache.store(path, unscanned)
+    assert cache.lookup(path) == unscanned
 
 
 def test_a_new_detector_version_drops_cached_findings(
@@ -272,13 +456,14 @@ def test_a_new_detector_version_drops_cached_findings(
             time.time_ns(),
             Inspection(TECHNICAL, [], SILENT),
             hashed.zero_blocks,
+            Gaps(),
         ),
     )
     monkeypatch.setattr(cache_module, "DETECTOR_VERSION", DETECTOR_VERSION + 1)
     found = cache.lookup(path)
     assert found is not None
     assert found.fingerprint == hashed.fingerprint
-    assert found.inspection is None and found.zero_blocks is None
+    assert found.inspection is None and found.zero_blocks is None and found.gaps is None
 
 
 def test_a_cache_from_before_detections_is_upgraded(tmp_path: Path) -> None:
@@ -309,7 +494,12 @@ def silent_inspection(monkeypatch: pytest.MonkeyPatch) -> None:
         del path, ffprobe
         return Inspection(TECHNICAL, [], SILENT)
 
+    def fake_scan(path: Path, container: str | None, ffprobe: str | None, *_: object) -> Gaps:
+        del path, container, ffprobe
+        return Gaps()
+
     monkeypatch.setattr(collecting, "inspect", fake_inspect)
+    monkeypatch.setattr(collecting, "scan_gaps", fake_scan)
 
 
 @pytest.mark.usefixtures("silent_inspection")
@@ -342,6 +532,71 @@ def test_prepare_from_an_older_cache_entry_sends_an_incomplete_set(
     # Re-reading makes it complete again.
     verified = prepare(path, cache=cache, verify=True)
     assert verified.detections is not None and verified.detections.complete
+
+
+@pytest.mark.usefixtures("silent_inspection")
+def test_a_gap_scan_that_cannot_run_leaves_the_set_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unscannable(*_args: object) -> None:
+        return None
+
+    monkeypatch.setattr(collecting, "scan_gaps", unscannable)
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mkv", data_block())
+    item = prepare(path, cache=cache)
+    assert item.detections is not None and not item.detections.complete
+    assert any("could not be checked" in w for w in item.warnings)
+    # The cache remembers that the scan did not run.
+    again = prepare(path, cache=cache)
+    assert again.from_cache and again.detections == item.detections
+
+
+@pytest.mark.usefixtures("silent_inspection")
+def test_prepare_reports_gaps_and_splits_progress_between_the_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = Gaps(1, 4_000_000, 2_000_000, True, 0)
+
+    def scan(
+        path: Path,
+        container: str | None,
+        ffprobe: str | None,
+        progress: Any,
+        cancelled: Any,
+    ) -> Gaps:
+        del path, container, ffprobe, cancelled
+        progress(0)
+        progress(size)
+        return found
+
+    monkeypatch.setattr(collecting, "scan_gaps", scan)
+    def found_ffprobe(_configured: str | None) -> str:
+        return "ffprobe"
+
+    monkeypatch.setattr(collecting, "find_ffprobe", found_ffprobe)
+    path = old_file(tmp_path / "a.mkv", data_block(2))
+    size = path.stat().st_size
+    seen: list[int] = []
+    item = prepare(path, progress=lambda done, _total: seen.append(done))
+    assert seen[0] <= size // 2 and size // 2 in seen and seen[-1] == size
+    assert seen == sorted(seen)
+    assert item.detections is not None and item.detections.complete
+    assert codes(item.detections.items) == ["audio_missing", "timestamp_gaps"]
+    assert any(w.startswith("Detected: The timestamps jump 2.0 s at 0:04") for w in item.warnings)
+
+
+@pytest.mark.usefixtures("silent_inspection")
+def test_cancelling_the_gap_scan_leaves_the_file_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cancelled_scan(*_args: object) -> Gaps:
+        raise ScanCancelled("cancelled")
+
+    monkeypatch.setattr(collecting, "scan_gaps", cancelled_scan)
+    item = prepare(old_file(tmp_path / "a.mkv", data_block()))
+    assert item.state == "queued" and not collecting.ready(item)
+    assert item.message == "Cancelled before it was saved."
 
 
 def test_prepare_without_ffprobe_sends_only_the_read_check(

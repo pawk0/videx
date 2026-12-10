@@ -3,6 +3,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import create_engine
@@ -56,3 +57,27 @@ def test_migrations_create_the_models_ddl(tmp_path: Path) -> None:
     finally:
         engine.dispose()
     assert _schema(tmp_path / "migrated.sqlite3") == _schema(tmp_path / "created.sqlite3")
+
+
+def test_adding_timestamp_gaps_keeps_stored_detections(tmp_path: Path) -> None:
+    path = tmp_path / "catalog.sqlite3"
+    database = Database(path)
+    try:
+        upgrade(database, "0002")
+    finally:
+        database.dispose()
+    # sqlite3 leaves foreign keys off, so the set needs no file row here.
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("INSERT INTO file_detection_sets VALUES (1, 1, 1)")
+        connection.execute("INSERT INTO file_detections VALUES (1, 'truncated', '{\"a\":1}', 1)")
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute("INSERT INTO file_detections VALUES (1, 'timestamp_gaps', '{}', 0)")
+    database = Database(path)
+    try:
+        upgrade(database)
+    finally:
+        database.dispose()
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("INSERT INTO file_detections VALUES (1, 'timestamp_gaps', '{}', 0)")
+        rows = connection.execute("SELECT * FROM file_detections ORDER BY code").fetchall()
+    assert rows == [(1, "timestamp_gaps", "{}", 0), (1, "truncated", '{"a":1}', 1)]

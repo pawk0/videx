@@ -23,19 +23,30 @@ Extraction specification (docs/API.md section 12, first item), using ``ffprobe``
 
 The ffprobe checks for detected issues (``videx_collector.detection``) run with the inspection
 and are kept with it; one more ffprobe run reads the packets near the end of the file.
+``scan_gaps`` runs the timestamp-gap check, which lists every packet of the file; it is not
+part of the inspection, since it reads the whole file and so runs only after a full read.
 """
 
 import json
 import math
 import shutil
 import subprocess
+import threading
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 from typing import cast
 
-from videx_collector.detection import probe_detections, tail_start_us
+from videx_collector.detection import (
+    Gaps,
+    GapScan,
+    fragmented_without_tfdt,
+    probe_detections,
+    tail_start_us,
+)
 from videx_contracts.common import UNKNOWN_TECHNICAL, PrimaryVideo, TechnicalMetadata
 from videx_contracts.detections import DetectionInput
 
@@ -55,12 +66,23 @@ INT64_MAX = 2**63 - 1
 INSPECTION_VERSION = 3
 # Packets of the primary stream decoded for the frame-flag scan-type fallback.
 FRAME_SAMPLE_PACKETS = 30
+# Containers in the ISO BMFF family, which can be fragmented MP4 without timestamps per fragment.
+ISO_CONTAINERS = frozenset({"mp4", "mov", "m4a", "3gp", "3g2", "mj2"})
+# The timestamp-gap scan reads the whole file, so its time limit grows with the file's size.
+GAP_SCAN_BASE_TIMEOUT = 120.0
+GAP_SCAN_MIN_RATE = 4 * 1024 * 1024  # bytes per second
+# Packet lines read between progress reports.
+GAP_SCAN_REPORT_EVERY = 2048
 
 type JsonObject = dict[str, object]
 
 
 class InspectionError(Exception):
     """Media inspection failed; the fingerprint can still be collected."""
+
+
+class ScanCancelled(Exception):
+    """The caller cancelled the timestamp-gap scan."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,6 +391,135 @@ def inspect(path: Path, ffprobe: str | None = None, timeout: float = 120.0) -> I
     return replace(
         inspection, detections=_detections(executable, path, data, inspection, frames, timeout)
     )
+
+
+def _time_us(value: str | None) -> int | None:
+    """``pts_time``-style seconds in integer microseconds; None when absent or not a number.
+
+    A float keeps microseconds exactly for any length of video, and parses far faster than
+    ``Decimal``, which matters for the hundreds of thousands of packets of a long file."""
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        return None
+    return round(seconds * 1_000_000) if math.isfinite(seconds) else None
+
+
+class _Watchdog:
+    """Kills a process when the caller cancels or a time limit passes, even while the process
+    prints nothing; ``reason`` then says which."""
+
+    def __init__(
+        self, process: subprocess.Popen[bytes], limit: float, cancelled: Callable[[], bool] | None
+    ) -> None:
+        self.reason: str | None = None
+        self._process = process
+        self._deadline = time.monotonic() + limit
+        self._cancelled = cancelled
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+        self._thread.start()
+
+    def _watch(self) -> None:
+        while not self._stop.wait(0.2):
+            if self._cancelled is not None and self._cancelled():
+                self.reason = "cancelled"
+            elif time.monotonic() > self._deadline:
+                self.reason = "timeout"
+            else:
+                continue
+            self._process.kill()
+            return
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join()
+
+
+def _read_packets(
+    lines: Iterable[bytes],
+    scan: GapScan,
+    size: int,
+    progress: Callable[[int], None] | None,
+    cancelled: Callable[[], bool] | None,
+) -> bool:
+    """Feed ffprobe's packet lines to ``scan``; False when cancelled before the end."""
+    reached = 0
+    for count, raw in enumerate(lines, 1):
+        text = raw.decode("ascii", "replace").strip()
+        fields = dict(part.split("=", 1) for part in text.split("|") if "=" in part)
+        stream = fields.get("stream_index", "")
+        if fields.get("codec_type") in ("audio", "video") and stream.isdigit():
+            pts, dts = _time_us(fields.get("pts_time")), _time_us(fields.get("dts_time"))
+            scan.feed(int(stream), pts, dts)
+        position = fields.get("pos", "")
+        if position.isdigit():
+            reached = max(reached, int(position))
+        if count % GAP_SCAN_REPORT_EVERY == 0:
+            if cancelled is not None and cancelled():
+                return False
+            if progress is not None:
+                progress(min(reached, size))
+    return True
+
+
+def scan_gaps(
+    path: Path,
+    container: str | None,
+    ffprobe: str | None = None,
+    progress: Callable[[int], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> Gaps | None:
+    """The timestamp-gap check (``videx_collector.detection``): lists every packet of the file.
+
+    ``container`` is the inspection's; ``progress`` gets how far into the file (in bytes) the
+    packets reached. None when the check cannot run: no ffprobe, ffprobe failed or ran out of
+    time, or fragmented MP4 without ``tfdt``. Raises ``ScanCancelled`` when ``cancelled``."""
+    executable = find_ffprobe(ffprobe)
+    if executable is None:
+        return None
+    if cancelled is not None and cancelled():
+        raise ScanCancelled("cancelled")
+    try:
+        if container in ISO_CONTAINERS and fragmented_without_tfdt(path):
+            return None
+        size = path.stat().st_size
+        process = subprocess.Popen(
+            [
+                executable,
+                "-v",
+                "error",
+                "-show_entries",
+                "packet=codec_type,stream_index,pts_time,dts_time,pos",
+                "-of",
+                "compact=p=0",
+                "-i",
+                str(path),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError:
+        return None
+    scan = GapScan()
+    watchdog = _Watchdog(process, GAP_SCAN_BASE_TIMEOUT + size / GAP_SCAN_MIN_RATE, cancelled)
+    with process:  # Closes the pipe and waits for ffprobe.
+        assert process.stdout is not None
+        finished = _read_packets(process.stdout, scan, size, progress, cancelled)
+        if not finished:
+            process.kill()
+    watchdog.close()
+    if not finished or watchdog.reason == "cancelled":
+        raise ScanCancelled("cancelled")
+    if watchdog.reason is not None or process.returncode != 0:
+        return None  # An unfinished listing could miss a gap.
+    if progress is not None:
+        progress(size)
+    return scan.result()
 
 
 UNKNOWN = Inspection(UNKNOWN_TECHNICAL)

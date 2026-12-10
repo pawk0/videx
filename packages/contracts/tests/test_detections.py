@@ -128,6 +128,19 @@ def test_describe_uses_details() -> None:
     assert describe("mixed_interlacing", {"interlaced_frames": 3, "sampled_frames": 30}) == (
         "Interlaced and progressive frames are mixed: 3 of 30 sampled frames are interlaced."
     )
+    gap = {"gaps": 1, "first_at_us": 754_000_000, "longest_us": 2_000_000}
+    assert describe("timestamp_gaps", {**gap, "in_all_streams": True, "backward_jumps": 0}) == (
+        "The timestamps jump 2.0 s at 12:34: part of the download may be missing."
+    )
+    assert describe(
+        "timestamp_gaps",
+        {**gap, "gaps": 3, "longest_us": 6_000_000, "in_all_streams": False, "backward_jumps": 2},
+    ) == (
+        "The timestamps jump forward 3 times, first at 12:34, by up to 6.0 s: parts of the "
+        "download may be missing. Not every track jumps, so it may be a dropout at the source. "
+        "The timestamps also jump backwards, as at a spliced-in ad, so the jumps may be splices "
+        "rather than lost segments."
+    )
     # Missing details still give a sentence.
     for code in DETECTION_CODES:
         assert describe(code, {}).endswith(".")

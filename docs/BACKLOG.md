@@ -74,7 +74,7 @@ table. `uq_files_fingerprint` is on `(hash_algorithm, full_hash, byte_size)` and
 range on `full_hash` alone. Server work for one rename preview is about 1.3 ms with 5,000 files
 and 4.4 ms with 50,000, almost all of it that scan. This only matters for large catalogs.
 
-Add `Index("ix_files_full_hash", "full_hash")` to `File` and a `0002` migration that creates it.
+Add `Index("ix_files_full_hash", "full_hash")` to `File` and a migration that creates it.
 The first two queries already use a `>= prefix AND < prefix + "g"` range. The picker uses
 `startswith`, which becomes a `LIKE` that SQLite will not run on the index (`LIKE` ignores case),
 so change it to the same range too. Check each query with `EXPLAIN QUERY PLAN`: it should say
@@ -89,27 +89,20 @@ raises the detector version.
   picture, `idet` for telecine or a poor deinterlace (it could also replace the frame-flag scan
   type fallback), and `freezedetect` for frozen frames. `blackdetect` and `silencedetect` find
   black or silent stretches that are often intentional, so they are weak signals.
-- Gaps in the middle of a file, where a downloader skipped HLS or DASH segments that failed.
-  The file still declares its full duration, so `truncated` cannot see them. Three checks,
-  ported from `find_truncated.py` in
-  [pawk0/streamdl-tools](https://github.com/pawk0/streamdl-tools), whose README records what
-  was verified against real yt-dlp downloads. Each reads the whole file once more (about 3.7 s
-  per hour of video for the packet scan), so run them together in one extra pass:
-  - Timestamp gaps: list every packet of each audio and video stream, sort by `pts`, and
-    report a step larger than both 1 s and 10 times the median step. Possible code
-    `timestamp_gaps`, details `gaps`, `first_at_us`, `longest_us`. In MP4 the packet before a
-    gap has a duration spanning it, so ignore durations far above the median step when placing
-    the gap. Fragmented MP4 without `tfdt` closes up over a lost fragment, so the check cannot
-    run there and the set is incomplete. Timestamps jumping backwards (HLS discontinuities,
-    such as inserted ads) and a jump in only some streams (a dropout at the source) make a gap
-    less certain.
+- More signs of segments a downloader skipped, beside `timestamp_gaps` (the packet scan in
+  `videx_collector.inspection.scan_gaps`, about 3.7 s per hour of video). Both are ported from
+  `find_truncated.py` in [pawk0/streamdl-tools](https://github.com/pawk0/streamdl-tools),
+  whose README records what was verified against real yt-dlp downloads. Each reads the file
+  once more, so fold them into the packet scan's pass where possible:
   - MPEG-TS continuity breaks, for files still in MPEG-TS: ffmpeg logs "Continuity check
     failed" only at debug level (`ffmpeg -v debug -map 0 -c copy -f null -`), and logs the
     start of the file twice while probing, so count only lines after
     `After avformat_find_stream_info()`. Some packagers restart the counters in every segment,
     so report breaks only with a timestamp gap, or when the timestamp check could not run.
   - Missing DASH fragment numbers, for fragmented MP4: a hole in the `mfhd` sequence numbers
-    of the `moof` boxes shows a lost fragment even where the timestamps hide it. As with
+    of the `moof` boxes shows a lost fragment even where the timestamps hide it, including
+    fragmented MP4 without `tfdt`, where `timestamp_gaps` cannot run. The box walk in
+    `detection.fragmented_without_tfdt` already visits every `moof`. As with
     continuity breaks, numbering that skips while timestamps run on may be the packager's.
 - Compare every audio and video stream in `audio_video_length_mismatch`, not only the primary
   video stream with the longest audio stream, so a second audio track cut short is found.

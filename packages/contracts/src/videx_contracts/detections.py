@@ -15,6 +15,7 @@ from videx_contracts.common import INT64_MAX, Contract, PositiveInt
 type DetectionCode = Literal[
     "zero_filled_blocks",
     "truncated",
+    "timestamp_gaps",
     "audio_missing",
     "audio_video_length_mismatch",
     "mixed_interlacing",
@@ -24,6 +25,7 @@ type DetectionCode = Literal[
 DETECTION_CODES: tuple[str, ...] = (
     "zero_filled_blocks",
     "truncated",
+    "timestamp_gaps",
     "audio_missing",
     "audio_video_length_mismatch",
     "mixed_interlacing",
@@ -32,6 +34,7 @@ DETECTION_CODES: tuple[str, ...] = (
 DETECTION_LABELS: dict[str, str] = {
     "zero_filled_blocks": "Zero-filled data",
     "truncated": "Cut off",
+    "timestamp_gaps": "Gaps in the timeline",
     "audio_missing": "No audio",
     "audio_video_length_mismatch": "Audio and video lengths differ",
     "mixed_interlacing": "Mixed interlacing",
@@ -161,6 +164,8 @@ def describe(code: str, details: Details) -> str:
             f"The video ends at {format_seconds(ends)}, {_gap(declared - ends)} before the "
             f"{format_seconds(declared)} the file declares: it may be cut off."
         )
+    if code == "timestamp_gaps":
+        return _describe_gaps(details)
     if code == "audio_missing":
         return "The file has no audio track."
     if code == "audio_video_length_mismatch":
@@ -187,3 +192,29 @@ def describe(code: str, details: Details) -> str:
             "frames are interlaced."
         )
     return DETECTION_LABELS.get(code, code)
+
+
+def _describe_gaps(details: Details) -> str:
+    gaps, first = _int(details, "gaps"), _int(details, "first_at_us")
+    longest = _int(details, "longest_us")
+    if gaps is None or first is None or longest is None or gaps < 1:
+        text = "The timestamps jump forward: parts of the download may be missing."
+    elif gaps == 1:
+        text = (
+            f"The timestamps jump {_gap(longest)} at {format_seconds(first)}: part of the "
+            "download may be missing."
+        )
+    else:
+        text = (
+            f"The timestamps jump forward {gaps} times, first at {format_seconds(first)}, by "
+            f"up to {_gap(longest)}: parts of the download may be missing."
+        )
+    if details.get("in_all_streams") is False:
+        text += " Not every track jumps, so it may be a dropout at the source."
+    backward = _int(details, "backward_jumps")
+    if backward:
+        text += (
+            " The timestamps also jump backwards, as at a spliced-in ad, so the jumps may be "
+            "splices rather than lost segments."
+        )
+    return text
