@@ -415,7 +415,7 @@ class MainWindow(QMainWindow):
         for widget in (self.origin_kind, self.origin_value, self.origin_label):
             widget.setToolTip(origin_tip)
         self.collect_button = QPushButton("Collect")
-        self.collect_button.clicked.connect(self.collect)
+        self.collect_button.clicked.connect(lambda: self.collect())  # Not ``checked``.
         self.reread = QCheckBox("Re-read known files")
         self.reread.setToolTip(
             "Hash and inspect every file again, even those unchanged since they were last "
@@ -873,6 +873,13 @@ class MainWindow(QMainWindow):
         retry = menu.addAction("Retry / review")
         retry.setEnabled(not self.running and len(selected) == 1 and first.retryable)
         retry.triggered.connect(self.retry_selected)
+        read_again = menu.addAction("Read again")
+        read_again.setEnabled(not self.running and any(i.can_read_again for i in selected))
+        read_again.setToolTip(
+            "Read the selected files again and collect them, to run the detected-issue checks "
+            "the hash cache spared."
+        )
+        read_again.triggered.connect(self.read_again_selected)
         rename = menu.addAction("Rename…")
         rename.setEnabled(not self.running and any(i.saved_record for i in selected))
         rename.triggered.connect(self.rename_selected)
@@ -983,8 +990,19 @@ class MainWindow(QMainWindow):
             CollectionOrigin(origin=origin, associate_filename=self.origin_filenames.isChecked())
         ]
 
-    def collect(self) -> None:
-        targets, job = self.batch.collect_job(self.ffprobe, [], self.cache, self.reread.isChecked())
+    def read_again_selected(self) -> None:
+        """Collect the selected files again, reading them even though the cache knows them."""
+        fresh = self.batch.read_again(self.selected_items())
+        if not fresh:
+            return
+        self.refresh_table()
+        self.collect(only=fresh)
+
+    def collect(self, only: list[CollectedFile] | None = None) -> None:
+        """Collect every row still to collect, or only the rows in ``only``."""
+        targets, job = self.batch.collect_job(
+            self.ffprobe, [], self.cache, self.reread.isChecked(), only
+        )
         if not targets:
             self.status.setText("Nothing to collect.")
             return

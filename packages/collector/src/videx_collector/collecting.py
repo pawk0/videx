@@ -113,6 +113,7 @@ class CollectedFile(Lifecycle[CollectState]):
     # From the cache, and a check that needs a full read has not run under this detector
     # version: reading the file again would complete its detected issues.
     needs_read: bool = False
+    read_again: bool = False  # Read the file even if the cache knows it ("Read again").
 
     @property
     def collection(self) -> CollectionInput | None:
@@ -122,6 +123,12 @@ class CollectedFile(Lifecycle[CollectState]):
     def collectable(self) -> bool:
         """Collect (hash and save) this file: never tried, or the last try failed."""
         return self.state in COLLECTABLE
+
+    @property
+    def can_read_again(self) -> bool:
+        """Collect again with a read, to run the checks the cache spared: never while a save
+        waits for review or confirmation, which a new item would drop."""
+        return self.needs_read and (self.state == "saved" or self.collectable)
 
     @property
     def retryable(self) -> bool:
@@ -365,7 +372,7 @@ def _scan_timeline(
 
 NEEDS_READ_WARNING = (
     "Not read again (known to the hash cache), so the detected-issue checks that need a full "
-    'read did not run; collect it again with "Re-read known files" to run them.'
+    'read did not run; choose "Read again" from its menu to run them.'
 )
 
 
@@ -376,8 +383,8 @@ def needs_read_note(count: int) -> str:
         return ""
     files = "1 file was" if count == 1 else f"{count} files were"
     return (
-        f"{files} not read again, so their detected issues are incomplete; collect them again "
-        'with "Re-read known files" to complete them.'
+        f"{files} not read again, so their detected issues are incomplete; right-click them "
+        'and choose "Read again" to complete them.'
     )
 
 

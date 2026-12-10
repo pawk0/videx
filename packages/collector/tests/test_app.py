@@ -495,13 +495,46 @@ def test_files_the_cache_spared_reading_are_counted_after_the_batch(
     window.collect()
     wait_until(lambda: not window.running)
     note = (
-        "2 files were not read again, so their detected issues are incomplete; collect them "
-        'again with "Re-read known files" to complete them.'
+        "2 files were not read again, so their detected issues are incomplete; right-click "
+        'them and choose "Read again" to complete them.'
     )
     if origin:
         assert window.status.text().endswith("suggested as you type. " + note)
     else:
         assert window.status.text() == "Queued: 3. " + note
+
+
+def test_read_again_collects_only_the_files_it_can_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a.mkv", "b.mkv", "c.mkv", "d.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    spared, pending, complete, queued = window.items
+    spared.state, spared.needs_read = "saved", True
+    # A save waiting for review would be lost with its row: it stays.
+    pending.state, pending.needs_read = "review", True
+    complete.state = "saved"
+    window.refresh_table()
+    jobs: list[CollectJob] = []
+
+    def collect_batch(_client: object, job: CollectJob, *_args: object) -> None:
+        jobs.append(job)
+
+    monkeypatch.setattr(main_window, "collect_batch", collect_batch)
+    monkeypatch.setattr(window, "client", ClosingClient)
+    window.table.selectAll()
+    window.read_again_selected()
+    wait_until(lambda: not window.running)
+    # Only the spared file, read even though the cache knows it; the queued file waits for
+    # Collect.
+    assert len(jobs) == 1
+    assert jobs[0].paths == [spared.path] and jobs[0].must_read(0)
+    fresh = window.items[0]
+    assert fresh is not spared and fresh.path == spared.path
+    assert fresh.state == "queued" and fresh.read_again
+    assert window.items[1:] == [pending, complete, queued]
 
 
 def conflict(key: str, current: object, incoming: object, choices: list[str]) -> Conflict:
