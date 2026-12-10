@@ -10,8 +10,9 @@ identify and save). The server part sends several prepared files per request, bu
 keeps its own command, so its outcome and any retry are its own.
 
 Preparing also runs the checks for detected issues (``videx_collector.detection``): the
-zero-block check while hashing, the others with the inspection. A file whose fingerprint came
-from the cache was not read, so its set is complete only if the cache remembers that check.
+zero-block check while hashing, the timestamp-gap scan after it, and the others with the
+inspection. A file whose fingerprint came from the cache was not read, so its set is complete
+only if the cache remembers the zero-block and gap checks.
 """
 
 import dataclasses
@@ -31,7 +32,7 @@ from videx_collector.client import (
     VidexClient,
     new_operation_id,
 )
-from videx_collector.detection import detection_set
+from videx_collector.detection import Gaps, detection_set
 from videx_collector.hashing import (
     FileChangedError,
     HashCancelled,
@@ -39,7 +40,15 @@ from videx_collector.hashing import (
     HashResult,
     hash_file,
 )
-from videx_collector.inspection import UNKNOWN, Inspection, InspectionError, inspect
+from videx_collector.inspection import (
+    UNKNOWN,
+    Inspection,
+    InspectionError,
+    ScanCancelled,
+    find_ffprobe,
+    inspect,
+    scan_gaps,
+)
 from videx_collector.lifecycle import Lifecycle, SavedFile
 from videx_contracts.api.previews import (
     CollectionInput,
@@ -209,10 +218,14 @@ def prepare(
 ) -> CollectedFile:
     """The local part of collecting: fingerprint (read, or from `cache`) and inspection.
 
+    `progress` gets (bytes, file size) as the file is read. With ffprobe the file is read
+    twice, for hashing and for the timestamp-gap scan, and each pass fills half of it.
+
     The result is ``ready`` to submit, or already final (failed, or cancelled and queued)."""
     item = CollectedFile(path)
     cached = None if cache is None else cache.lookup(path)
     hashed_at_ns = 0
+    reading = _ReadProgress.of(progress, ffprobe)
     if cached is not None and not verify:
         item.hashed = HashResult(cached.fingerprint, cached.snapshot, cached.zero_blocks)
         item.from_cache = True
@@ -220,7 +233,7 @@ def prepare(
     else:
         hashed_at_ns = time.time_ns()
         try:
-            item.hashed = hash_file(path, progress, cancelled)
+            item.hashed = hash_file(path, reading.hashing, cancelled)
         except HashCancelled:
             item.message = "Cancelled before it was saved."  # Stays queued for the next Collect.
             return item
@@ -247,6 +260,14 @@ def prepare(
             inspected = inspect(path, ffprobe)
         except InspectionError as exc:
             item.warnings.append(f"Inspection failed: {exc}. Saved without technical metadata.")
+    gaps = None if cached is None or verify else cached.gaps
+    if not item.from_cache and inspected is not None:
+        try:
+            gaps = _scan_gaps(item, inspected, ffprobe, reading, cancelled)
+        except ScanCancelled:
+            item.hashed = None
+            item.message = "Cancelled before it was saved."  # Stays queued for the next Collect.
+            return item
     item.inspection = UNKNOWN if inspected is None else inspected
     item.warnings.extend(item.inspection.warnings)
     if not item.hashed.snapshot.matches(path):
@@ -261,17 +282,66 @@ def prepare(
             hashed_at_ns,
             inspected,
             item.hashed.zero_blocks,
+            gaps,
         )
         try:
             cache.store(path, entry)
         except CacheError as exc:
             item.warnings.append(f"The local hash cache could not be updated: {exc}")
-    item.detections = detection_set(item.hashed.zero_blocks, item.inspection.detections)
+    item.detections = detection_set(item.hashed.zero_blocks, item.inspection.detections, gaps)
     if item.detections is not None:
         item.warnings.extend(
             f"Detected: {describe(d.code, dict(d.details))}" for d in item.detections.items
         )
     return item
+
+
+@dataclass(frozen=True, slots=True)
+class _ReadProgress:
+    """A file's progress while it is read: with ffprobe, hashing fills the first half and the
+    timestamp-gap scan the second."""
+
+    report: Callable[[int, int], None] | None
+    passes: int
+
+    @classmethod
+    def of(cls, report: Callable[[int, int], None] | None, ffprobe: str | None) -> _ReadProgress:
+        return cls(report, 2 if find_ffprobe(ffprobe) is not None else 1)
+
+    def hashing(self, done: int, size: int) -> None:
+        if self.report is not None:
+            self.report(done // self.passes, size)
+
+    def scanning(self, size: int) -> Callable[[int], None]:
+        def reached(position: int) -> None:
+            if self.report is not None:
+                self.report((size + position) // 2, size)
+
+        return reached
+
+
+def _scan_gaps(
+    item: CollectedFile,
+    inspected: Inspection,
+    ffprobe: str | None,
+    reading: _ReadProgress,
+    cancelled: Callable[[], bool] | None,
+) -> Gaps | None:
+    """The timestamp-gap scan after a read; None, with a warning, when it cannot run."""
+    assert item.hashed is not None
+    gaps = scan_gaps(
+        item.path,
+        inspected.technical.container,
+        ffprobe,
+        reading.scanning(item.hashed.snapshot.size),
+        cancelled,
+    )
+    if gaps is None:
+        item.warnings.append(
+            "Gaps in the timestamps could not be checked, so the detected issues of this file "
+            "are incomplete."
+        )
+    return gaps
 
 
 def ready(item: CollectedFile) -> bool:
