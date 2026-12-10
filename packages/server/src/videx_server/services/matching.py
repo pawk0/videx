@@ -463,6 +463,30 @@ class Scored:
         return Suggestion(self.kind, self.id, score, self.reasons)
 
 
+def _fingerprint(query: Query, candidate: Candidate) -> tuple[Reason | None, float, bool]:
+    """Compare a provisional file's hash and size: the match reason, its bonus, and any conflict.
+
+    A matching hash outranks a matching size; a differing hash or size is a conflict.
+    """
+    match: Reason | None = None
+    bonus = 0.0
+    conflict = False
+    comparable = None in (query.hash_algorithm, candidate.hash_algorithm) or (
+        query.hash_algorithm == candidate.hash_algorithm
+    )
+    if query.full_hash is not None and candidate.full_hash is not None and comparable:
+        if query.full_hash == candidate.full_hash:
+            match, bonus = "partial_hash_match", HASH_BONUS
+        else:
+            conflict = True
+    if query.byte_size is not None and candidate.byte_size is not None:
+        if query.byte_size != candidate.byte_size:
+            conflict = True
+        elif match is None:
+            match, bonus = "size_match", SIZE_BONUS
+    return match, bonus, conflict
+
+
 class Index:
     """Every candidate, normalized once; reuse it to score many files.
 
@@ -505,7 +529,7 @@ class Index:
             (name_similarity(a, b, self.weights) for a in names for b in others), default=0.0
         )
 
-    def _score(self, query: Query, names: list[Name], candidate: Candidate) -> Scored | None:  # noqa: C901
+    def _score(self, query: Query, names: list[Name], candidate: Candidate) -> Scored | None:
         if candidate.kind == "video" and candidate.id == query.exclude_video_id:
             return None
         if candidate.kind == "provisional_file" and candidate.id == query.exclude_file_id:
@@ -532,25 +556,14 @@ class Index:
             reasons.append("technical_similarity")
             rank += TECHNICAL_BONUS
 
-        conflict = False
+        fingerprint = conflict = False
         if candidate.kind == "provisional_file":
-            comparable = None in (query.hash_algorithm, candidate.hash_algorithm) or (
-                query.hash_algorithm == candidate.hash_algorithm
-            )
-            if query.full_hash is not None and candidate.full_hash is not None and comparable:
-                if query.full_hash == candidate.full_hash:
-                    reasons.append("partial_hash_match")
-                    rank += HASH_BONUS
-                else:
-                    conflict = True
-            if query.byte_size is not None and candidate.byte_size is not None:
-                if query.byte_size != candidate.byte_size:
-                    conflict = True
-                elif "partial_hash_match" not in reasons:
-                    reasons.append("size_match")
-                    rank += SIZE_BONUS
+            match, bonus, conflict = _fingerprint(query, candidate)
+            if match is not None:
+                reasons.append(match)
+                rank += bonus
+                fingerprint = True
 
-        fingerprint = "partial_hash_match" in reasons or "size_match" in reasons
         if rank < THRESHOLD or (max(title, filename) < NAME_FLOOR and not fingerprint):
             return None
         if conflict:

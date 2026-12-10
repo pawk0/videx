@@ -226,6 +226,12 @@ def test_provisional_fingerprint_evidence() -> None:
     assert m.SIZE_BONUS <= scores[3] < 1.0
 
 
+def test_matching_hash_and_size_count_as_one_hash_match() -> None:
+    index = m.Index([provisional(1, "unrelated.mp4", full_hash=HASH_A, byte_size=1000)])
+    query = m.Query(["garden tour.mkv"], hash_algorithm="blake3", full_hash=HASH_A, byte_size=1000)
+    assert ranked(index, query) == [("provisional_file", 1, ["partial_hash_match"])]
+
+
 def test_word_index_still_finds_typos_and_skips_unrelated_videos() -> None:
     index = m.Index([video(1, "Documentary"), video(2, "Garden Tour"), video(3, "Doc")])
     assert [s.id for s in index.suggest(m.Query(["documentry.mp4"]))] == [1]
