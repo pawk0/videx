@@ -9,6 +9,7 @@ from videx_contracts.detections import (
     DetectionInput,
     DetectionSet,
     describe,
+    display_order,
     format_bytes,
     format_seconds,
     replaces,
@@ -109,6 +110,15 @@ def test_dismissal_names_a_known_code() -> None:
         DetectionDismissal.model_validate(
             {"operation_id": OP, "expected_revision": 1, "code": "nope", "dismissed": True}
         )
+
+
+def test_display_order_follows_the_list_of_codes() -> None:
+    found = [DetectionInput.model_validate({"code": c}) for c in sorted(DETECTION_CODES)]
+    assert [d.code for d in display_order(found)] == list(DETECTION_CODES)
+    # The set itself keeps code order.
+    assert [d.code for d in DetectionSet(detector_version=1, complete=True, items=found).items] == (
+        sorted(DETECTION_CODES)
+    )
 
 
 def test_describe_uses_details() -> None:

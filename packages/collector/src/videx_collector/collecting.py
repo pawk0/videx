@@ -60,7 +60,7 @@ from videx_contracts.api.previews import (
 )
 from videx_contracts.api.resources import IdentificationRequest, IdentificationResult
 from videx_contracts.common import MAX_BATCH_ITEMS
-from videx_contracts.detections import DetectionSet, describe
+from videx_contracts.detections import DetectionSet, describe, display_order
 
 VIDEO_EXTENSIONS = frozenset(
     {
@@ -314,7 +314,8 @@ def _add_detections(item: CollectedFile, timeline: Timeline | None) -> None:
         item.warnings.append(NEEDS_READ_WARNING)
     if item.detections is not None:
         item.warnings.extend(
-            f"Detected: {describe(d.code, dict(d.details))}" for d in item.detections.items
+            f"Detected: {describe(d.code, dict(d.details))}"
+            for d in display_order(item.detections.items)
         )
 
 

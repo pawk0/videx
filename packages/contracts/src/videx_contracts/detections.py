@@ -6,7 +6,8 @@ stores them; both come from this package, so they change together. ``describe`` 
 and its details into the sentence the catalog and the collector show.
 """
 
-from typing import Annotated, Literal
+from collections.abc import Iterable
+from typing import Annotated, Literal, Protocol
 
 from pydantic import Field, model_validator
 
@@ -45,6 +46,8 @@ DETECTION_LABELS: dict[str, str] = {
     "audio_video_length_mismatch": "Audio and video lengths differ",
     "mixed_interlacing": "Mixed interlacing",
 }
+
+_DISPLAY_RANK = {code: rank for rank, code in enumerate(DETECTION_CODES)}
 
 MAX_DETAILS = 16
 MAX_DETAIL_TEXT = 200
@@ -115,6 +118,17 @@ def replaces(
 
 
 # ---------------------------------------------------------------- display
+
+
+class _Coded(Protocol):
+    @property
+    def code(self) -> str: ...
+
+
+def display_order[T: _Coded](detections: Iterable[T]) -> list[T]:
+    """Detected issues in ``DETECTION_CODES`` order, likeliest to mean a broken download first,
+    for showing them; sets and the API keep them sorted by code."""
+    return sorted(detections, key=lambda d: _DISPLAY_RANK.get(d.code, len(_DISPLAY_RANK)))
 
 
 def _int(details: Details, key: str) -> int | None:

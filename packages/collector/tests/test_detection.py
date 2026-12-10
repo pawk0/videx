@@ -820,7 +820,10 @@ def test_prepare_reports_gaps_and_splits_progress_between_the_reads(
     assert seen == sorted(seen)
     assert item.detections is not None and item.detections.complete
     assert codes(item.detections.items) == ["audio_missing", "timestamp_gaps"]
-    assert any(w.startswith("Detected: The timestamps jump 2.0 s at 0:04") for w in item.warnings)
+    detected = [w for w in item.warnings if w.startswith("Detected: ")]
+    # In display order, not the set's code order: the gap before the missing audio.
+    assert detected[0].startswith("Detected: The timestamps jump 2.0 s at 0:04")
+    assert detected[1] == "Detected: The file has no audio track."
 
 
 @pytest.mark.usefixtures("silent_inspection")

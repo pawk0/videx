@@ -36,7 +36,13 @@ from videx_contracts.common import (
     ORIGIN_KINDS,
     format_timestamp,
 )
-from videx_contracts.detections import DETECTION_CODES, DETECTION_LABELS, Detection, describe
+from videx_contracts.detections import (
+    DETECTION_CODES,
+    DETECTION_LABELS,
+    Detection,
+    describe,
+    display_order,
+)
 from videx_contracts.wire import canonical_value
 from videx_server.api.v1.common import validation_failure
 from videx_server.auth import credentials as cred
@@ -161,6 +167,7 @@ _filters.update(
     ts=_timestamp,
     pretty=_pretty,
     issue=_issue,
+    display_order=display_order,
 )
 _globals = cast(dict[str, object], templates.env.globals)
 _globals.update(

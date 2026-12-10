@@ -159,7 +159,7 @@ While collecting, the collector checks each file's bytes for defects that need n
   A complete result is therefore never lost to a partial one, and a newer collector's results replace an older one's.
 - **Never in the way.** Detected issues never require conflict review, block a save, or change assessments, notes, flaws, or relationships. A save refused for another reason stores none of its detected issues.
 - **Dismissal.** The user can dismiss a detected issue that is expected, such as missing audio in a silent recording, so it is no longer flagged. The dismissal lasts while later sets keep reporting that code for the file; a set without the code removes it, dismissal included.
-- **Display.** Detected issues that are not dismissed are shown on the file page, beside flaws in file lists including the needs-upgrade list, and in the [Compare panel](#comparing-local-copies). **Copy to flaws** adds an issue's sentence to the file's flaws for the user to edit; the detected issue stays.
+- **Display.** Detected issues that are not dismissed are shown on the file page, beside flaws in file lists including the needs-upgrade list, and in the [Compare panel](#comparing-local-copies), always in the order of the table below, likeliest to mean a broken download first. **Copy to flaws** adds an issue's sentence to the file's flaws for the user to edit; the detected issue stays.
 - **Only from collection.** Manual entry and metadata edits cannot add, change, or remove detected issues, so a provisional record has none until a collection completes it. Correcting a fingerprint describes the same bytes and keeps them.
 
 The checks:
