@@ -27,10 +27,12 @@ Checks and their details:
   ``in_all_streams`` (every stream checked has a gap), ``backward_jumps``.
 
 Packet ends are found by one more ffprobe run that reads the packets from ``TAIL_US`` before
-the declared end (``-read_intervals START%``, from the keyframe before it to the end of the
-file). A packet ends at its ``pts`` (else ``dts``) plus its duration; ends are measured from
-``format.start_time``. Without a declared duration, the length checks have nothing to compare
-and find nothing.
+the declared end (``-read_intervals START%END``, from the keyframe before it to the end of the
+file). ``END`` is ``TAIL_READ_END_S`` (``videx_collector.inspection``), later than any packet:
+ffprobe reads the end fields of an interval without an end, unset, and where memory is not
+zeroed, as on Windows, the read then stops after an arbitrary number of packets. A packet ends
+at its ``pts`` (else ``dts``) plus its duration; ends are measured from ``format.start_time``.
+Without a declared duration, the length checks have nothing to compare and find nothing.
 
 The timestamp-gap scan lists every packet of the file (``-show_entries
 packet=codec_type,stream_index,pts_time,dts_time,pos``), so it reads the whole file once more,
@@ -94,7 +96,7 @@ from typing import BinaryIO, cast
 
 from videx_contracts.detections import DetectionInput, DetectionSet
 
-DETECTOR_VERSION = 4
+DETECTOR_VERSION = 5
 ZERO_BLOCK = 1024 * 1024
 LENGTH_TOLERANCE_US = 2_000_000
 TAIL_US = 60_000_000
