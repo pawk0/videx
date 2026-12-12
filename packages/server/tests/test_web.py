@@ -134,14 +134,14 @@ def test_catalog_pages_render(client: TestClient, api: Api, services: Services) 
         "/videos?source_missing=true",
         f"/videos/{video}",
         "/files",
-        "/files?view=needs_upgrade",
-        "/files?view=unidentified",
+        "/files?assessment=needs_upgrade",
+        "/files?video=unidentified",
         f"/files/{file_id}",
     ):
         response = client.get(path)
         assert response.status_code == 200, path
     assert "Clip &lt;b&gt;" in client.get(f"/videos/{video}").text
-    assert "watermark" in client.get("/files?view=needs_upgrade").text
+    assert "watermark" in client.get("/files?assessment=needs_upgrade").text
 
 
 def test_action_preview_and_confirm(client: TestClient, api: Api) -> None:
@@ -350,7 +350,7 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     api.mutate("POST", "/files", filenames=["other.mkv"])  # Filtered out by the search below.
     csrf = sign_in(client)
 
-    listing = client.get("/files?view=unidentified&q=clip").text
+    listing = client.get("/files?video=unidentified&q=clip").text
     assert f'href="/files/{a}?queue=unidentified&amp;q=clip"' in listing
     assert "Review one by one" in listing
     assert "Review one by one" not in client.get("/files").text
@@ -418,7 +418,7 @@ def test_rejected_files_do_not_wait_to_be_identified(client: TestClient, api: Ap
     home = client.get("/").text
     assert re.search(r'<span class="count">2</span>\s*<span class="label">Unidentified', home)
     assert "first.mkv" in home and "second.mkv" in home and "junk.mkv" not in home
-    listing = client.get("/files?view=unidentified").text
+    listing = client.get("/files?video=unidentified").text
     assert f'href="/files/{junk}' not in listing
     assert "1 rejected file without a video is left out" in listing
     assert "rejected file" not in client.get("/files").text  # Only the unidentified list says so.

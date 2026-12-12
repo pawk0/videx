@@ -142,20 +142,20 @@ def test_video_list_counts_and_filters_files(client: TestClient, api: Api) -> No
 
 def _bulk(client: TestClient, csrf: str, api: Api, ids: list[int], **data: Any) -> Any:
     rows = [f"{i}:{api.file(i)['revision']}" for i in ids]
-    return _post(client, csrf, "/files/bulk", file=rows, back="/files?view=unidentified", **data)
+    return _post(client, csrf, "/files/bulk", file=rows, back="/files?video=unidentified", **data)
 
 
 def test_bulk_assign_and_assess(client: TestClient, api: Api) -> None:
     video = _video(api, "Target")
     files = [_file(api, f"{n}.mkv") for n in ("a", "b", "c")]
     csrf = sign_in(client)
-    page = client.get("/files?view=unidentified").text
+    page = client.get("/files?video=unidentified").text
     assert 'action="/files/bulk"' in page
     assert f'name="file" value="{files[0]}:1"' in page
 
     assigned = _bulk(client, csrf, api, files[:2], bulk_action="assign", video_id=f"v{video}")
     assert assigned.status_code == 303, assigned.text
-    assert assigned.headers["location"] == "/files?view=unidentified"
+    assert assigned.headers["location"] == "/files?video=unidentified"
     assert [api.file(f)["video_id"] for f in files] == [video, video, None]
 
     assessed = _bulk(client, csrf, api, files, bulk_action="assess", assessment="rejected")

@@ -153,21 +153,3 @@ def test_file_filters_combine(client: TestClient, api: Api) -> None:
     everything = [waiting, junk, provisional, kept, upgrade]
     assert listed("video=x&assessment=nope&fingerprint=bogus") == everything
     assert "<h1>All files</h1>" in client.get("/files").text
-
-
-def test_old_file_views_redirect_to_filters(client: TestClient) -> None:
-    sign_in(client)
-
-    def moved(query: str) -> str:
-        response = client.get(f"/files?{query}", follow_redirects=False)
-        assert response.status_code == 303, query
-        location: str = response.headers["location"]
-        return location
-
-    assert moved("view=unidentified&q=x&sort=size") == "/files?q=x&sort=size&video=unidentified"
-    assert moved("view=needs_upgrade") == "/files?assessment=needs_upgrade"
-    # The view's assessment wins, as the view's assessment did before.
-    assert moved("view=rejected&assessment=kept") == "/files?assessment=rejected"
-    assert moved("view=provisional") == "/files?fingerprint=provisional"
-    assert moved("view=all&issue=any") == "/files?issue=any"
-    assert moved("view=bogus") == "/files"

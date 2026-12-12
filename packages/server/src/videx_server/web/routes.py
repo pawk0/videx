@@ -1040,13 +1040,6 @@ async def origin_remove(request: Request, file_id: int, origin_id: int) -> Respo
 
 # ---------------------------------------------------------------- files
 
-# The file list's former views, now combinations of its filters; old links are redirected.
-_FILE_VIEWS: dict[str, dict[str, str]] = {
-    "unidentified": {"video": browse.UNIDENTIFIED_FILTER},
-    "needs_upgrade": {"assessment": "needs_upgrade"},
-    "rejected": {"assessment": "rejected"},
-    "provisional": {"fingerprint": "provisional"},
-}
 # The ``fingerprint`` filter's values, as the ``provisional`` flag they stand for.
 FINGERPRINT_FILTERS = {"complete": False, "provisional": True}
 
@@ -1112,9 +1105,6 @@ def _file_list_title(filters: browse.FileFilters) -> str:
 async def files_page(request: Request) -> Response:
     user = await run_in_threadpool(require_user, request)
     params = request.query_params
-    if "view" in params:  # A link from before the views became filters.
-        old: dict[str, object] = {k: v for k, v in params.items() if k != "view"}
-        return see_other(_query_url("/files", old, **_FILE_VIEWS.get(params["view"], {})))
     filters = _file_filters(params.get)
     listing = browse.Listing.parse(
         browse.FILE_SORTS,
