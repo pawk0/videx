@@ -89,6 +89,13 @@ raises the detector version.
   picture, `idet` for telecine or a poor deinterlace (it could also replace the frame-flag scan
   type fallback), and `freezedetect` for frozen frames. `blackdetect` and `silencedetect` find
   black or silent stretches that are often intentional, so they are weak signals.
+- Decode only the keyframes of the whole file (`ffprobe -skip_frame nokey -show_entries
+  frame=interlaced_frame`) alongside the timestamp-gap scan, which already reads every byte, so
+  a short interlaced stretch between the five scan-type sample points (an advert in a long
+  recording) is found too. It adds decoding to the full read, likely a minute or more of CPU
+  for a long 4K file, and runs only when the file is read, after the inspection has set the
+  scan type, so it can only add a detected issue unless the timeline is allowed to change
+  technical metadata.
 - Compare every audio and video stream in `audio_video_length_mismatch`, not only the primary
   video stream with the longest audio stream, so a second audio track cut short is found.
 - Decoding the whole file (`ffmpeg -v error -f null`) is the only reliable way to find corrupt

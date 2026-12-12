@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 from fractions import Fraction
 from pathlib import Path
@@ -9,9 +10,12 @@ import pytest
 from videx_collector import inspection
 from videx_collector.inspection import (
     FRAME_SAMPLE_PACKETS,
+    Inspection,
     container_name,
     display_dimensions,
+    distinct_frames,
     frame_probe_stream,
+    frame_sample_intervals,
     from_ffprobe,
     inspect,
     round_half_up,
@@ -130,49 +134,132 @@ def test_scan_type_from_frames(sampled: list[object], expected: str | None) -> N
     assert scan_type_from_frames(sampled) == expected
 
 
-def test_frames_decide_only_when_field_order_is_unknown() -> None:
-    def scan(field_order: str | None, sampled: list[object] | None) -> str | None:
-        fields = {} if field_order is None else {"field_order": field_order}
-        data: dict[str, Any] = {
-            "streams": [{**stream(), "field_order": None, **fields}],
-            "format": {},
-        }
-        return from_ffprobe(data, Path("x"), sampled).technical.primary_video.scan_type
+def scanned(field_order: str | None, sampled: list[object] | None) -> Inspection:
+    fields = {} if field_order is None else {"field_order": field_order}
+    data: dict[str, Any] = {"streams": [{**stream(), "field_order": None, **fields}], "format": {}}
+    return from_ffprobe(data, Path("x"), sampled)
 
-    assert scan(None, frames(1, 1)) == "interlaced"
-    assert scan("unknown", frames(0, 0)) == "progressive"
-    assert scan("progressive", frames(1, 1)) == "progressive"
-    assert scan("tt", frames(0, 0)) == "interlaced"
-    mixed = from_ffprobe(
-        {"streams": [stream(field_order="unknown")], "format": {}}, Path("x"), frames(1, 0)
+
+@pytest.mark.parametrize(
+    ("field_order", "sampled", "expected"),
+    [
+        # No declared field order: the frames decide, and must agree.
+        (None, frames(1, 1), "interlaced"),
+        ("unknown", frames(0, 0), "progressive"),
+        ("unknown", frames(1, 0), None),
+        # A declared field order the frames confirm.
+        ("progressive", frames(0, 0), "progressive"),
+        ("tt", frames(1, 1), "interlaced"),
+        ("bt", frames(1, 0, 1), "interlaced"),  # An interlaced stream may code frames whole.
+        # A declared field order the frames contradict, as a wrong container flag does.
+        ("progressive", frames(1, 1), None),
+        ("progressive", frames(0, 1, 0), None),
+        ("tt", frames(0, 0), None),
+        # Frames that cannot be judged leave the declared field order.
+        ("progressive", [], "progressive"),
+        ("tb", None, "interlaced"),
+        ("progressive", frames(1, None), "progressive"),
+        ("unknown", [], None),
+        ("unknown", [{}, {}], None),
+    ],
+)
+def test_scan_type_checks_the_declared_field_order_against_the_frames(
+    field_order: str | None, sampled: list[object] | None, expected: str | None
+) -> None:
+    result = scanned(field_order, sampled)
+    assert result.technical.primary_video.scan_type == expected
+    scan_warnings = [w for w in result.warnings if w.startswith("Scan type")]
+    assert len(scan_warnings) == (1 if expected is None else 0)
+
+
+def test_scan_type_warnings_say_why_it_is_unknown() -> None:
+    def warning(field_order: str | None, sampled: list[object] | None) -> str:
+        return next(w for w in scanned(field_order, sampled).warnings if w.startswith("Scan"))
+
+    assert "mix of interlaced and progressive" in warning(None, frames(1, 0))
+    assert warning("progressive", frames(0, 1, 1)) == (
+        "Scan type is unknown: the stream is declared progressive,"
+        " but 2 of 3 sampled frames are interlaced."
     )
-    assert any("mix of interlaced and progressive" in w for w in mixed.warnings)
+    assert warning("tt", frames(0, 0)) == (
+        "Scan type is unknown: the stream is declared interlaced,"
+        " but all 2 sampled frames are progressive."
+    )
+    assert "do not say whether" in warning(None, [{}, {}])
+    assert warning(None, []) == "Scan type is unknown."
 
 
-def test_frame_probe_targets_the_primary_stream_only_when_needed() -> None:
+def test_frame_probe_targets_the_primary_stream() -> None:
     cover = stream(index=0, disposition={"default": 0, "attached_pic": 1})
     assert frame_probe_stream({"streams": [cover, stream(index=1, field_order="unknown")]}) == 1
-    assert frame_probe_stream({"streams": [stream(index=0)]}) is None
-    assert frame_probe_stream({"streams": [stream(field_order="unknown")]}) is None
+    assert frame_probe_stream({"streams": [stream(index=0)]}) == 0
+    assert frame_probe_stream({"streams": [stream(field_order="unknown")]}) is None  # No index.
     assert frame_probe_stream({"streams": []}) is None
 
 
 class FakeFfprobe:
-    def __init__(self, streams: list[dict[str, Any]], frames_output: object) -> None:
+    def __init__(
+        self,
+        streams: list[dict[str, Any]],
+        frames_output: object,
+        fmt: dict[str, Any] | None = None,
+        seekable: bool = True,
+    ) -> None:
         self.streams = streams
         self.frames_output = frames_output
+        self.fmt = fmt or {}
+        self.seekable = seekable
         self.calls: list[list[str]] = []
+
+    @property
+    def frame_calls(self) -> list[list[str]]:
+        return [c for c in self.calls if any(a.startswith("frame=") for a in c)]
 
     def __call__(self, args: list[str], **_: object) -> subprocess.CompletedProcess[bytes]:
         self.calls.append(args)
         out: object
         if "-show_streams" in args:
-            out = {"streams": self.streams, "format": dict[str, Any]()}
+            out = {"streams": self.streams, "format": self.fmt}
+        elif not any(a.startswith("frame=") for a in args):
+            out = {"packets": list[object]()}  # The tail read for the length checks.
         elif isinstance(self.frames_output, int):
             return subprocess.CompletedProcess(args, self.frames_output, b"", b"")
+        elif not self.seekable and "," in args[args.index("-read_intervals") + 1]:
+            return subprocess.CompletedProcess(args, 1, b"", b"Could not seek to position")
         else:
             out = self.frames_output
         return subprocess.CompletedProcess(args, 0, json.dumps(out).encode(), b"")
+
+
+def test_frames_are_sampled_across_the_file() -> None:
+    def intervals(fmt: dict[str, Any], streams: list[dict[str, Any]] | None = None) -> str:
+        return frame_sample_intervals({"streams": streams or [stream()], "format": fmt})
+
+    n = FRAME_SAMPLE_PACKETS
+    assert intervals({"duration": "100.000000", "start_time": "0.000000"}) == (
+        f"%+#{n},20.000000%+#{n},40.000000%+#{n},60.000000%+#{n},80.000000%+#{n}"
+    )
+    # ffprobe's interval times are absolute, so they count from the file's start time.
+    assert intervals({"duration": "5.000000", "start_time": "1001.400000"}) == (
+        f"%+#{n},1002.400000%+#{n},1003.400000%+#{n},1004.400000%+#{n},1005.400000%+#{n}"
+    )
+    assert intervals({"duration": "10", "start_time": "N/A"}).split(",")[1] == f"2%+#{n}"
+    assert intervals({}, [stream(duration="10")]).split(",")[1] == f"2%+#{n}"
+    # Without a duration there is nowhere to seek to.
+    assert intervals({}) == f"%+#{n}"
+    assert intervals({"duration": "0"}) == f"%+#{n}"
+
+
+def test_overlapping_samples_count_each_frame_once() -> None:
+    sampled: list[object] = [
+        {"pts_time": "0.000000", "interlaced_frame": 0},
+        {"pts_time": "0.040000", "interlaced_frame": 0},
+        {"pts_time": "0.040000", "interlaced_frame": 0},
+        {"pts_time": "N/A", "interlaced_frame": 1},
+        {"pts_time": "N/A", "interlaced_frame": 1},
+        {"interlaced_frame": 1},
+    ]
+    assert distinct_frames(sampled) == [sampled[0], sampled[1], *sampled[3:]]
 
 
 def test_inspect_samples_frames_when_field_order_is_missing(
@@ -191,15 +278,88 @@ def test_inspect_samples_frames_when_field_order_is_missing(
     assert sample[sample.index("-read_intervals") + 1] == f"%+#{FRAME_SAMPLE_PACKETS}"
 
 
-def test_inspect_skips_sampling_when_field_order_is_known(
+def test_inspect_finds_interlacing_later_in_the_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    sampled = [{"pts_time": f"{i}.000000", "interlaced_frame": int(i >= 60)} for i in range(80)]
+    probe = FakeFfprobe(
+        [stream(index=0)], {"frames": sampled}, {"duration": "100", "start_time": "0"}
+    )
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    result = inspect(Path("a.mkv"), ffprobe="ffprobe")
+    assert result.technical.primary_video.scan_type is None
+    assert "20 of 80 sampled frames are interlaced" in " ".join(result.warnings)
+    (sample,) = probe.frame_calls
+    assert sample[sample.index("-read_intervals") + 1].count(",") == 4
+
+
+def test_a_file_that_cannot_seek_is_sampled_at_the_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    probe = FakeFfprobe([stream(index=0)], {"frames": frames(1)})
+    probe = FakeFfprobe(
+        [stream(index=0, field_order="unknown")],
+        {"frames": frames(1, 1)},
+        {"duration": "100"},
+        seekable=False,
+    )
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    assert inspect(Path("a.h264"), ffprobe="ffprobe").technical.primary_video.scan_type == (
+        "interlaced"
+    )
+    reads = [c[c.index("-read_intervals") + 1] for c in probe.frame_calls]
+    assert len(reads) == 2 and "," in reads[0] and reads[1] == f"%+#{FRAME_SAMPLE_PACKETS}"
+
+
+def test_inspect_samples_frames_when_field_order_is_known(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe = FakeFfprobe([stream(index=0)], {"frames": frames(0, 0)})
     monkeypatch.setattr(inspection.subprocess, "run", probe)
     assert inspect(Path("a.mp4"), ffprobe="ffprobe").technical.primary_video.scan_type == (
         "progressive"
     )
-    assert len(probe.calls) == 1
+    assert len(probe.calls) == 2
+    sample = probe.calls[1]
+    assert sample[sample.index("-select_streams") + 1] == "0"
+
+
+def test_inspect_distrusts_a_field_order_the_frames_contradict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A Matroska FlagInterlaced or QuickTime fiel atom saying progressive over interlaced video.
+    probe = FakeFfprobe([stream(index=0)], {"frames": frames(1, 1, 1)})
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    result = inspect(Path("a.mkv"), ffprobe="ffprobe")
+    assert result.technical.primary_video.scan_type is None
+    assert any("declared progressive" in w for w in result.warnings)
+    # Not mixed interlacing: that is for a stream that declares no field order.
+    assert result.detections is not None
+    assert "mixed_interlacing" not in [d.code for d in result.detections]
+
+
+def test_mixed_frames_are_an_issue_only_without_a_declared_field_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def codes(field_order: str | None) -> list[str]:
+        probe = FakeFfprobe(
+            [{**stream(index=0), "field_order": field_order}], {"frames": frames(1, 0, 1)}
+        )
+        monkeypatch.setattr(inspection.subprocess, "run", probe)
+        result = inspect(Path("a.mp4"), ffprobe="ffprobe")
+        assert result.detections is not None
+        return [d.code for d in result.detections]
+
+    assert "mixed_interlacing" in codes(None)
+    assert "mixed_interlacing" not in codes("tt")
+    assert "mixed_interlacing" not in codes("progressive")
+
+
+def test_a_failed_frame_sample_keeps_the_declared_field_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe = FakeFfprobe([stream(index=0, field_order="tt")], 1)
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    result = inspect(Path("a.mp4"), ffprobe="ffprobe")
+    assert result.technical.primary_video.scan_type == "interlaced"
+    assert not any(w.startswith("Scan type") for w in result.warnings)
 
 
 def test_a_failed_frame_sample_leaves_scan_type_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,3 +368,47 @@ def test_a_failed_frame_sample_leaves_scan_type_unknown(monkeypatch: pytest.Monk
     result = inspect(Path("a.mp4"), ffprobe="ffprobe")
     assert result.technical.primary_video.scan_type is None
     assert "Scan type is unknown." in result.warnings
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+def test_scan_type_of_real_files(tmp_path: Path) -> None:
+    def encode(name: str, seconds: int, *codec: str) -> Path:
+        path = tmp_path / name
+        source = f"testsrc2=size=320x240:rate=25:duration={seconds}"
+        args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source]
+        subprocess.run([*args, *codec, str(path)], check=True)
+        return path
+
+    # Encoded as fields, top first, from frames flagged that way (FFmpeg 9 has no -top).
+    fields = ("-vf", "setfield=tff", "-flags", "+ildct+ilme")
+
+    def scan(path: Path) -> str | None:
+        return inspect(path).technical.primary_video.scan_type
+
+    # MPEG-4 Part 2 in MP4 declares no field order, so the frames decide.
+    assert scan(encode("p.mp4", 3, "-c:v", "mpeg4")) == "progressive"
+    assert scan(encode("i.mp4", 3, "-c:v", "mpeg4", *fields)) == "interlaced"
+    # Interlaced from 3 s of 5: past the start, which alone reads as progressive.
+    encode("first.ts", 3, "-c:v", "mpeg4")
+    encode("second.ts", 2, "-c:v", "mpeg4", *fields)
+    late = tmp_path / "late.mp4"
+    # Relative names keep a Windows drive letter out of the concat: URL.
+    copy = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", "concat:first.ts|second.ts"]
+    subprocess.run([*copy, "-c", "copy", late.name], check=True, cwd=tmp_path)
+    result = inspect(late)
+    assert result.technical.primary_video.scan_type is None
+    assert result.detections is not None
+    assert "mixed_interlacing" in [d.code for d in result.detections]
+    # Matroska that declares interlaced video progressive: its FlagInterlaced element (ID 0x9A,
+    # one byte long) turned from 1 (interlaced) to 2 (progressive). Patched by hand, since
+    # whether ffmpeg writes such a file itself depends on its version.
+    right = encode("right.mkv", 3, "-c:v", "mpeg4", *fields)
+    assert scan(right) == "interlaced"
+    data = right.read_bytes()
+    header = data[: data.index(b"\x1f\x43\xb6\x75")]  # Before the first Cluster.
+    assert header.count(b"\x9a\x81\x01") == 1
+    wrong = tmp_path / "wrong.mkv"
+    wrong.write_bytes(data.replace(b"\x9a\x81\x01", b"\x9a\x81\x02", 1))
+    result = inspect(wrong)
+    assert result.technical.primary_video.scan_type is None
+    assert any("declared progressive" in w for w in result.warnings)

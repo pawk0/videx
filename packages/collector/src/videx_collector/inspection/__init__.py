@@ -14,11 +14,20 @@ Extraction specification (docs/API.md section 12, first item), using ``ffprobe``
   swapped for a rotation of ±90/270 degrees (display-matrix side data, else the ``rotate``
   tag). Rotations that are not multiples of 90 leave dimensions unknown. The final values are
   rounded once, half up; nonpositive results are unknown.
-- Scan type: ``field_order`` ``progressive`` → progressive; ``tt``/``bb``/``tb``/``bt`` →
-  interlaced. Otherwise (for example an MP4 without a field-order atom), a second ``ffprobe``
-  run decodes the first ``FRAME_SAMPLE_PACKETS`` packets of that same stream and reads each
-  frame's ``interlaced_frame`` flag: all set → interlaced; all clear → progressive (coded as
-  whole frames, as the decoder reports); a mix, no decoded frames, or a failed run → unknown.
+- Scan type: the declared ``field_order`` (``progressive`` → progressive; ``tt``/``bb``/``tb``/
+  ``bt`` → interlaced), checked against the decoded frames. A second ``ffprobe`` run decodes
+  ``FRAME_SAMPLE_PACKETS`` packets of that same stream at each of ``FRAME_SAMPLE_POINTS`` (the
+  start, then fractions of the duration from the format's ``start_time``; the start only when
+  the duration is unknown, or when ffprobe cannot seek in the file), drops frames repeated where
+  the stretches overlap, and reads each frame's ``interlaced_frame`` flag (set → interlaced;
+  clear → progressive, coded as whole frames, as the decoder reports). With no declared order
+  (for example an MP4 without a field-order atom), all set → interlaced; all clear →
+  progressive; a mix → unknown. With a declared order, the frames must not contradict it,
+  since a container's flag (Matroska ``FlagInterlaced``, a QuickTime ``fiel`` atom) can be
+  wrong: declared progressive with any interlaced frame, or declared interlaced with every
+  frame progressive → unknown. Interlaced streams may code some frames as whole frames, so
+  declared interlaced with a mix stays interlaced. No decoded frames, frames without the flag,
+  or a failed run leave the declared order, else unknown.
   Unknown is never assumed progressive.
 
 The ffprobe checks for detected issues (``videx_collector.detection``) run with the inspection
@@ -69,9 +78,11 @@ EXTENSION_CONTAINERS = {
 INT64_MAX = 2**63 - 1
 # Increase whenever a change here can give different results for the same file, so inspections
 # remembered in the local hash cache (videx_collector.cache) are made again.
-INSPECTION_VERSION = 3
-# Packets of the primary stream decoded for the frame-flag scan-type fallback.
-FRAME_SAMPLE_PACKETS = 30
+INSPECTION_VERSION = 4
+# Where in the file the primary stream's frames are sampled for scan type, as fractions of the
+# duration, and how many packets are decoded at each point.
+FRAME_SAMPLE_POINTS = (Fraction(0), Fraction(1, 5), Fraction(2, 5), Fraction(3, 5), Fraction(4, 5))
+FRAME_SAMPLE_PACKETS = 10
 # Containers in the ISO BMFF family, which can be fragmented MP4 without timestamps per fragment.
 ISO_CONTAINERS = frozenset({"mp4", "mov", "m4a", "3gp", "3g2", "mj2"})
 # The timestamp-gap scan reads the whole file, so its time limit grows with the file's size.
@@ -224,13 +235,96 @@ def scan_type_from_frames(frames: list[object]) -> str | None:
     return None
 
 
+def resolve_scan_type(
+    stream: JsonObject, frames: list[object] | None
+) -> tuple[str | None, str | None]:
+    """The stream's scan type and a warning when it is unknown: the declared field order,
+    checked against the sampled frames' ``interlaced_frame`` flags (see the module docstring)."""
+    declared = scan_type(stream)
+    flags = [_int(_obj(frame).get("interlaced_frame")) for frame in frames or []]
+    if not flags or not all(flag in (0, 1) for flag in flags):
+        if declared is not None:
+            return declared, None
+        if not flags:
+            return None, "Scan type is unknown."
+        return None, (
+            "Scan type is unknown: the sampled frames do not say whether they are interlaced."
+        )
+    interlaced = flags.count(1)
+    if declared is None:
+        sampled = scan_type_from_frames(frames or [])
+        if sampled is None:
+            return None, (
+                "Scan type is unknown: sampled frames are a mix of interlaced and progressive."
+            )
+        return sampled, None
+    if declared == "progressive" and interlaced:
+        return None, (
+            "Scan type is unknown: the stream is declared progressive, but"
+            f" {interlaced} of {len(flags)} sampled frames are interlaced."
+        )
+    if declared == "interlaced" and not interlaced:
+        return None, (
+            "Scan type is unknown: the stream is declared interlaced, but"
+            f" all {len(flags)} sampled frames are progressive."
+        )
+    return declared, None
+
+
 def frame_probe_stream(data: object) -> int | None:
-    """Index of the primary stream when its scan type must come from decoded frames."""
+    """Index of the primary stream, whose first frames are sampled for its scan type."""
     stream = select_primary_stream(_list(_obj(data).get("streams")))
-    if stream is None or scan_type(stream) is not None:
+    if stream is None:
         return None
     index = _int(stream.get("index"))
     return index if index is not None and index >= 0 else None
+
+
+def duration_us(data: object) -> int | None:
+    """The file's duration: ``format.duration``, else the primary stream's."""
+    root = _obj(data)
+    duration = seconds_to_us(_obj(root.get("format")).get("duration"))
+    stream = select_primary_stream(_list(root.get("streams")))
+    if duration is None and stream is not None:
+        duration = seconds_to_us(stream.get("duration"))
+    return duration
+
+
+def frame_sample_intervals(data: object) -> str:
+    """ffprobe ``-read_intervals`` for the scan-type frame sample: ``FRAME_SAMPLE_PACKETS``
+    packets at each of ``FRAME_SAMPLE_POINTS``, or at the start only when the duration is
+    unknown. ffprobe's interval times are absolute, so they count from ``start_time``."""
+    start = f"%+#{FRAME_SAMPLE_PACKETS}"
+    duration = duration_us(data)
+    if not duration:
+        return start
+    try:
+        offset = Decimal(str(_obj(_obj(data).get("format")).get("start_time")))
+    except InvalidOperation:
+        offset = Decimal(0)
+    if not offset.is_finite():
+        offset = Decimal(0)
+    points = [start]
+    for point in FRAME_SAMPLE_POINTS:
+        if point > 0:
+            at = offset + Decimal(round_half_up(duration * point)) / 1_000_000
+            points.append(f"{at}%+#{FRAME_SAMPLE_PACKETS}")
+    return ",".join(points)
+
+
+def distinct_frames(frames: list[object]) -> list[object]:
+    """``frames`` without the ones repeated where sampled stretches overlap, by ``pts_time``;
+    frames without one are all kept."""
+    seen: set[str] = set()
+    kept: list[object] = []
+    for frame in frames:
+        pts = _obj(frame).get("pts_time")
+        if isinstance(pts, str) and pts != "N/A":
+            if pts in seen:
+                continue
+            seen.add(pts)
+        kept.append(frame)
+    return kept
 
 
 def container_name(format_name: object, path: Path) -> str | None:
@@ -248,7 +342,7 @@ def container_name(format_name: object, path: Path) -> str | None:
 
 def from_ffprobe(data: object, path: Path, frames: list[object] | None = None) -> Inspection:
     """Map ``-show_format -show_streams`` JSON; ``frames`` are the primary stream's sampled
-    frames, used only when its ``field_order`` gives no scan type."""
+    frames, checked against its declared ``field_order`` for the scan type."""
     root = _obj(data)
     fmt = _obj(root.get("format"))
     warnings: list[str] = []
@@ -261,15 +355,9 @@ def from_ffprobe(data: object, path: Path, frames: list[object] | None = None) -
         dims = display_dimensions(stream)
         if dims is None:
             warnings.append("Display dimensions could not be determined reliably.")
-        scan = scan_type(stream)
-        if scan is None and frames:
-            scan = scan_type_from_frames(frames)
-            if scan is None:
-                warnings.append(
-                    "Scan type is unknown: sampled frames are a mix of interlaced and progressive."
-                )
-        elif scan is None:
-            warnings.append("Scan type is unknown.")
+        scan, scan_warning = resolve_scan_type(stream, frames)
+        if scan_warning is not None:
+            warnings.append(scan_warning)
         primary = PrimaryVideo.model_validate(
             {
                 "video_codec": codec if isinstance(codec, str) and codec.strip() else None,
@@ -278,9 +366,7 @@ def from_ffprobe(data: object, path: Path, frames: list[object] | None = None) -
                 "scan_type": scan,
             }
         )
-    duration = seconds_to_us(fmt.get("duration"))
-    if duration is None and stream is not None:
-        duration = seconds_to_us(stream.get("duration"))
+    duration = duration_us(root)
     if duration is None:
         warnings.append("Duration is unknown.")
     bitrate = _int(fmt.get("bit_rate"))
@@ -321,26 +407,31 @@ def _run_ffprobe(executable: str, args: list[str], timeout: float) -> object:
         raise InspectionError("ffprobe returned unreadable output") from exc
 
 
-def _sample_frames(executable: str, path: Path, index: int, timeout: float) -> list[object]:
-    """Flags of the first decoded frames of one stream; empty when they cannot be read."""
-    try:
-        data = _run_ffprobe(
-            executable,
-            [
-                "-select_streams",
-                str(index),
-                "-read_intervals",
-                f"%+#{FRAME_SAMPLE_PACKETS}",
-                "-show_entries",
-                "frame=interlaced_frame",
-                "-i",
-                str(path),
-            ],
-            timeout,
-        )
-    except InspectionError:
-        return []
-    return _list(_obj(data).get("frames"))
+def _sample_frames(
+    executable: str, path: Path, index: int, intervals: str, timeout: float
+) -> list[object]:
+    """Flags of the frames of one stream decoded over ``intervals``; empty when they cannot be
+    read. A file ffprobe cannot seek in fails the whole run, so the start is read alone then."""
+    for read in dict.fromkeys([intervals, f"%+#{FRAME_SAMPLE_PACKETS}"]):
+        try:
+            data = _run_ffprobe(
+                executable,
+                [
+                    "-select_streams",
+                    str(index),
+                    "-read_intervals",
+                    read,
+                    "-show_entries",
+                    "frame=pts_time,interlaced_frame",
+                    "-i",
+                    str(path),
+                ],
+                timeout,
+            )
+        except InspectionError:
+            continue
+        return distinct_frames(_list(_obj(data).get("frames")))
+    return []
 
 
 def _tail_packets(
@@ -382,6 +473,11 @@ def _detections(
         packets = _tail_packets(executable, path, declared, timeout)
         if packets is None:
             return None  # The length checks could not run.
+    # Mixed interlacing is an issue only in a stream that declares no field order: a declared
+    # interlaced stream may code some frames whole, and a declared progressive one with
+    # interlaced frames already leaves the scan type unknown with a warning.
+    if stream is not None and scan_type(stream) is not None:
+        frames = None
     return tuple(probe_detections(data, index, declared, packets, frames))
 
 
@@ -392,7 +488,9 @@ def inspect(path: Path, ffprobe: str | None = None, timeout: float = 120.0) -> I
         raise InspectionError("ffprobe was not found; install FFmpeg or set its path")
     data = _run_ffprobe(executable, ["-show_format", "-show_streams", "-i", str(path)], timeout)
     index = frame_probe_stream(data)
-    frames = None if index is None else _sample_frames(executable, path, index, timeout)
+    frames = None
+    if index is not None:
+        frames = _sample_frames(executable, path, index, frame_sample_intervals(data), timeout)
     inspection = from_ffprobe(data, path, frames)
     return replace(
         inspection, detections=_detections(executable, path, data, inspection, frames, timeout)

@@ -67,6 +67,35 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           qt: "true"
+      # The tests that run real FFmpeg skip without ffmpeg and ffprobe on PATH, so install them
+      # here, where the collector's inspection and detection run on both OSes. Each version is
+      # pinned, so a new FFmpeg cannot change test results by itself, and both OSes run the same
+      # release; raise them together in a change of their own, with a run that shows the tests
+      # pass on it.
+      # Linux: Ubuntu 26.04's release archive, which keeps this version for the life of the
+      # release. ffmpeg needs its libraries only at a minimum version, so they are pinned too.
+      # An ubuntu-latest without this version fails here, which is the signal to update it.
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        env:
+          FFMPEG_VERSION: "7:8.0.1-3ubuntu2"
+        run: |
+          packages=()
+          for name in ffmpeg libavcodec62 libavdevice62 libavfilter11 libavformat62 libavutil60 \
+            libswresample6 libswscale9; do
+            packages+=("$name=$FFMPEG_VERSION")
+          done
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          ffprobe -version
+      # Windows: the Chocolatey community package, which keeps every published version.
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        env:
+          FFMPEG_VERSION: "8.0.1"
+        run: |
+          choco install ffmpeg --version "$env:FFMPEG_VERSION" --yes --no-progress
+          ffprobe -version
       # Pyrefly only checks the sys.platform branches of the OS it runs on, and the
       # collector has Windows-only code; the lint job covers Linux.
       - name: Pyrefly (Windows)
