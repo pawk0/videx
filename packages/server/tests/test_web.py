@@ -131,7 +131,7 @@ def test_catalog_pages_render(client: TestClient, api: Api, services: Services) 
     sign_in(client)
     for path in (
         "/videos",
-        "/videos?source_missing=true",
+        "/videos?clip=without_source",
         f"/videos/{video}",
         "/files",
         "/files?assessment=needs_upgrade",
@@ -1101,26 +1101,26 @@ def test_compare_queue_keeps_the_list_filters(client: TestClient, api: Api) -> N
         _compare_file(api, video, 2 * n + 2)
     sign_in(client)
 
-    queue = "queue=compare&amp;clip_classification=not_clip"
-    listing = client.get("/videos?files=to_compare&clip_classification=not_clip").text
+    queue = "queue=compare&amp;clip=not_clip"
+    listing = client.get("/videos?files=to_compare&clip=not_clip").text
     assert f'href="/videos/{full}?{queue}"' in listing
     assert f"/videos/{clip}?" not in listing
 
-    page = client.get(f"/videos/{full}?queue=compare&clip_classification=not_clip").text
+    page = client.get(f"/videos/{full}?queue=compare&clip=not_clip").text
     assert "Files to compare · 2 left" in page
     assert f'href="/videos/{other}?{queue}">Skip' in page
-    assert 'href="/videos?clip_classification=not_clip&amp;files=to_compare">Back to list' in page
+    assert 'href="/videos?clip=not_clip&amp;files=to_compare">Back to list' in page
     # Decisions come back to the same filtered queue.
     assert f'value="/videos/{full}?{queue}&amp;advance=1"' in page
     # The last video of the filtered list ends the queue, though the clip still waits.
-    last = client.get(f"/videos/{other}?queue=compare&clip_classification=not_clip").text
+    last = client.get(f"/videos/{other}?queue=compare&clip=not_clip").text
     assert "End of the list" in last
 
-    clips = client.get(f"/videos/{clip}?queue=compare&source_missing=true").text
+    clips = client.get(f"/videos/{clip}?queue=compare&clip=without_source").text
     assert "Files to compare · 1 left" in clips
-    assert "Back to list" in clips and "source_missing=true" in clips
-    # An unknown classification is ignored rather than matching nothing.
-    assert "· 3 left" in client.get(f"/videos/{clip}?queue=compare&clip_classification=x").text
+    assert "Back to list" in clips and "clip=without_source" in clips
+    # An unknown clip filter is ignored rather than matching nothing.
+    assert "· 3 left" in client.get(f"/videos/{clip}?queue=compare&clip=x").text
 
 
 def test_compare_list_ranks_easy_calls_first(client: TestClient, api: Api) -> None:

@@ -491,6 +491,11 @@ class UnidentifiedQueue:
         return browse.unidentified_queue(session, item_id, self.listing, self.filters)
 
 
+def _clip_param(value: str | None) -> str | None:
+    """The video list's ``clip`` filter, or ``None`` for anything unknown."""
+    return value if value in browse.CLIP_FILTERS else None
+
+
 @dataclass(frozen=True, slots=True)
 class CompareQueue:
     """Videos with files to compare: once a video has none left, it moves on to the next."""
@@ -498,21 +503,14 @@ class CompareQueue:
     NAME: ClassVar[str] = "compare"
     listing: browse.Listing
     text: str | None
-    clip_classification: str | None = None
-    source_missing: bool = False
+    clip: str | None = None
 
     @classmethod
     def parse(cls, get: Callable[[str], str | None]) -> Self | None:
         if get("queue") != cls.NAME:
             return None
         listing = browse.Listing.parse(browse.VIDEO_SORTS, get("sort"), get("dir"), None, None)
-        classification = get("clip_classification")
-        return cls(
-            listing,
-            get("q") or None,
-            classification if classification in CLIP_CLASSIFICATIONS else None,
-            get("source_missing") == "true",
-        )
+        return cls(listing, get("q") or None, _clip_param(get("clip")))
 
     @property
     def params(self) -> dict[str, object]:
@@ -520,8 +518,7 @@ class CompareQueue:
         return {
             "queue": self.NAME,
             "q": self.text,
-            "clip_classification": self.clip_classification,
-            "source_missing": "true" if self.source_missing else None,
+            "clip": self.clip,
             "sort": None if self.listing.sort == "id" else self.listing.sort,
             "dir": "desc" if self.listing.descending else None,
         }
@@ -534,8 +531,7 @@ class CompareQueue:
             item_id,
             self.listing,
             self.text,
-            self.clip_classification,
-            self.source_missing or None,
+            self.clip,
             anchor,
         )
 
@@ -565,10 +561,7 @@ async def videos_page(request: Request) -> Response:
     user = await run_in_threadpool(require_user, request)
     params = request.query_params
     text = params.get("q") or None
-    classification = params.get("clip_classification") or None
-    if classification not in (None, *CLIP_CLASSIFICATIONS):
-        classification = None
-    missing = params.get("source_missing") == "true" or None
+    clip = _clip_param(params.get("clip"))
     file_filter = params.get("files") or None
     if file_filter not in browse.VIDEO_FILE_FILTERS:
         file_filter = None
@@ -594,8 +587,7 @@ async def videos_page(request: Request) -> Response:
             session,
             listing,
             text=text,
-            clip_classification=classification,
-            source_missing=missing,
+            clip=clip,
             file_filter=file_filter,
         )
         ids = [v.id for v in page.items]
@@ -606,8 +598,7 @@ async def videos_page(request: Request) -> Response:
     result, counts, gaps, sizes = await read(request, load)
     filters: dict[str, object] = {
         "q": text,
-        "clip_classification": classification,
-        "source_missing": "true" if missing else None,
+        "clip": clip,
         "files": file_filter,
     }
     return render(
@@ -620,15 +611,14 @@ async def videos_page(request: Request) -> Response:
             "listing": listing,
             "params": _listing_params(listing, filters),
             "q": text,
-            "clip_classification": classification,
-            "source_missing": missing,
+            "clip": clip,
+            "clip_filters": browse.CLIP_FILTERS,
+            "without_source": browse.WITHOUT_SOURCE,
             "file_filter": file_filter,
             "file_filters": browse.VIDEO_FILE_FILTERS,
             "gaps": gaps,
             "unreviewed_sizes": sizes,
-            "queue": CompareQueue(listing, text, classification, bool(missing)).params
-            if comparing
-            else None,
+            "queue": CompareQueue(listing, text, clip).params if comparing else None,
         },
     )
 

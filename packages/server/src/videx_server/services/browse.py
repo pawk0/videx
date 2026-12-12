@@ -180,11 +180,29 @@ _TO_COMPARE = and_(
 VIDEO_FILE_FILTERS: dict[str, str] = {
     "none": "Without files",
     "any": "With files",
-    "no_accepted": "No kept file",
+    "no_accepted": "Has files, none accepted",
     "needs_upgrade": "Has a file needing upgrade",
     "unreviewed": "Has an unreviewed file",
-    "to_compare": "Files to compare",
+    "to_compare": "Has files to compare",
 }
+
+# The video list's clip filter, with its labels: a clip classification, or clips whose source
+# video is not recorded.
+WITHOUT_SOURCE = "without_source"
+CLIP_FILTERS: dict[str, str] = {
+    "clip": "Clip: Yes",
+    WITHOUT_SOURCE: "Clip: Yes, without a known source",
+    "not_clip": "Clip: No",
+    "unknown": "Clip: Unknown",
+}
+
+
+def _filter_clip[*Ts](stmt: Select[*Ts], text: str | None, clip: str | None) -> Select[*Ts]:
+    """The video list's search and clip filter."""
+    if clip == WITHOUT_SOURCE:
+        return filter_videos(stmt, text, None, source_missing=True)
+    return filter_videos(stmt, text, clip, None)
+
 
 _ORIGIN_FILE_COUNT = (
     select(func.count(FileOrigin.file_id))
@@ -445,8 +463,7 @@ def compare_queue(
     video_id: int,
     listing: Listing,
     text: str | None = None,
-    clip_classification: str | None = None,
-    source_missing: bool | None = None,
+    clip: str | None = None,
     anchor: Anchor | None = None,
 ) -> QueuePosition:
     """The neighbours of ``video_id`` among videos with files to compare, sorted and filtered.
@@ -455,9 +472,9 @@ def compare_queue(
     one visits the videos that list showed. With an ``anchor``, ``video_id`` sorts by that
     value rather than its current one.
     """
-    stmt = filter_videos(
-        select(Video.id, _TO_COMPARE), text, clip_classification, source_missing
-    ).where(or_(_TO_COMPARE, Video.id == video_id))
+    stmt = _filter_clip(select(Video.id, _TO_COMPARE), text, clip).where(
+        or_(_TO_COMPARE, Video.id == video_id)
+    )
     column = VIDEO_SORTS[listing.sort]
     if anchor is not None:
         held = null() if anchor.value is None else literal(anchor.value)
@@ -471,11 +488,10 @@ def browse_videos(
     listing: Listing,
     *,
     text: str | None = None,
-    clip_classification: str | None = None,
-    source_missing: bool | None = None,
+    clip: str | None = None,
     file_filter: str | None = None,
 ) -> BrowsePage[r.VideoSummary]:
-    stmt = filter_videos(select(Video), text, clip_classification, source_missing)
+    stmt = _filter_clip(select(Video), text, clip)
     stmt = _filter_video_files(stmt, file_filter)
     rows, total, page = _browse(session, stmt, listing, VIDEO_SORTS[listing.sort], Video.id)
     return BrowsePage([s.video_summary(v) for v in rows], total, page, listing.per_page)

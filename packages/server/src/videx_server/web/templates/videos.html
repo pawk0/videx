@@ -2,18 +2,17 @@
 {% from "macros.html" import hidden, sort_th, pager, per_page_select, picker, assessment_summary with context %}
 {% block title %}Videos{% endblock %}
 {% block content %}
-<h1>{% if source_missing %}Clips without a known source{% else %}Videos{% endif %}</h1>
+<h1>{% if clip == without_source %}Clips without a known source{% else %}Videos{% endif %}</h1>
 <form method="get" action="/videos" class="filters">
   <input type="search" name="q" value="{{ q or '' }}" placeholder="Search names">
-  <select name="clip_classification">
-    <option value="">Any classification</option>
-    {% for c in CLIP_CLASSIFICATIONS %}<option value="{{ c }}" {% if c == clip_classification %}selected{% endif %}>{{ c }}</option>{% endfor %}
+  <select name="clip" aria-label="Clip">
+    <option value="">Clip: Any</option>
+    {% for key, label in clip_filters.items() %}<option value="{{ key }}" {% if key == clip %}selected{% endif %}>{{ label }}</option>{% endfor %}
   </select>
   <select name="files" aria-label="Files">
-    <option value="">Any files</option>
+    <option value="">Files: Any</option>
     {% for key, label in file_filters.items() %}<option value="{{ key }}" {% if key == file_filter %}selected{% endif %}>{{ label }}</option>{% endfor %}
   </select>
-  <label class="check"><input type="checkbox" name="source_missing" value="true" {% if source_missing %}checked{% endif %}> Clips without source</label>
   {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
   {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
   {{ per_page_select(listing) }}
