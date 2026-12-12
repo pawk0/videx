@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, cast, override
 
+import httpx
 from pydantic import ValidationError
 from PySide6.QtCore import (
     QByteArray,
@@ -69,7 +70,7 @@ from videx_collector.batch import (
     retry,
 )
 from videx_collector.cache import HashCache
-from videx_collector.client import VidexClient
+from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.collecting import (
     VIDEO_EXTENSIONS,
     CollectedFile,
@@ -144,6 +145,42 @@ VIEWER_PLACE_MS = 50  # How often to look for a new viewer's window, so it moves
 VIEWER_FOLLOW_MS = 500  # How often to note where a viewer's window is.
 # Results that arrive together (a whole group of saves) are drawn together, at most this often.
 ROW_REDRAW_MS = 100
+# How often the main window asks the server whether it is reachable, and how long it waits.
+SERVER_CHECK_MS = 60_000
+SERVER_CHECK_TIMEOUT = httpx.Timeout(5.0)
+
+
+type ConnectionState = Literal["connected", "rejected", "failing", "unreachable"]
+# The mark and words beside the server's address, by what the last check found.
+CONNECTION_LABELS: dict[ConnectionState, tuple[str, str]] = {
+    "connected": ("#2e9d44", "Connected"),
+    "rejected": ("#d08a00", "Reachable, API key rejected"),
+    "failing": ("#d08a00", "Reachable, but answering with errors"),
+    "unreachable": ("#d0453a", "Not reachable"),
+}
+
+
+@dataclass(frozen=True)
+class Connection:
+    """What one check of the server found; ``detail`` goes in the tooltip."""
+
+    state: ConnectionState
+    detail: str
+
+
+def check_connection(client: VidexClient) -> Connection:
+    """Ask for ``/server-info``: it needs the API key, so success also proves the key works."""
+    try:
+        info = client.server_info()
+    except ApiError as exc:
+        if exc.status == 401:
+            return Connection("rejected", "The server does not accept the API key in Settings.")
+        return Connection("failing", f"The server answered {exc.status}: {exc.message}")
+    except UncertainOutcome as exc:
+        return Connection("unreachable", str(exc))
+    except ValidationError:
+        return Connection("failing", "The server's answer was not what this collector expects.")
+    return Connection("connected", f"Server time {info.server_time}.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,6 +424,14 @@ class MainWindow(QMainWindow):
         self.redraw_timer.timeout.connect(self._redraw_changed)
 
         self.server_label = QLabel()
+        self.connection_label = QLabel()
+        self.connection_label.setTextFormat(Qt.TextFormat.RichText)
+        # The settings the running check uses; None while none is running.
+        self.checking: tuple[str, str] | None = None
+        self.connection: Connection | None = None
+        self.server_timer = QTimer(self)
+        self.server_timer.setInterval(SERVER_CHECK_MS)
+        self.server_timer.timeout.connect(self.check_server)
         settings_button = QPushButton("Settings…")
         settings_button.clicked.connect(self.open_settings)
         self.add_files_button = QPushButton("Add files…")
@@ -515,7 +560,8 @@ class MainWindow(QMainWindow):
         self.stop_lookup_button.clicked.connect(self.stop_lookup)
 
         top = QHBoxLayout()
-        top.addWidget(self.server_label, 1)
+        top.addWidget(self.server_label)
+        top.addWidget(self.connection_label, 1)
         top.addWidget(settings_button)
         selection = QHBoxLayout()
         for widget in (
@@ -566,6 +612,8 @@ class MainWindow(QMainWindow):
         if not (isinstance(geometry, QByteArray) and self.restoreGeometry(geometry)):
             self.resize(1100, 620)
         self._update_server_label()
+        self.check_server()
+        self.server_timer.start()
 
     @property
     def items(self) -> list[CollectedFile]:
@@ -646,6 +694,57 @@ class MainWindow(QMainWindow):
         )
         self.server_label.setText(f"Server: {self.server_url or 'not configured'} · {key}")
 
+    def _server_settings(self) -> tuple[str, str] | None:
+        key = self.keys.load()
+        return (self.server_url, key) if self.server_url and key else None
+
+    def check_server(self) -> None:
+        """Ask the server, in the background, whether it can be reached with these settings."""
+        wanted = self._server_settings()
+        if wanted is None:
+            self.connection = None
+            self.connection_label.setText("")
+            self.connection_label.setToolTip("")
+            return
+        if self.connection is None:
+            self.connection_label.setText("· Checking the server…")
+            self.connection_label.setToolTip("")
+        if self.checking is not None:
+            return  # The running check asks again if the settings changed meanwhile.
+        try:
+            client = VidexClient(*wanted, timeout=SERVER_CHECK_TIMEOUT)
+        except ValueError as exc:
+            self._show_connection(Connection("unreachable", str(exc)))
+            return
+        self.checking = wanted
+
+        def work(_: tasks.Report) -> Connection:
+            with client:
+                return check_connection(client)
+
+        def finished(found: Connection) -> None:
+            checked, self.checking = self.checking, None
+            if checked != self._server_settings():  # Settings changed meanwhile: ask again.
+                self.connection = None
+                self.check_server()
+                return
+            self._show_connection(found)
+
+        def failed(error: str) -> None:
+            self.checking = None
+            self._show_connection(Connection("failing", error))
+
+        _ = tasks.start(work, finished, failed)
+
+    def _show_connection(self, found: Connection) -> None:
+        self.connection = found
+        color, words = CONNECTION_LABELS[found.state]
+        self.connection_label.setText(f'· <span style="color:{color}">●</span> {words}')
+        self.connection_label.setToolTip(
+            f"{found.detail}\nChecked at {time.strftime('%H:%M:%S')}; checked again every "
+            f"{SERVER_CHECK_MS // 1000} s and after Settings are saved."
+        )
+
     def open_settings(self) -> None:
         dialog = SettingsDialog(
             self, self.server_url, self.ffprobe or "", self.keys, self.compare_settings
@@ -655,6 +754,8 @@ class MainWindow(QMainWindow):
             self.settings.setValue("ffprobe", dialog.ffprobe.text().strip())
             self.save_compare_settings(dialog.compare_settings())
         self._update_server_label()
+        self.connection = None  # Show "Checking" until the new settings have been tried.
+        self.check_server()
 
     def client(self) -> VidexClient | None:
         key = self.keys.load()
@@ -689,6 +790,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._drop_lookup()
+        self.server_timer.stop()
         self.viewer_timer.stop()
         self.viewer_windows.stop()
         for viewer in self.viewers:

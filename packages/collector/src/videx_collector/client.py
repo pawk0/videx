@@ -93,10 +93,16 @@ type PreviewOutcome = PreviewEnvelope | ApiError | UncertainOutcome
 
 
 class VidexClient:
-    def __init__(self, base_url: str, api_key: str, http: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        http: httpx.Client | None = None,
+        timeout: httpx.Timeout = DEFAULT_TIMEOUT,
+    ) -> None:
         self.base_url = normalize_base_url(base_url)
         self._key = api_key
-        self._http = http or httpx.Client(timeout=DEFAULT_TIMEOUT)
+        self._http = http or httpx.Client(timeout=timeout)
 
     def close(self) -> None:
         self._http.close()

@@ -121,3 +121,14 @@ FFmpeg's `blockdetect` and `blurdetect` give too many false alarms to flag files
 check that both are null or both are set, and keeping only `file_detections` as a separate
 table. That needs a migration that rebuilds `files`, and it saves the extra query per batch of
 files and the join in the `detection` filter.
+
+## Show the server's version in the collector
+
+The collector's main window says whether the server is reachable (`check_connection` in
+`ui/main_window.py`, which asks for `/server-info`) but not which version the server runs. Add a
+`server_version` field to `ServerInfo` and show it in the connection tooltip and the Settings
+dialog's Test connection result. `Contract` rejects unknown fields, so a collector built before
+the field would treat a newer server's answer as invalid ("answering with errors"). Parse
+`ServerInfo` leniently in the collector first (or make the new field optional and ship the
+collector change one release ahead of the server), as docs/API.md already promises that clients
+may ignore unknown response fields within v1.

@@ -42,6 +42,7 @@ from videx_collector.renaming import (
 )
 from videx_collector.ui import tasks
 from videx_collector.ui.text import notes_line
+from videx_collector.version import collector_version
 from videx_contracts.api.previews import Conflict, Resolution
 from videx_contracts.api.resources import ServerInfo
 
@@ -100,7 +101,13 @@ class SettingsDialog(QDialog):
         row.addWidget(self.test_result, 1)
         layout.addLayout(row)
         layout.addWidget(comparing)
-        layout.addWidget(buttons)
+        bottom = QHBoxLayout()
+        self.version = QLabel(f"Videx Collector {collector_version()}")
+        self.version.setEnabled(False)  # Drawn in the theme's muted text color.
+        bottom.addWidget(self.version)
+        bottom.addStretch(1)
+        bottom.addWidget(buttons)
+        layout.addLayout(bottom)
 
     def _compare_group(self, compare: CompareSettings) -> QGroupBox:
         """Viewer, library folders, and catalog links (docs/DESIGN.md "Comparing local copies")."""

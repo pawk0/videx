@@ -2,9 +2,11 @@ import gc
 import threading
 import weakref
 from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, cast
 
+import httpx
 import pytest
 from keyring.backends.fail import Keyring
 from PySide6.QtCore import QSettings, Qt
@@ -33,6 +35,7 @@ from videx_collector.ui.dialogs import (
 from videx_collector.ui.main_window import (
     VIDEO_FILE_FILTER,
     MainWindow,
+    check_connection,
     first_few,
     format_bytes,
     format_duration,
@@ -75,6 +78,91 @@ def test_settings_dialog_shows_saved_key_masked() -> None:
     dialog = SettingsDialog(None, "http://127.0.0.1:8000/", "", keys)
     assert dialog.key.text() == "s" * 40
     assert dialog.key.echoMode() == QLineEdit.EchoMode.Password
+
+
+def test_settings_dialog_shows_the_collector_version() -> None:
+    dialog = SettingsDialog(None, "", "", KeyStore(backend=Keyring()))
+    assert dialog.version.text() == f"Videx Collector {version('videx-collector')}"
+
+
+SERVER_INFO = {
+    "api_version": "1",
+    "server_time": "2026-11-14T12:00:00.000000Z",
+    "hash_algorithms": ["blake3"],
+    "preview_ttl_seconds": 1800,
+    "receipt_retention": "indefinite",
+}
+
+
+def answering(status: int, body: object) -> httpx.Client:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/server-info"
+        return httpx.Response(status, json=body)
+
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+def unreachable() -> httpx.Client:
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+def error(code: str) -> dict[str, object]:
+    body: dict[str, object] = {"code": code, "message": "No.", "details": {}, "retryable": False}
+    return {"error": body, "request_id": "r1"}
+
+
+@pytest.mark.parametrize(
+    ("http", "state"),
+    [
+        (lambda: answering(200, SERVER_INFO), "connected"),
+        (lambda: answering(401, error("invalid_credentials")), "rejected"),
+        (lambda: answering(500, error("internal_error")), "failing"),
+        (lambda: answering(200, {"unexpected": True}), "failing"),
+        (unreachable, "unreachable"),
+    ],
+)
+def test_server_checks_tell_reachable_from_rejected_and_unreachable(http: Any, state: str) -> None:
+    with VidexClient("http://videx.test", "k" * 40, http=http()) as client:
+        assert check_connection(client).state == state
+
+
+def test_main_window_shows_whether_the_server_is_reachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = [200]
+    asked: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        status = answers[0]
+        body = SERVER_INFO if status == 200 else error("invalid_credentials")
+        return httpx.Response(status, json=body)
+
+    def fake_client(url: str, key: str, timeout: httpx.Timeout) -> VidexClient:
+        del timeout
+        http = httpx.Client(transport=httpx.MockTransport(handle))
+        return VidexClient(url, key, http=http)
+
+    monkeypatch.setattr(main_window, "VidexClient", fake_client)
+    window = make_window(tmp_path)
+    assert window.connection_label.text() == ""  # Not configured: nothing to check.
+    assert asked == []
+    window.settings.setValue("server_url", "http://videx.test")
+    _ = window.keys.save("k" * 40)
+    window.check_server()
+    assert "Checking" in window.connection_label.text()
+    wait_until(lambda: window.connection is not None)
+    assert "Connected" in window.connection_label.text()
+    assert "Server time" in window.connection_label.toolTip()
+    assert asked == ["http://videx.test/api/v1/server-info"]
+
+    answers[0] = 401
+    window.check_server()
+    wait_until(lambda: window.checking is None)
+    assert "API key rejected" in window.connection_label.text()
 
 
 def test_background_task_results_reach_the_ui_after_garbage_collection() -> None:

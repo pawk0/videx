@@ -28,6 +28,7 @@ header.top { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; pad
 header.top nav { display: flex; flex-wrap: wrap; gap: .8rem; flex: 1; }
 .brand { font-weight: 700; text-decoration: none; color: var(--fg); }
 main { max-width: 1200px; margin: 0 auto; padding: 1rem; }
+footer.site { max-width: 1200px; margin: 1rem auto 0; padding: .6rem 1rem 1.2rem; border-top: 1px solid var(--line); font-size: .8rem; }
 h1 { font-size: 1.5rem; margin: .5rem 0 1rem; }
 h2 { font-size: 1.15rem; margin: 1.6rem 0 .5rem; }
 h3 { font-size: 1rem; margin: 1rem 0 .3rem; }

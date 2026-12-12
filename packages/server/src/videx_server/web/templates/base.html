@@ -33,5 +33,8 @@
   <main>
     {% block content %}{% endblock %}
   </main>
+  {% if user %}
+  <footer class="site muted">Videx server {{ server_version() }}</footer>
+  {% endif %}
 </body>
 </html>
