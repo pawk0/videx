@@ -117,6 +117,27 @@ def test_file_list_shows_and_filters_by_issue(client: TestClient, api: Api) -> N
     assert f'href="/files/{silent}"' in page
 
 
+def test_file_list_filters_by_any_issue(client: TestClient, api: Api) -> None:
+    silent = collect(api, HASH_A, SILENT)
+    clean = collect(api, HASH_B)
+    sign_in(client)
+    page = client.get("/files", params={"issue": "any"}).text
+    assert f'href="/files/{silent}"' in page
+    assert f'href="/files/{clean}"' not in page
+    assert '<option value="any" selected>' in page
+    # A dismissed issue no longer counts.
+    file = api.file(silent)
+    api.mutate(
+        "POST",
+        f"/files/{silent}/detection-dismissals",
+        expected_revision=file["revision"],
+        code="audio_missing",
+        dismissed=True,
+    )
+    page = client.get("/files", params={"issue": "any"}).text
+    assert f'href="/files/{silent}"' not in page
+
+
 def test_compare_panel_shows_detected_issues(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="Issues")["video_id"]
     kept = collect(api, HASH_A)

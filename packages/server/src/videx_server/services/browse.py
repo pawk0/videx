@@ -286,6 +286,7 @@ def browse_files(
     assessment: str | None = None,
     provisional: bool | None = None,
     detection: str | None = None,
+    detected: bool | None = None,
 ) -> BrowsePage[r.FileSummary]:
     stmt = filter_files(
         select(File),
@@ -295,6 +296,7 @@ def browse_files(
         assessment=assessment,
         provisional=provisional,
         detection=detection,
+        detected=detected,
     )
     rows, total, page = _browse(session, stmt, listing, FILE_SORTS[listing.sort], File.id)
     return BrowsePage([s.file_summary(f) for f in rows], total, page, listing.per_page)
