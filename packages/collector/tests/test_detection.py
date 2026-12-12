@@ -1,6 +1,7 @@
 """Detected issues in the collector (docs/DESIGN.md "Detected issues")."""
 
 import dataclasses
+import json
 import os
 import sqlite3
 import subprocess
@@ -466,7 +467,7 @@ def test_continuity_breaks_need_a_gap_or_a_failed_timestamp_scan() -> None:
 def test_checks_on_real_files(tmp_path: Path) -> None:
     def make(name: str, audio_seconds: int | None) -> Path:
         path = tmp_path / name
-        args = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i"]
+        args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"]
         args.append("testsrc=size=160x120:rate=25:duration=12")
         if audio_seconds is not None:
             args += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={audio_seconds}"]
@@ -476,18 +477,50 @@ def test_checks_on_real_files(tmp_path: Path) -> None:
         subprocess.run([*args, str(path)], check=True)
         return path
 
-    def found(path: Path) -> list[str]:
+    def check(path: Path, expected: list[str]) -> None:
         result = inspect(path)
         assert result.detections is not None
-        return codes(list(result.detections))
+        found = list(result.detections)
+        assert codes(found) == expected, explain(path, found)
 
     full = make("full.mkv", 12)
-    assert found(full) == []
+    check(full, [])
     cut = tmp_path / "cut.mkv"
     cut.write_bytes(full.read_bytes()[: full.stat().st_size * 6 // 10])
-    assert found(cut) == ["truncated"]
-    assert found(make("silent.mp4", None)) == ["audio_missing"]
-    assert found(make("short-audio.mkv", 5)) == ["audio_video_length_mismatch"]
+    check(cut, ["truncated"])
+    check(make("silent.mp4", None), ["audio_missing"])
+    check(make("short-audio.mkv", 5), ["audio_video_length_mismatch"])
+
+
+def explain(path: Path, found: Sequence[DetectionInput]) -> str:
+    """The failure message of a check on a real file: what it found, what a second inspection
+    finds, and what ffprobe reads in the whole file now, so that a failure that does not repeat
+    still shows whether the file or the read of it was wrong."""
+    again = inspect(path).detections
+    entries = (
+        "format=duration,start_time:stream=index,codec_type:stream_tags=DURATION"
+        ":packet=stream_index,pts_time,duration_time,pos"
+    )
+    args = ["ffprobe", "-v", "error", "-print_format", "json", "-show_entries", entries, str(path)]
+    probe = subprocess.run(args, capture_output=True, text=True, check=False)
+    try:
+        data = json.loads(probe.stdout)
+    except ValueError:
+        data = {}
+    packets: dict[object, list[object]] = {}
+    for packet in data.get("packets", []):
+        packets.setdefault(packet.get("stream_index"), []).append(packet)
+    lines = [
+        f"{path.name}, {path.stat().st_size} bytes",
+        f"found: {[(d.code, d.details) for d in found]}",
+        f"inspected again: {None if again is None else [(d.code, d.details) for d in again]}",
+        f"ffprobe exit {probe.returncode}, stderr: {probe.stderr.strip()!r}",
+        f"format: {data.get('format')}",
+        f"streams: {data.get('streams')}",
+    ]
+    for index, listed in sorted(packets.items(), key=str):
+        lines.append(f"stream {index}: {len(listed)} packets, last {listed[-3:]}")
+    return "\n".join(lines)
 
 
 def segmented(tmp_path: Path) -> Path:
