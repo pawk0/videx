@@ -1,4 +1,5 @@
-"""Main collector window: select files, collect, review, rename, trash rejected files."""
+"""Main collector window: select files, collect, review, rename, trash rejected files and
+duplicate copies."""
 
 import json
 import os
@@ -86,7 +87,15 @@ from videx_collector.credentials import KeyStore
 from videx_collector.links import CompareRequest, PlayRequest, parse_link
 from videx_collector.locating import Candidate, Located, locate
 from videx_collector.renaming import RenameItem
-from videx_collector.trashing import RejectedCheck, Trash, Trashed, find_rejected, trash_all
+from videx_collector.trashing import (
+    Duplicate,
+    RejectedCheck,
+    Trash,
+    Trashed,
+    find_rejected,
+    trash_all,
+    trash_duplicates,
+)
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
 from videx_collector.ui.text import notes_line, notes_lines
@@ -439,6 +448,14 @@ class MainWindow(QMainWindow):
             f"rejected to the {TRASH_NAME}. The catalog keeps their records."
         )
         self.trash_button.clicked.connect(self.trash_rejected)
+        self.duplicates_button = QPushButton("Trash duplicates…")
+        self.duplicates_button.setToolTip(
+            f"Move collected files whose exact bytes another collected file in the list has to "
+            f"the {TRASH_NAME}, keeping one copy of each. With files selected, only those are "
+            "moved, and an identical file that is not selected is the one kept. The catalog "
+            "keeps every name and origin they were collected with."
+        )
+        self.duplicates_button.clicked.connect(self.trash_duplicates)
         self.refresh_button = QPushButton("Refresh status")
         self.refresh_button.setToolTip(
             "Ask the catalog again about collected files, without reading them again."
@@ -524,6 +541,7 @@ class MainWindow(QMainWindow):
             self.rename_button,
             self.restore_button,
             self.trash_button,
+            self.duplicates_button,
             self.refresh_button,
             self.open_button,
         ):
@@ -888,6 +906,10 @@ class MainWindow(QMainWindow):
         trash = menu.addAction(f"Move to {TRASH_NAME} if rejected…")
         trash.setEnabled(not self.running and any(i.saved_record for i in selected))
         trash.triggered.connect(self.trash_rejected)
+        duplicates = menu.addAction(f"Move to {TRASH_NAME} if duplicate…")
+        duplicates.setEnabled(not self.running and any(i.saved_record for i in selected))
+        duplicates.setToolTip("Move the selected files that another listed file duplicates.")
+        duplicates.triggered.connect(self.trash_duplicates)
         menu.addSeparator()
         self.remove_action.setEnabled(not self.running)
         menu.addAction(self.remove_action)
@@ -917,6 +939,7 @@ class MainWindow(QMainWindow):
             self.rename_button,
             self.restore_button,
             self.trash_button,
+            self.duplicates_button,
             self.refresh_button,
             self.origin_kind,
             self.origin_value,
@@ -1243,7 +1266,15 @@ class MainWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             self.status.setText("Nothing moved.")
             return
-        rejected, trash, total = check.rejected, self.trash, len(check.rejected)
+        rejected, trash = check.rejected, self.trash
+        self._move_to_trash(
+            len(rejected), "rejected file(s)", lambda emit: trash_all(rejected, trash, emit)
+        )
+
+    def _move_to_trash(
+        self, total: int, what: str, work: Callable[[tasks.Report], Trashed]
+    ) -> None:
+        """Run ``work``, which moves ``total`` confirmed files, and drop the moved rows."""
         self.status.setText(f"Moving {total} file(s) to the {TRASH_NAME}…")
 
         def progress(value: object) -> None:
@@ -1255,7 +1286,7 @@ class MainWindow(QMainWindow):
             self._busy(False)
             self.batch.drop_paths(result.moved)
             self.refresh_table()
-            message = f"Moved {len(result.moved)} rejected file(s) to the {TRASH_NAME}."
+            message = f"Moved {len(result.moved)} {what} to the {TRASH_NAME}."
             if result.problems:
                 message += f" Not moved: {first_few(result.problems)}"
             self.status.setText(message)
@@ -1267,7 +1298,53 @@ class MainWindow(QMainWindow):
 
         # Moving needs no catalog client; once confirmed, every file is moved.
         self._busy(True)
-        tasks.start(lambda emit: trash_all(rejected, trash, emit), finished, failed, progress)
+        tasks.start(work, finished, failed, progress)
+
+    # ------------------------------------------------------------ trashing duplicate copies
+
+    def trash_duplicates(self) -> None:
+        """Move collected copies of files listed more than once to the system trash, keeping
+        one of each, after confirmation (docs/DESIGN.md "Removing duplicate copies")."""
+        if self.running:
+            return
+        selected = self.selected_items()
+        if not self.batch.saved_files(selected):
+            QMessageBox.information(
+                self, "Videx", "Collect files first; only saved files can be checked."
+            )
+            return
+        check = self.batch.duplicates(selected)
+        notes: list[str] = []
+        if check.linked:
+            notes.append(
+                f"{check.linked} hard link(s) to a kept copy take no extra space and stay."
+            )
+        if not check.duplicates:
+            where = "selected" if selected else "collected"
+            self.status.setText(" ".join([f"No duplicates among the {where} files.", *notes]))
+            return
+        duplicates = check.duplicates
+        lines = [duplicate_line(d) for d in duplicates[:CONFIRM_LIST_LIMIT]]
+        if len(duplicates) > CONFIRM_LIST_LIMIT:
+            lines.append(f"… and {len(duplicates) - CONFIRM_LIST_LIMIT} more")
+        answer = QMessageBox.question(
+            self,
+            "Videx",
+            f"Move {len(duplicates)} duplicate file(s) to the {TRASH_NAME}? Each has exactly "
+            "the same bytes as the file it is kept with.\n\n"
+            + "\n".join(lines)
+            + "\n\nThe catalog keeps every name and origin they were collected with. "
+            + " ".join(notes),
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self.status.setText("Nothing moved.")
+            return
+        trash = self.trash
+        self._move_to_trash(
+            len(duplicates),
+            "duplicate file(s)",
+            lambda emit: trash_duplicates(duplicates, trash, emit),
+        )
 
     # ------------------------------------------------------------ catalog links
 
@@ -1568,6 +1645,15 @@ class MainWindow(QMainWindow):
                 return None
             return path, f"#{result.file_id} is a file you selected with a different size."
         return path, f"#{result.file_id} is a file you selected, not confirmed by hash."
+
+
+def duplicate_line(duplicate: Duplicate) -> str:
+    """A confirmation line: the copy to trash and the one kept, by full path when their names
+    alone would not tell them apart."""
+    item, kept = duplicate.item.path, duplicate.kept.path
+    if item.name == kept.name:
+        return f"{item}  (kept: {kept})"
+    return f"{item.name}  (kept: {kept.name})"
 
 
 def _match_note(file_id: int, candidate: Candidate) -> str:

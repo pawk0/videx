@@ -27,6 +27,7 @@ from videx_collector.collecting import (
 )
 from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import RenameItem
+from videx_collector.trashing import DuplicateCheck, find_duplicates
 from videx_contracts.api.previews import CollectionOrigin, Resolution
 from videx_contracts.api.resources import IdentificationRequest, IdentificationResult
 from videx_contracts.common import MAX_BATCH_ITEMS, Fingerprint
@@ -306,6 +307,12 @@ class Batch:
         return [
             record for item in selection or self.items if (record := item.saved_record) is not None
         ]
+
+    def duplicates(self, selection: list[CollectedFile]) -> DuplicateCheck:
+        """Saved copies among the selection (all files when nothing is selected) whose bytes
+        another saved file in the list has too, and the copy that stays for each."""
+        chosen = {item.path for item in selection} if selection else None
+        return find_duplicates(self.saved_files([]), chosen)
 
     # ------------------------------------------------------------ summaries
 
