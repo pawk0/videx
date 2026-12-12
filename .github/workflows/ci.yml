@@ -69,8 +69,9 @@ jobs:
           qt: "true"
       # The tests that run real FFmpeg skip without ffmpeg and ffprobe on PATH, so install them
       # here, where the collector's inspection and detection run on both OSes. Each version is
-      # pinned, so a new FFmpeg cannot change test results by itself; raise one in a change of
-      # its own, with a run that shows the tests pass on it.
+      # pinned, so a new FFmpeg cannot change test results by itself, and both OSes run the same
+      # release; raise them together in a change of their own, with a run that shows the tests
+      # pass on it.
       # Linux: Ubuntu 26.04's release archive, which keeps this version for the life of the
       # release. ffmpeg needs its libraries only at a minimum version, so they are pinned too.
       # An ubuntu-latest without this version fails here, which is the signal to update it.
@@ -91,7 +92,7 @@ jobs:
       - name: Install FFmpeg (Windows)
         if: runner.os == 'Windows'
         env:
-          FFMPEG_VERSION: "9.1.0"
+          FFMPEG_VERSION: "8.0.1"
         run: |
           choco install ffmpeg --version "$env:FFMPEG_VERSION" --yes --no-progress
           ffprobe -version
