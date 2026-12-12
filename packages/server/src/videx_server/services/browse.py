@@ -7,7 +7,7 @@ stability under concurrent edits.
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -50,6 +50,27 @@ _VIDEO_FILE_COUNT = (
     select(func.count(File.id)).where(File.video_id == Video.id).correlate(Video).scalar_subquery()
 )
 _ACCEPTED = ("kept", "needs_upgrade")
+
+# Files waiting to be identified: saved without a video and not rejected. A file rejected
+# without being identified needs no video, so it never waits in the unidentified list or queue.
+UNIDENTIFIED = and_(File.video_id.is_(None), File.assessment != "rejected")
+
+# The file list's ``video`` filter, besides a video number: files assigned to any video, or
+# unidentified ones.
+ASSIGNED = "assigned"
+UNIDENTIFIED_FILTER = "unidentified"
+
+# The ``issue`` filter's values for files with any detected issue they have not dismissed, and
+# for files with none; any other value is a detection code.
+ANY_ISSUE = "any"
+NO_ISSUE = "none"
+
+
+def _issue_filters(issue: str | None) -> dict[str, Any]:
+    """``filter_files`` arguments for an ``issue`` filter value."""
+    if issue in (ANY_ISSUE, NO_ISSUE):
+        return {"detected": issue == ANY_ISSUE}
+    return {"detection": issue}
 
 
 # How far apart a video's files are, to take the easy decisions first: its best file (most
@@ -160,11 +181,29 @@ _TO_COMPARE = and_(
 VIDEO_FILE_FILTERS: dict[str, str] = {
     "none": "Without files",
     "any": "With files",
-    "no_accepted": "No kept file",
+    "no_accepted": "Has files, none accepted",
     "needs_upgrade": "Has a file needing upgrade",
     "unreviewed": "Has an unreviewed file",
-    "to_compare": "Files to compare",
+    "to_compare": "Has files to compare",
 }
+
+# The video list's clip filter, with its labels: a clip classification, or clips whose source
+# video is not recorded.
+WITHOUT_SOURCE = "without_source"
+CLIP_FILTERS: dict[str, str] = {
+    "clip": "Yes",
+    WITHOUT_SOURCE: "Yes, without a known source",
+    "not_clip": "No",
+    "unknown": "Unknown",
+}
+
+
+def _filter_clip[*Ts](stmt: Select[*Ts], text: str | None, clip: str | None) -> Select[*Ts]:
+    """The video list's search and clip filter."""
+    if clip == WITHOUT_SOURCE:
+        return filter_videos(stmt, text, None, source_missing=True)
+    return filter_videos(stmt, text, clip, None)
+
 
 _ORIGIN_FILE_COUNT = (
     select(func.count(FileOrigin.file_id))
@@ -276,28 +315,55 @@ def _browse[M: (File, Video, Origin)](
     return rows, total, page
 
 
+@dataclass(frozen=True, slots=True)
+class FileFilters:
+    """The file list's filters, which combine freely.
+
+    ``video`` is a video number, ``ASSIGNED``, ``UNIDENTIFIED_FILTER`` or ``None`` for any.
+    Unidentified files leave out rejected ones, which need no video, unless the filter asks for
+    rejected files: then it lists the files rejected without being identified.
+    """
+
+    text: str | None = None
+    video: int | str | None = None
+    assessment: str | None = None
+    provisional: bool | None = None
+    issue: str | None = None
+
+    def apply[*Ts](self, stmt: Select[*Ts]) -> Select[*Ts]:
+        unassigned = None
+        if self.video == ASSIGNED:
+            unassigned = False
+        elif self.video == UNIDENTIFIED_FILTER:
+            unassigned = True
+        stmt = filter_files(
+            stmt,
+            text=self.text,
+            video_id=self.video if isinstance(self.video, int) else None,
+            unassigned=unassigned,
+            assessment=self.assessment,
+            provisional=self.provisional,
+            **_issue_filters(self.issue),
+        )
+        if self.video == UNIDENTIFIED_FILTER and self.assessment is None:
+            stmt = stmt.where(File.assessment != "rejected")
+        return stmt
+
+    @property
+    def queues(self) -> bool:
+        """Whether the list holds files waiting to be identified, to go through one by one."""
+        return self.video == UNIDENTIFIED_FILTER and self.assessment != "rejected"
+
+    @property
+    def hides_rejected(self) -> bool:
+        """Whether the list leaves out files rejected without being identified."""
+        return self.video == UNIDENTIFIED_FILTER and self.assessment is None
+
+
 def browse_files(
-    session: Session,
-    listing: Listing,
-    *,
-    text: str | None = None,
-    video_id: int | None = None,
-    unassigned: bool | None = None,
-    assessment: str | None = None,
-    provisional: bool | None = None,
-    detection: str | None = None,
-    detected: bool | None = None,
+    session: Session, listing: Listing, filters: FileFilters
 ) -> BrowsePage[r.FileSummary]:
-    stmt = filter_files(
-        select(File),
-        text=text,
-        video_id=video_id,
-        unassigned=unassigned,
-        assessment=assessment,
-        provisional=provisional,
-        detection=detection,
-        detected=detected,
-    )
+    stmt = filters.apply(select(File))
     rows, total, page = _browse(session, stmt, listing, FILE_SORTS[listing.sort], File.id)
     return BrowsePage([s.file_summary(f) for f in rows], total, page, listing.per_page)
 
@@ -337,11 +403,17 @@ def _position(rows: list[tuple[int, bool]], item_id: int) -> QueuePosition:
 
 
 def unidentified_queue(
-    session: Session, file_id: int, listing: Listing, text: str | None = None
+    session: Session, file_id: int, listing: Listing, filters: FileFilters
 ) -> QueuePosition:
-    """The neighbours of ``file_id`` in the unidentified list as sorted and filtered."""
-    pending = File.video_id.is_(None)
-    stmt = filter_files(select(File.id, pending), text=text).where(or_(pending, File.id == file_id))
+    """The neighbours of ``file_id`` in the unidentified list as sorted and filtered.
+
+    Takes the same filters as the list, so going through it one by one visits the files that
+    list showed. A file that no longer matches them, once assigned or assessed, stays in the
+    rows as done, so "next" is still the file that followed it.
+    """
+    matching = filters.apply(select(File.id)).where(UNIDENTIFIED).correlate(None)
+    pending = File.id.in_(matching)
+    stmt = select(File.id, pending).where(or_(pending, File.id == file_id))
     ordered = session.execute(_ordered(stmt, listing, FILE_SORTS[listing.sort], File.id))
     return _position([(i, p) for i, p in ordered], file_id)
 
@@ -392,8 +464,7 @@ def compare_queue(
     video_id: int,
     listing: Listing,
     text: str | None = None,
-    clip_classification: str | None = None,
-    source_missing: bool | None = None,
+    clip: str | None = None,
     anchor: Anchor | None = None,
 ) -> QueuePosition:
     """The neighbours of ``video_id`` among videos with files to compare, sorted and filtered.
@@ -402,9 +473,9 @@ def compare_queue(
     one visits the videos that list showed. With an ``anchor``, ``video_id`` sorts by that
     value rather than its current one.
     """
-    stmt = filter_videos(
-        select(Video.id, _TO_COMPARE), text, clip_classification, source_missing
-    ).where(or_(_TO_COMPARE, Video.id == video_id))
+    stmt = _filter_clip(select(Video.id, _TO_COMPARE), text, clip).where(
+        or_(_TO_COMPARE, Video.id == video_id)
+    )
     column = VIDEO_SORTS[listing.sort]
     if anchor is not None:
         held = null() if anchor.value is None else literal(anchor.value)
@@ -418,11 +489,10 @@ def browse_videos(
     listing: Listing,
     *,
     text: str | None = None,
-    clip_classification: str | None = None,
-    source_missing: bool | None = None,
+    clip: str | None = None,
     file_filter: str | None = None,
 ) -> BrowsePage[r.VideoSummary]:
-    stmt = filter_videos(select(Video), text, clip_classification, source_missing)
+    stmt = _filter_clip(select(Video), text, clip)
     stmt = _filter_video_files(stmt, file_filter)
     rows, total, page = _browse(session, stmt, listing, VIDEO_SORTS[listing.sort], Video.id)
     return BrowsePage([s.video_summary(v) for v in rows], total, page, listing.per_page)
@@ -656,7 +726,7 @@ def attention_counts(session: Session) -> AttentionCounts:
     return AttentionCounts(
         videos=_count(session, select(Video.id)),
         files=files(),
-        unidentified=files(unassigned=True),
+        unidentified=_count(session, select(File.id).where(UNIDENTIFIED)),
         unreviewed=files(assessment="unreviewed"),
         provisional=files(provisional=True),
         needs_upgrade=files(assessment="needs_upgrade"),
@@ -668,5 +738,11 @@ def attention_counts(session: Session) -> AttentionCounts:
 
 
 def recent_unidentified(session: Session, limit: int = 10) -> list[r.FileSummary]:
-    stmt = filter_files(select(File), unassigned=True).order_by(File.id.desc()).limit(limit)
+    stmt = select(File).where(UNIDENTIFIED).order_by(File.id.desc()).limit(limit)
     return [s.file_summary(f) for f in session.scalars(stmt)]
+
+
+def rejected_unidentified_count(session: Session, filters: FileFilters) -> int:
+    """How many files rejected without being identified match ``filters`` otherwise."""
+    rejected = replace(filters, video=UNIDENTIFIED_FILTER, assessment="rejected")
+    return _count(session, rejected.apply(select(File.id)))

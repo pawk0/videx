@@ -26,7 +26,7 @@
   {% if position.next_id %}<a href="{{ query_url('/files/' ~ position.next_id, queue) }}">{{ "Skip" if position.index else "Next" }} ›</a>
   {% elif position.total %}<span class="muted">End of the list</span>
   {% else %}<span>No more unidentified files</span>{% endif %}
-  <a href="{{ query_url('/files', queue, queue=none, view='unidentified') }}">Back to list</a>
+  <a href="{{ queue_list_url }}">Back to list</a>
 </nav>
 {% endif %}
 {% if done %}
@@ -127,6 +127,7 @@
     <h2>Assessment</h2>
     <form method="post" action="/files/{{ file.id }}/assessment" class="inline">
       {{ hidden(user, file.revision) }}
+      {% if queue %}<input type="hidden" name="back" value="{{ query_url('/files/' ~ file.id, queue) }}">{% endif %}
       <select name="assessment">
         {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == file.assessment %}selected{% endif %}>{{ a }}</option>{% endfor %}
       </select>

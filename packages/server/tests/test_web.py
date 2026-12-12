@@ -140,17 +140,17 @@ def test_catalog_pages_render(client: TestClient, api: Api, services: Services) 
     sign_in(client)
     for path in (
         "/videos",
-        "/videos?source_missing=true",
+        "/videos?clip=without_source",
         f"/videos/{video}",
         "/files",
-        "/files?view=needs_upgrade",
-        "/files?view=unidentified",
+        "/files?assessment=needs_upgrade",
+        "/files?video=unidentified",
         f"/files/{file_id}",
     ):
         response = client.get(path)
         assert response.status_code == 200, path
     assert "Clip &lt;b&gt;" in client.get(f"/videos/{video}").text
-    assert "watermark" in client.get("/files?view=needs_upgrade").text
+    assert "watermark" in client.get("/files?assessment=needs_upgrade").text
 
 
 def test_action_preview_and_confirm(client: TestClient, api: Api) -> None:
@@ -359,7 +359,7 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     api.mutate("POST", "/files", filenames=["other.mkv"])  # Filtered out by the search below.
     csrf = sign_in(client)
 
-    listing = client.get("/files?view=unidentified&q=clip").text
+    listing = client.get("/files?video=unidentified&q=clip").text
     assert f'href="/files/{a}?queue=unidentified&amp;q=clip"' in listing
     assert "Review one by one" in listing
     assert "Review one by one" not in client.get("/files").text
@@ -414,6 +414,93 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     assert "End of the list" in client.get(last).text
     # Without the queue, assigning stays on the file as before.
     assert post(f"/files/{a}/assign", a, video_id=str(video)) == f"/files/{a}"
+
+
+def test_rejected_files_do_not_wait_to_be_identified(client: TestClient, api: Api) -> None:
+    a, junk, b = (
+        api.mutate("POST", "/files", filenames=[f"{x}.mkv"])["file_id"]
+        for x in ("first", "junk", "second")
+    )
+    api.mutate("POST", f"/files/{junk}/assessment", expected_revision=1, assessment="rejected")
+    csrf = sign_in(client)
+
+    home = client.get("/").text
+    assert re.search(r'<span class="count">2</span>\s*<span class="label">Unidentified', home)
+    assert "first.mkv" in home and "second.mkv" in home and "junk.mkv" not in home
+    listing = client.get("/files?video=unidentified").text
+    assert f'href="/files/{junk}' not in listing
+    assert "1 rejected file without a video is left out" in listing
+    assert "rejected file" not in client.get("/files").text  # Only the unidentified list says so.
+    page = client.get(f"/files/{a}?queue=unidentified").text
+    assert "Unidentified · 2 left" in page
+    assert f'href="/files/{b}?queue=unidentified">Skip' in page  # Past the rejected file.
+
+    # Rejecting a file from the queue keeps the queue; the file drops out of it.
+    response = client.post(
+        f"/files/{b}/assessment",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "expected_revision": str(api.file(b)["revision"]),
+            "assessment": "rejected",
+            "back": f"/files/{b}?queue=unidentified",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+    page = client.get(response.headers["location"]).text
+    assert "Unidentified · 1 left" in page
+    assert f'href="/files/{a}?queue=unidentified">' in page  # Prev
+    assert f'value="/files/{b}?queue=unidentified"' in page  # The form keeps the queue.
+
+
+def test_unidentified_queue_keeps_every_filter(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="Target")["video_id"]
+
+    def unidentified(n: int, **extra: Any) -> int:
+        file_id: int = api.mutate("POST", "/files", filenames=[f"{n}.mkv"], **extra)["file_id"]
+        return file_id
+
+    first = unidentified(1, fingerprint=fingerprint(f"{1:064x}"))
+    unidentified(2, fingerprint=fingerprint(f"{2:064x}"), assessment="kept")
+    provisional = unidentified(3)  # No fingerprint: a provisional record, unreviewed too.
+    last = unidentified(4, fingerprint=fingerprint(f"{4:064x}"))
+    csrf = sign_in(client)
+
+    listing = client.get("/files?video=unidentified&assessment=unreviewed").text
+    queue = "queue=unidentified&amp;queue_assessment=unreviewed"
+    assert f'href="/files/{first}?{queue}">' in listing  # Review one by one
+    page = client.get(f"/files/{first}?queue=unidentified&queue_assessment=unreviewed").text
+    assert "Unidentified · 3 left" in page  # Not the kept one.
+    assert f'href="/files/{provisional}?{queue}">Skip' in page
+    assert 'href="/files?video=unidentified&amp;assessment=unreviewed">Back to list' in page
+    page = client.get(
+        f"/files/{first}?queue=unidentified&queue_assessment=unreviewed&fingerprint=complete"
+    ).text
+    assert "Unidentified · 2 left" in page  # Nor the provisional one.
+
+    # "Assign & keep" posts an assessment of its own beside the queue's fields; the queue keeps
+    # its filter, and the decision does not change it.
+    response = client.post(
+        f"/files/{first}/assign-decide",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "expected_revision": str(api.file(first)["revision"]),
+            "video_id": str(video),
+            "assessment": "kept",
+            "queue": "unidentified",
+            "queue_assessment": "unreviewed",
+            "fingerprint": "complete",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+    assert api.file(first)["assessment"] == "kept"
+    assert response.headers["location"] == (
+        f"/files/{last}?queue=unidentified&queue_assessment=unreviewed&fingerprint=complete"
+        f"&done={first}"
+    )
 
 
 def _reviewable_video(api: Api, name: str, *assessments: str) -> tuple[int, list[int]]:
@@ -1023,26 +1110,26 @@ def test_compare_queue_keeps_the_list_filters(client: TestClient, api: Api) -> N
         _compare_file(api, video, 2 * n + 2)
     sign_in(client)
 
-    queue = "queue=compare&amp;clip_classification=not_clip"
-    listing = client.get("/videos?files=to_compare&clip_classification=not_clip").text
+    queue = "queue=compare&amp;clip=not_clip"
+    listing = client.get("/videos?files=to_compare&clip=not_clip").text
     assert f'href="/videos/{full}?{queue}"' in listing
     assert f"/videos/{clip}?" not in listing
 
-    page = client.get(f"/videos/{full}?queue=compare&clip_classification=not_clip").text
+    page = client.get(f"/videos/{full}?queue=compare&clip=not_clip").text
     assert "Files to compare · 2 left" in page
     assert f'href="/videos/{other}?{queue}">Skip' in page
-    assert 'href="/videos?clip_classification=not_clip&amp;files=to_compare">Back to list' in page
+    assert 'href="/videos?clip=not_clip&amp;files=to_compare">Back to list' in page
     # Decisions come back to the same filtered queue.
     assert f'value="/videos/{full}?{queue}&amp;advance=1"' in page
     # The last video of the filtered list ends the queue, though the clip still waits.
-    last = client.get(f"/videos/{other}?queue=compare&clip_classification=not_clip").text
+    last = client.get(f"/videos/{other}?queue=compare&clip=not_clip").text
     assert "End of the list" in last
 
-    clips = client.get(f"/videos/{clip}?queue=compare&source_missing=true").text
+    clips = client.get(f"/videos/{clip}?queue=compare&clip=without_source").text
     assert "Files to compare · 1 left" in clips
-    assert "Back to list" in clips and "source_missing=true" in clips
-    # An unknown classification is ignored rather than matching nothing.
-    assert "· 3 left" in client.get(f"/videos/{clip}?queue=compare&clip_classification=x").text
+    assert "Back to list" in clips and "clip=without_source" in clips
+    # An unknown clip filter is ignored rather than matching nothing.
+    assert "· 3 left" in client.get(f"/videos/{clip}?queue=compare&clip=x").text
 
 
 def test_compare_list_ranks_easy_calls_first(client: TestClient, api: Api) -> None:

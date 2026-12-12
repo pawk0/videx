@@ -57,6 +57,8 @@ a.button { display: inline-block; background: var(--accent); color: #fff; border
 .start-queue { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: baseline; }
 form.inline { display: inline-flex; gap: .4rem; align-items: center; }
 .filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+.filters label { display: inline-flex; gap: .35rem; align-items: center; color: var(--muted); }
+.filters label select { color: var(--fg); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .6rem; align-items: end; }
 .grid label { display: flex; flex-direction: column; gap: .2rem; }
 .grid .full { grid-column: 1 / -1; }
