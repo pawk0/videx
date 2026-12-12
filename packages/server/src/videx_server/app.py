@@ -6,7 +6,6 @@ import os
 import sys
 import uuid
 from collections.abc import Awaitable, Callable
-from importlib.metadata import PackageNotFoundError, version
 
 import uvicorn
 from fastapi import FastAPI, Request, Response
@@ -22,16 +21,10 @@ from videx_server.db.migrate import upgrade
 from videx_server.logs import log_requests, logging_config
 from videx_server.previews.tokens import TokenSigner
 from videx_server.services.context import Services
+from videx_server.version import server_version
 from videx_server.web.routes import install_web
 
 log = logging.getLogger("videx.server")
-
-
-def server_version() -> str:
-    try:
-        return version("videx-server")
-    except PackageNotFoundError:
-        return "unknown"
 
 
 def build_services(settings: Settings) -> Services:

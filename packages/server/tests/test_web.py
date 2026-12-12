@@ -2,6 +2,7 @@ import hashlib
 import html
 import re
 import uuid
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,14 @@ def test_sign_in_requires_csrf_and_valid_key(client: TestClient) -> None:
     wrong = client.post("/sign-in", data={"api_key": "y" * 40, "csrf_token": csrf_from(page.text)})
     assert wrong.status_code == 401
     assert "y" * 40 not in wrong.text
+
+
+def test_pages_show_the_server_version_once_signed_in(client: TestClient) -> None:
+    footer = f"Videx server {version('videx-server')}"
+    assert footer not in client.get("/sign-in").text
+    sign_in(client)
+    assert footer in client.get("/").text
+    assert footer in client.get("/files").text
 
 
 def test_session_cookie_holds_random_token(client: TestClient) -> None:

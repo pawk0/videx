@@ -56,6 +56,7 @@ from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.services.context import Services
 from videx_server.services.plans import envelope
+from videx_server.version import server_version
 from videx_server.web.session import (
     PREAUTH_COOKIE,
     SESSION_COOKIE,
@@ -180,6 +181,7 @@ _globals.update(
     PER_PAGE_CHOICES=browse.PER_PAGE_CHOICES,
     query_url=_query_url,
     static_url=_static_url,
+    server_version=server_version,
 )
 
 
