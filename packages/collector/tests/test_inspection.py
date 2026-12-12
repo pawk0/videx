@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 from fractions import Fraction
 from pathlib import Path
@@ -12,7 +13,9 @@ from videx_collector.inspection import (
     Inspection,
     container_name,
     display_dimensions,
+    distinct_frames,
     frame_probe_stream,
+    frame_sample_intervals,
     from_ffprobe,
     inspect,
     round_half_up,
@@ -195,21 +198,68 @@ def test_frame_probe_targets_the_primary_stream() -> None:
 
 
 class FakeFfprobe:
-    def __init__(self, streams: list[dict[str, Any]], frames_output: object) -> None:
+    def __init__(
+        self,
+        streams: list[dict[str, Any]],
+        frames_output: object,
+        fmt: dict[str, Any] | None = None,
+        seekable: bool = True,
+    ) -> None:
         self.streams = streams
         self.frames_output = frames_output
+        self.fmt = fmt or {}
+        self.seekable = seekable
         self.calls: list[list[str]] = []
+
+    @property
+    def frame_calls(self) -> list[list[str]]:
+        return [c for c in self.calls if any(a.startswith("frame=") for a in c)]
 
     def __call__(self, args: list[str], **_: object) -> subprocess.CompletedProcess[bytes]:
         self.calls.append(args)
         out: object
         if "-show_streams" in args:
-            out = {"streams": self.streams, "format": dict[str, Any]()}
+            out = {"streams": self.streams, "format": self.fmt}
+        elif not any(a.startswith("frame=") for a in args):
+            out = {"packets": list[object]()}  # The tail read for the length checks.
         elif isinstance(self.frames_output, int):
             return subprocess.CompletedProcess(args, self.frames_output, b"", b"")
+        elif not self.seekable and "," in args[args.index("-read_intervals") + 1]:
+            return subprocess.CompletedProcess(args, 1, b"", b"Could not seek to position")
         else:
             out = self.frames_output
         return subprocess.CompletedProcess(args, 0, json.dumps(out).encode(), b"")
+
+
+def test_frames_are_sampled_across_the_file() -> None:
+    def intervals(fmt: dict[str, Any], streams: list[dict[str, Any]] | None = None) -> str:
+        return frame_sample_intervals({"streams": streams or [stream()], "format": fmt})
+
+    n = FRAME_SAMPLE_PACKETS
+    assert intervals({"duration": "100.000000", "start_time": "0.000000"}) == (
+        f"%+#{n},20.000000%+#{n},40.000000%+#{n},60.000000%+#{n},80.000000%+#{n}"
+    )
+    # ffprobe's interval times are absolute, so they count from the file's start time.
+    assert intervals({"duration": "5.000000", "start_time": "1001.400000"}) == (
+        f"%+#{n},1002.400000%+#{n},1003.400000%+#{n},1004.400000%+#{n},1005.400000%+#{n}"
+    )
+    assert intervals({"duration": "10", "start_time": "N/A"}).split(",")[1] == f"2%+#{n}"
+    assert intervals({}, [stream(duration="10")]).split(",")[1] == f"2%+#{n}"
+    # Without a duration there is nowhere to seek to.
+    assert intervals({}) == f"%+#{n}"
+    assert intervals({"duration": "0"}) == f"%+#{n}"
+
+
+def test_overlapping_samples_count_each_frame_once() -> None:
+    sampled: list[object] = [
+        {"pts_time": "0.000000", "interlaced_frame": 0},
+        {"pts_time": "0.040000", "interlaced_frame": 0},
+        {"pts_time": "0.040000", "interlaced_frame": 0},
+        {"pts_time": "N/A", "interlaced_frame": 1},
+        {"pts_time": "N/A", "interlaced_frame": 1},
+        {"interlaced_frame": 1},
+    ]
+    assert distinct_frames(sampled) == [sampled[0], sampled[1], *sampled[3:]]
 
 
 def test_inspect_samples_frames_when_field_order_is_missing(
@@ -226,6 +276,36 @@ def test_inspect_samples_frames_when_field_order_is_missing(
     sample = probe.calls[1]
     assert sample[sample.index("-select_streams") + 1] == "1"
     assert sample[sample.index("-read_intervals") + 1] == f"%+#{FRAME_SAMPLE_PACKETS}"
+
+
+def test_inspect_finds_interlacing_later_in_the_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    sampled = [{"pts_time": f"{i}.000000", "interlaced_frame": int(i >= 60)} for i in range(80)]
+    probe = FakeFfprobe(
+        [stream(index=0)], {"frames": sampled}, {"duration": "100", "start_time": "0"}
+    )
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    result = inspect(Path("a.mkv"), ffprobe="ffprobe")
+    assert result.technical.primary_video.scan_type is None
+    assert "20 of 80 sampled frames are interlaced" in " ".join(result.warnings)
+    (sample,) = probe.frame_calls
+    assert sample[sample.index("-read_intervals") + 1].count(",") == 4
+
+
+def test_a_file_that_cannot_seek_is_sampled_at_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe = FakeFfprobe(
+        [stream(index=0, field_order="unknown")],
+        {"frames": frames(1, 1)},
+        {"duration": "100"},
+        seekable=False,
+    )
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    assert inspect(Path("a.h264"), ffprobe="ffprobe").technical.primary_video.scan_type == (
+        "interlaced"
+    )
+    reads = [c[c.index("-read_intervals") + 1] for c in probe.frame_calls]
+    assert len(reads) == 2 and "," in reads[0] and reads[1] == f"%+#{FRAME_SAMPLE_PACKETS}"
 
 
 def test_inspect_samples_frames_when_field_order_is_known(
@@ -288,3 +368,38 @@ def test_a_failed_frame_sample_leaves_scan_type_unknown(monkeypatch: pytest.Monk
     result = inspect(Path("a.mp4"), ffprobe="ffprobe")
     assert result.technical.primary_video.scan_type is None
     assert "Scan type is unknown." in result.warnings
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+def test_scan_type_of_real_files(tmp_path: Path) -> None:
+    def encode(name: str, seconds: int, *codec: str) -> Path:
+        path = tmp_path / name
+        source = f"testsrc2=size=320x240:rate=25:duration={seconds}"
+        args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source]
+        subprocess.run([*args, *codec, str(path)], check=True)
+        return path
+
+    fields = ("-flags", "+ildct+ilme", "-top", "1")
+
+    def scan(path: Path) -> str | None:
+        return inspect(path).technical.primary_video.scan_type
+
+    # MPEG-4 Part 2 in MP4 declares no field order, so the frames decide.
+    assert scan(encode("p.mp4", 3, "-c:v", "mpeg4")) == "progressive"
+    assert scan(encode("i.mp4", 3, "-c:v", "mpeg4", *fields)) == "interlaced"
+    # Interlaced from 3 s of 5: past the start, which alone reads as progressive.
+    first = encode("first.ts", 3, "-c:v", "mpeg4")
+    second = encode("second.ts", 2, "-c:v", "mpeg4", *fields)
+    late = tmp_path / "late.mp4"
+    copy = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", f"concat:{first}|{second}"]
+    subprocess.run([*copy, "-c", "copy", str(late)], check=True)
+    result = inspect(late)
+    assert result.technical.primary_video.scan_type is None
+    assert result.detections is not None
+    assert "mixed_interlacing" in [d.code for d in result.detections]
+    # Encoded as fields from frames not flagged as such, ffmpeg's Matroska muxer declares
+    # the stream progressive.
+    wrong = encode("wrong.mkv", 3, "-c:v", "libx264", "-preset", "ultrafast", *fields[:2])
+    result = inspect(wrong)
+    assert result.technical.primary_video.scan_type is None
+    assert any("declared progressive" in w for w in result.warnings)
