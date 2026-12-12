@@ -83,6 +83,11 @@ INSPECTION_VERSION = 4
 # duration, and how many packets are decoded at each point.
 FRAME_SAMPLE_POINTS = (Fraction(0), Fraction(1, 5), Fraction(2, 5), Fraction(3, 5), Fraction(4, 5))
 FRAME_SAMPLE_PACKETS = 10
+# The end the tail packet read is given, in seconds: later than any packet. ffprobe leaves the
+# end fields of a read interval without an end unset (parse_read_interval, FFmpeg 6.1 to 9.1 at
+# least), yet its packet loop reads them, so where new memory is not zeroed, as on Windows, an
+# open-ended read stops after an arbitrary number of packets and still exits 0 without a word.
+TAIL_READ_END_S = 10**12
 # Containers in the ISO BMFF family, which can be fragmented MP4 without timestamps per fragment.
 ISO_CONTAINERS = frozenset({"mp4", "mov", "m4a", "3gp", "3g2", "mj2"})
 # The timestamp-gap scan reads the whole file, so its time limit grows with the file's size.
@@ -444,7 +449,7 @@ def _tail_packets(
             executable,
             [
                 "-read_intervals",
-                f"{start}%",
+                f"{start}%{TAIL_READ_END_S}",
                 "-show_entries",
                 "packet=stream_index,pts_time,dts_time,duration_time",
                 "-i",

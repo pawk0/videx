@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 import time
 from collections.abc import Sequence
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
@@ -463,19 +463,23 @@ def test_continuity_breaks_need_a_gap_or_a_failed_timestamp_scan() -> None:
 # ---------------------------------------------------------------- with real FFmpeg
 
 
+def clip(path: Path, audio_seconds: int | None) -> Path:
+    """A 12 s H.264 clip with ``audio_seconds`` of AAC audio, or none."""
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"]
+    args.append("testsrc=size=160x120:rate=25:duration=12")
+    if audio_seconds is not None:
+        args += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={audio_seconds}"]
+    args += ["-c:v", "libx264", "-preset", "ultrafast"]
+    if audio_seconds is not None:
+        args += ["-c:a", "aac"]
+    subprocess.run([*args, str(path)], check=True)
+    return path
+
+
 @pytest.mark.ffmpeg
 def test_checks_on_real_files(tmp_path: Path) -> None:
     def make(name: str, audio_seconds: int | None) -> Path:
-        path = tmp_path / name
-        args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"]
-        args.append("testsrc=size=160x120:rate=25:duration=12")
-        if audio_seconds is not None:
-            args += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={audio_seconds}"]
-        args += ["-c:v", "libx264", "-preset", "ultrafast"]
-        if audio_seconds is not None:
-            args += ["-c:a", "aac"]
-        subprocess.run([*args, str(path)], check=True)
-        return path
+        return clip(tmp_path / name, audio_seconds)
 
     def check(path: Path, expected: list[str]) -> None:
         result = inspect(path)
@@ -492,6 +496,22 @@ def test_checks_on_real_files(tmp_path: Path) -> None:
     check(make("short-audio.mkv", 5), ["audio_video_length_mismatch"])
 
 
+@pytest.mark.ffmpeg
+def test_length_checks_read_to_the_end_where_ffprobe_memory_is_not_zeroed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ffprobe reads the unset end fields of a read interval without an end (TAIL_READ_END_S). On
+    # Windows they hold what the heap left, and the tail read stopped at a random packet. glibc
+    # fills new memory with the complement of MALLOC_PERTURB_, and with 1 such a read lists no
+    # packet at all, so Linux sees it every time; elsewhere the variable does nothing.
+    path = clip(tmp_path / "short-audio.mkv", 5)
+    monkeypatch.setenv("MALLOC_PERTURB_", "1")
+    result = inspect(path)
+    assert result.detections is not None
+    found = list(result.detections)
+    assert codes(found) == ["audio_video_length_mismatch"], explain(path, found)
+
+
 def explain(path: Path, found: Sequence[DetectionInput]) -> str:
     """The failure message of a check on a real file: what it found, what a second inspection
     finds, and what ffprobe reads in the whole file now, so that a failure that does not repeat
@@ -503,12 +523,12 @@ def explain(path: Path, found: Sequence[DetectionInput]) -> str:
     )
     args = ["ffprobe", "-v", "error", "-print_format", "json", "-show_entries", entries, str(path)]
     probe = subprocess.run(args, capture_output=True, text=True, check=False)
-    try:
+    data: dict[str, Any] = {}
+    with suppress(ValueError):
         data = json.loads(probe.stdout)
-    except ValueError:
-        data = {}
-    packets: dict[object, list[object]] = {}
-    for packet in data.get("packets", []):
+    packets: dict[object, list[dict[str, Any]]] = {}
+    listed: list[dict[str, Any]] = data.get("packets", [])
+    for packet in listed:
         packets.setdefault(packet.get("stream_index"), []).append(packet)
     lines = [
         f"{path.name}, {path.stat().st_size} bytes",
