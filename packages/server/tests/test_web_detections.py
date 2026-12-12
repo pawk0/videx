@@ -144,7 +144,7 @@ def test_unidentified_queue_keeps_the_issue_filter(client: TestClient, api: Api)
     clean = collect(api, HASH_B)  # Between the two, but left out by the filter.
     last = collect(api, "c" * 64, SILENT, CUT)
     csrf = sign_in(client)
-    listing = client.get("/files?view=unidentified&issue=audio_missing").text
+    listing = client.get("/files?video=unidentified&issue=audio_missing").text
     assert f'href="/files/{clean}' not in listing
     assert f'href="/files/{first}?queue=unidentified&amp;issue=audio_missing">' in listing
     assert "Review one by one" in listing
@@ -152,7 +152,7 @@ def test_unidentified_queue_keeps_the_issue_filter(client: TestClient, api: Api)
     page = client.get(f"/files/{first}?queue=unidentified&issue=audio_missing").text
     assert "Unidentified · 2 left" in page
     assert f'href="/files/{last}?queue=unidentified&amp;issue=audio_missing">Skip' in page
-    assert 'href="/files?issue=audio_missing&amp;view=unidentified">Back to list' in page
+    assert 'href="/files?video=unidentified&amp;issue=audio_missing">Back to list' in page
 
     # Assigning moves on to the next file in the filtered list, skipping the clean one.
     video = api.mutate("POST", "/videos", name="Target")["video_id"]

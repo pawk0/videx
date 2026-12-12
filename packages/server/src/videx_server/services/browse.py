@@ -7,7 +7,7 @@ stability under concurrent edits.
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -54,8 +54,11 @@ _ACCEPTED = ("kept", "needs_upgrade")
 # Files waiting to be identified: saved without a video and not rejected. A file rejected
 # without being identified needs no video, so it never waits in the unidentified list or queue.
 UNIDENTIFIED = and_(File.video_id.is_(None), File.assessment != "rejected")
-# Files rejected without being identified, which the unidentified list leaves out.
-REJECTED_UNIDENTIFIED = and_(File.video_id.is_(None), File.assessment == "rejected")
+
+# The file list's ``video`` filter, besides a video number: files assigned to any video, or
+# unidentified ones.
+ASSIGNED = "assigned"
+UNIDENTIFIED_FILTER = "unidentified"
 
 # The ``issue`` filter's value for files with any detected issue they have not dismissed;
 # any other value is a detection code.
@@ -293,27 +296,55 @@ def _browse[M: (File, Video, Origin)](
     return rows, total, page
 
 
+@dataclass(frozen=True, slots=True)
+class FileFilters:
+    """The file list's filters, which combine freely.
+
+    ``video`` is a video number, ``ASSIGNED``, ``UNIDENTIFIED_FILTER`` or ``None`` for any.
+    Unidentified files leave out rejected ones, which need no video, unless the filter asks for
+    rejected files: then it lists the files rejected without being identified.
+    """
+
+    text: str | None = None
+    video: int | str | None = None
+    assessment: str | None = None
+    provisional: bool | None = None
+    issue: str | None = None
+
+    def apply[*Ts](self, stmt: Select[*Ts]) -> Select[*Ts]:
+        unassigned = None
+        if self.video == ASSIGNED:
+            unassigned = False
+        elif self.video == UNIDENTIFIED_FILTER:
+            unassigned = True
+        stmt = filter_files(
+            stmt,
+            text=self.text,
+            video_id=self.video if isinstance(self.video, int) else None,
+            unassigned=unassigned,
+            assessment=self.assessment,
+            provisional=self.provisional,
+            **_issue_filters(self.issue),
+        )
+        if self.video == UNIDENTIFIED_FILTER and self.assessment is None:
+            stmt = stmt.where(File.assessment != "rejected")
+        return stmt
+
+    @property
+    def queues(self) -> bool:
+        """Whether the list holds files waiting to be identified, to go through one by one."""
+        return self.video == UNIDENTIFIED_FILTER and self.assessment != "rejected"
+
+    @property
+    def hides_rejected(self) -> bool:
+        """Whether the list leaves out files rejected without being identified."""
+        return self.video == UNIDENTIFIED_FILTER and self.assessment is None
+
+
 def browse_files(
-    session: Session,
-    listing: Listing,
-    *,
-    text: str | None = None,
-    video_id: int | None = None,
-    unidentified: bool = False,
-    assessment: str | None = None,
-    provisional: bool | None = None,
-    issue: str | None = None,
+    session: Session, listing: Listing, filters: FileFilters
 ) -> BrowsePage[r.FileSummary]:
-    stmt = filter_files(
-        select(File),
-        text=text,
-        video_id=video_id,
-        assessment=assessment,
-        provisional=provisional,
-        **_issue_filters(issue),
-    )
-    if unidentified:
-        stmt = stmt.where(UNIDENTIFIED)
+    stmt = filters.apply(select(File))
     rows, total, page = _browse(session, stmt, listing, FILE_SORTS[listing.sort], File.id)
     return BrowsePage([s.file_summary(f) for f in rows], total, page, listing.per_page)
 
@@ -353,20 +384,17 @@ def _position(rows: list[tuple[int, bool]], item_id: int) -> QueuePosition:
 
 
 def unidentified_queue(
-    session: Session,
-    file_id: int,
-    listing: Listing,
-    text: str | None = None,
-    issue: str | None = None,
+    session: Session, file_id: int, listing: Listing, filters: FileFilters
 ) -> QueuePosition:
     """The neighbours of ``file_id`` in the unidentified list as sorted and filtered.
 
     Takes the same filters as the list, so going through it one by one visits the files that
-    list showed.
+    list showed. A file that no longer matches them, once assigned or assessed, stays in the
+    rows as done, so "next" is still the file that followed it.
     """
-    stmt = filter_files(select(File.id, UNIDENTIFIED), text=text, **_issue_filters(issue)).where(
-        or_(UNIDENTIFIED, File.id == file_id)
-    )
+    matching = filters.apply(select(File.id)).where(UNIDENTIFIED).correlate(None)
+    pending = File.id.in_(matching)
+    stmt = select(File.id, pending).where(or_(pending, File.id == file_id))
     ordered = session.execute(_ordered(stmt, listing, FILE_SORTS[listing.sort], File.id))
     return _position([(i, p) for i, p in ordered], file_id)
 
@@ -697,6 +725,7 @@ def recent_unidentified(session: Session, limit: int = 10) -> list[r.FileSummary
     return [s.file_summary(f) for f in session.scalars(stmt)]
 
 
-def rejected_unidentified_count(session: Session) -> int:
-    """How many files were rejected without being identified."""
-    return _count(session, select(File.id).where(REJECTED_UNIDENTIFIED))
+def rejected_unidentified_count(session: Session, filters: FileFilters) -> int:
+    """How many files rejected without being identified match ``filters`` otherwise."""
+    rejected = replace(filters, video=UNIDENTIFIED_FILTER, assessment="rejected")
+    return _count(session, rejected.apply(select(File.id)))

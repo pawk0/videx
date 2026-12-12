@@ -1,22 +1,29 @@
 {% extends "base.html" %}
 {% from "macros.html" import hidden, issue_list, sort_th, pager, per_page_select, picker with context %}
-{% block title %}{{ views[view].title }}{% endblock %}
+{% block title %}{{ title or "All files" }}{% endblock %}
 {% block content %}
-<h1>{{ views[view].title }}{% if video %} of <a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% endif %}</h1>
+<h1>{% if filters.video is number %}{{ title ~ " files" if title else "Files" }} of {% if video %}<a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% else %}v{{ filters.video }}{% endif %}{% else %}{{ title or "All files" }}{% endif %}</h1>
 <form method="get" action="/files" class="filters">
-  <input type="hidden" name="view" value="{{ view }}">
-  {% if video %}<input type="hidden" name="video" value="{{ video.id }}">{% endif %}
-  <input type="search" name="q" value="{{ q or '' }}" placeholder="Search encountered filenames">
-  {% if view == "all" %}
-  <select name="assessment">
-    <option value="">Any assessment</option>
-    {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == assessment %}selected{% endif %}>{{ a }}</option>{% endfor %}
+  <input type="search" name="q" value="{{ filters.text or '' }}" placeholder="Search encountered filenames">
+  <select name="video" aria-label="Video">
+    <option value="">Any video</option>
+    {% if filters.video is number %}<option value="{{ filters.video }}" selected>v{{ filters.video }}{% if video %} {{ video.name }}{% endif %}</option>{% endif %}
+    <option value="assigned" {% if filters.video == "assigned" %}selected{% endif %}>Assigned to a video</option>
+    <option value="unidentified" {% if filters.video == "unidentified" %}selected{% endif %}>Unidentified</option>
   </select>
-  {% endif %}
+  <select name="assessment" aria-label="Assessment">
+    <option value="">Any assessment</option>
+    {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == filters.assessment %}selected{% endif %}>{{ a | replace("_", " ") }}</option>{% endfor %}
+  </select>
+  <select name="fingerprint" aria-label="Fingerprint">
+    <option value="">Any fingerprint</option>
+    <option value="complete" {% if fingerprint == "complete" %}selected{% endif %}>Complete fingerprint</option>
+    <option value="provisional" {% if fingerprint == "provisional" %}selected{% endif %}>Provisional</option>
+  </select>
   <select name="issue" aria-label="Detected issue">
     <option value="">With or without detected issues</option>
-    <option value="any" {% if issue == "any" %}selected{% endif %}>Has detected issues</option>
-    {% for code in DETECTION_CODES %}<option value="{{ code }}" {% if code == issue %}selected{% endif %}>{{ DETECTION_LABELS[code] }}</option>{% endfor %}
+    <option value="any" {% if filters.issue == "any" %}selected{% endif %}>Has detected issues</option>
+    {% for code in DETECTION_CODES %}<option value="{{ code }}" {% if code == filters.issue %}selected{% endif %}>{{ DETECTION_LABELS[code] }}</option>{% endfor %}
   </select>
   {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
   {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
@@ -24,7 +31,7 @@
   <button type="submit">Filter</button>
 </form>
 {{ pager("/files", params, page, "files") }}
-{% if rejected_unidentified %}<p class="muted">{{ rejected_unidentified }} rejected file{{ "s" if rejected_unidentified != 1 }} without a video {{ "are" if rejected_unidentified != 1 else "is" }} left out: a rejected file needs no video. <a href="/files?view=rejected">Rejected files</a></p>{% endif %}
+{% if rejected_unidentified %}<p class="muted">{{ rejected_unidentified }} rejected file{{ "s" if rejected_unidentified != 1 }} without a video {{ "are" if rejected_unidentified != 1 else "is" }} left out: a rejected file needs no video. <a href="{{ query_url('/files', filter_params, assessment='rejected') }}">Show them</a></p>{% endif %}
 {% if queue and page.items %}<p><a href="{{ query_url('/files/' ~ page.items[0].id, queue) }}">Review one by one ›</a> <span class="muted">Assigning a file moves on to the next.</span></p>{% endif %}
 
 <form method="post" action="/files/bulk" id="bulk">
@@ -37,7 +44,7 @@
   <span class="inline"><select name="assessment" aria-label="Assessment">{% for a in ASSESSMENTS %}<option value="{{ a }}">{{ a }}</option>{% endfor %}</select> <button type="submit" name="bulk_action" value="assess">Set assessment</button></span>
 </fieldset>
 <table>
-  <thead><tr><th class="select"><input type="checkbox" data-select-all aria-label="Select all files on this page"></th>{{ sort_th("/files", params, listing, "id", "File") }}<th>Filename</th>{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}<th>Codec</th>{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}<th>Flaws</th>{% if view == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
+  <thead><tr><th class="select"><input type="checkbox" data-select-all aria-label="Select all files on this page"></th>{{ sort_th("/files", params, listing, "id", "File") }}<th>Filename</th>{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}<th>Codec</th>{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}<th>Flaws</th>{% if filters.assessment == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
   <tbody>
   {% for f in page.items %}
   <tr class="a-{{ f.assessment }}">
@@ -51,7 +58,7 @@
     <td>{% if f.technical.duration_us is not none %}{{ f.technical.duration_us | short_duration }}{% endif %}</td>
     <td class="nowrap">{{ f.fingerprint.byte_size | short_size }}</td>
     <td class="wrap">{{ f.flaws or "" }}{{ issue_list(f) }}</td>
-    {% if view == "needs_upgrade" %}<td>{% for pid in parents[f.id] %}<a href="/files/{{ pid }}">#{{ pid }}</a> {% endfor %}</td>{% endif %}
+    {% if filters.assessment == "needs_upgrade" %}<td>{% for pid in parents[f.id] %}<a href="/files/{{ pid }}">#{{ pid }}</a> {% endfor %}</td>{% endif %}
   </tr>
   {% else %}<tr><td colspan="11" class="muted">No files match.</td></tr>{% endfor %}
   </tbody>

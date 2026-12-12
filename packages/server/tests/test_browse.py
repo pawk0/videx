@@ -107,7 +107,67 @@ def test_file_view_filters_combine_with_sorting(client: TestClient, api: Api) ->
     loose = [_file(api, i) for i in (2, 3)]
     sign_in(client)
 
-    html = client.get("/files?view=unidentified&sort=id&dir=desc").text
+    html = client.get("/files?video=unidentified&sort=id&dir=desc").text
     assert _file_ids(html) == list(reversed(loose))
     assert assigned not in _file_ids(html)
-    assert '<a class="sort active" href="/files?view=unidentified">File ▼' in html
+    assert '<a class="sort active" href="/files?video=unidentified">File ▼' in html
+
+
+def test_file_filters_combine(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="Harbor")["video_id"]
+    waiting = _file(api, 1)
+    junk = _file(api, 2, assessment="rejected")
+    provisional = api.mutate("POST", "/files", filenames=["only-a-name.mkv"])["file_id"]
+    kept = _file(api, 3, video_id=video, assessment="kept")
+    upgrade = _file(api, 4, video_id=video, assessment="needs_upgrade")
+    sign_in(client)
+
+    def listed(query: str) -> list[int]:
+        return _file_ids(client.get(f"/files?{query}").text)
+
+    unidentified = client.get("/files?video=unidentified").text
+    assert _file_ids(unidentified) == [waiting, provisional]
+    assert "<h1>Unidentified</h1>" in unidentified
+    assert '<select name="assessment" aria-label="Assessment">' in unidentified
+    assert "1 rejected file without a video is left out" in unidentified
+    assert 'href="/files?video=unidentified&amp;assessment=rejected">Show them' in unidentified
+    # Asking for rejected files lists the ones rejected without being identified.
+    rejected = client.get("/files?video=unidentified&assessment=rejected").text
+    assert _file_ids(rejected) == [junk]
+    assert "<h1>Unidentified · Rejected</h1>" in rejected
+    assert "Review one by one" not in rejected and "left out" not in rejected
+
+    assert listed("video=unidentified&fingerprint=provisional") == [provisional]
+    assert listed("video=unidentified&assessment=unreviewed&fingerprint=complete") == [waiting]
+    assert listed("video=assigned") == [kept, upgrade]
+    assert listed("fingerprint=complete") == [waiting, junk, kept, upgrade]
+    upgrades = client.get("/files?assessment=needs_upgrade").text
+    assert _file_ids(upgrades) == [upgrade]
+    assert "<h1>Needs upgrade</h1>" in upgrades and "<th>Known sources</th>" in upgrades
+    # One video's files, filtered further; the video stays a choice in the Video filter.
+    of_video = client.get(f"/files?video={video}&assessment=kept").text
+    assert _file_ids(of_video) == [kept]
+    assert f'Kept files of <a href="/videos/{video}">v{video} Harbor</a>' in of_video
+    assert f'<option value="{video}" selected>v{video} Harbor</option>' in of_video
+    # Unknown values are ignored rather than refused.
+    everything = [waiting, junk, provisional, kept, upgrade]
+    assert listed("video=x&assessment=nope&fingerprint=bogus") == everything
+    assert "<h1>All files</h1>" in client.get("/files").text
+
+
+def test_old_file_views_redirect_to_filters(client: TestClient) -> None:
+    sign_in(client)
+
+    def moved(query: str) -> str:
+        response = client.get(f"/files?{query}", follow_redirects=False)
+        assert response.status_code == 303, query
+        location: str = response.headers["location"]
+        return location
+
+    assert moved("view=unidentified&q=x&sort=size") == "/files?q=x&sort=size&video=unidentified"
+    assert moved("view=needs_upgrade") == "/files?assessment=needs_upgrade"
+    # The view's assessment wins, as the view's assessment did before.
+    assert moved("view=rejected&assessment=kept") == "/files?assessment=rejected"
+    assert moved("view=provisional") == "/files?fingerprint=provisional"
+    assert moved("view=all&issue=any") == "/files?issue=any"
+    assert moved("view=bogus") == "/files"

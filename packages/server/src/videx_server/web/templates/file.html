@@ -26,7 +26,7 @@
   {% if position.next_id %}<a href="{{ query_url('/files/' ~ position.next_id, queue) }}">{{ "Skip" if position.index else "Next" }} ›</a>
   {% elif position.total %}<span class="muted">End of the list</span>
   {% else %}<span>No more unidentified files</span>{% endif %}
-  <a href="{{ query_url('/files', queue, queue=none, view='unidentified') }}">Back to list</a>
+  <a href="{{ queue_list_url }}">Back to list</a>
 </nav>
 {% endif %}
 {% if done %}
