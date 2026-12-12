@@ -469,20 +469,17 @@ def test_batch_progress_counts_only_files_read(
 
 
 class Recorder:
-    """Passes requests to the server, recording their paths; can act as an older server
-    (no batch routes) or lose the response to a route."""
+    """Passes requests to the server, recording their paths; can lose the response to a
+    route."""
 
     def __init__(self, inner: TestClient) -> None:
         self.inner = inner
         self.paths: list[str] = []
-        self.missing: set[str] = set()
         self.lose: set[str] = set()
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/api/v1")
         self.paths.append(path)
-        if path in self.missing:
-            return httpx.Response(404, json={"detail": "Not Found"})
         response = self.inner.request(
             request.method, str(request.url), content=request.read(), headers=dict(request.headers)
         )
@@ -571,32 +568,7 @@ def test_lost_batch_response_leaves_every_item_retryable(
     assert all(i.result is not None and i.result.created for i in retried)
 
 
-def test_batch_falls_back_on_a_server_without_batch_routes(
-    tmp_path: Path, server: TestClient, inspected: list[str]
-) -> None:
-    del inspected
-    recorder = Recorder(server)
-    recorder.missing = {"/identification-batches", "/collection-batches"}
-    client = recorder.client()
-    paths = [tmp_path / "One.mkv", tmp_path / "Two.mkv"]
-    for number, path in enumerate(paths):
-        _ = make_old(path, bytes([number + 1]) * 4096)
-    items = [c.item for c in run_job(client, CollectJob(paths, [4096, 4096], None, []))]
-    assert [i.state for i in items] == ["saved", "saved"]
-    assert all(i.identification is not None for i in items)
-    # Both files are read, so each is sent on its own. The batch routes come in the same
-    # server version, so one missing route sends everything to the single routes.
-    assert recorder.paths == [
-        "/identification-batches",
-        "/identifications",
-        "/collections",
-        "/identifications",
-        "/collections",
-    ]
-    assert not client.batches
-
-
-def test_batch_route_errors_other_than_a_missing_route_are_not_hidden(
+def test_a_batch_route_error_is_raised_for_every_item(
     server: TestClient,
 ) -> None:
     def unauthorized(request: httpx.Request) -> httpx.Response:
@@ -614,7 +586,7 @@ def test_batch_route_errors_other_than_a_missing_route_are_not_hidden(
     )
     with pytest.raises(ApiError) as caught:
         client.save_collections([command])
-    assert caught.value.code == "authentication_required" and client.batches
+    assert caught.value.code == "authentication_required"
     assert client.save_collections([]) == [] and client.identify_many([]) == []
 
 
@@ -694,21 +666,6 @@ def test_rename_previews_travel_together(tmp_path: Path, server: TestClient) -> 
     assert (one.state, two.state) == ("reported", "reported")
 
 
-def test_rename_previews_fall_back_on_an_older_server(tmp_path: Path, server: TestClient) -> None:
-    recorder = Recorder(server)
-    recorder.missing = {"/rename-preview-batches"}
-    client = recorder.client()
-    items = renameable(server, tmp_path, ["One.mkv", "Two.mkv"])
-    preview_items(client, items)
-    assert [i.state for i in items] == ["ready", "ready"]
-    assert recorder.paths == ["/rename-preview-batches", "/rename-previews", "/rename-previews"]
-    # Only the rename route is missing: the older batch routes are still used.
-    assert not client.rename_preview_batches and client.batches
-    recorder.paths.clear()
-    preview_items(client, items[:1])
-    assert recorder.paths == ["/rename-previews"]
-
-
 def test_a_lost_rename_preview_batch_fails_only_its_items(
     tmp_path: Path, server: TestClient
 ) -> None:
@@ -719,5 +676,4 @@ def test_a_lost_rename_preview_batch_fails_only_its_items(
     preview_items(client, items)
     assert [i.state for i in items] == ["failed", "failed"]
     assert "No response from the server" in items[0].message
-    assert client.rename_preview_batches
     assert client.rename_previews([]) == []
