@@ -379,7 +379,8 @@ def test_scan_type_of_real_files(tmp_path: Path) -> None:
         subprocess.run([*args, *codec, str(path)], check=True)
         return path
 
-    fields = ("-flags", "+ildct+ilme", "-top", "1")
+    # Encoded as fields, top first, from frames flagged that way (FFmpeg 9 has no -top).
+    fields = ("-vf", "setfield=tff", "-flags", "+ildct+ilme")
 
     def scan(path: Path) -> str | None:
         return inspect(path).technical.primary_video.scan_type
@@ -388,18 +389,26 @@ def test_scan_type_of_real_files(tmp_path: Path) -> None:
     assert scan(encode("p.mp4", 3, "-c:v", "mpeg4")) == "progressive"
     assert scan(encode("i.mp4", 3, "-c:v", "mpeg4", *fields)) == "interlaced"
     # Interlaced from 3 s of 5: past the start, which alone reads as progressive.
-    first = encode("first.ts", 3, "-c:v", "mpeg4")
-    second = encode("second.ts", 2, "-c:v", "mpeg4", *fields)
+    encode("first.ts", 3, "-c:v", "mpeg4")
+    encode("second.ts", 2, "-c:v", "mpeg4", *fields)
     late = tmp_path / "late.mp4"
-    copy = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", f"concat:{first}|{second}"]
-    subprocess.run([*copy, "-c", "copy", str(late)], check=True)
+    # Relative names keep a Windows drive letter out of the concat: URL.
+    copy = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", "concat:first.ts|second.ts"]
+    subprocess.run([*copy, "-c", "copy", late.name], check=True, cwd=tmp_path)
     result = inspect(late)
     assert result.technical.primary_video.scan_type is None
     assert result.detections is not None
     assert "mixed_interlacing" in [d.code for d in result.detections]
-    # Encoded as fields from frames not flagged as such, ffmpeg's Matroska muxer declares
-    # the stream progressive.
-    wrong = encode("wrong.mkv", 3, "-c:v", "libx264", "-preset", "ultrafast", *fields[:2])
+    # Matroska that declares interlaced video progressive: its FlagInterlaced element (ID 0x9A,
+    # one byte long) turned from 1 (interlaced) to 2 (progressive). Patched by hand, since
+    # whether ffmpeg writes such a file itself depends on its version.
+    right = encode("right.mkv", 3, "-c:v", "mpeg4", *fields)
+    assert scan(right) == "interlaced"
+    data = right.read_bytes()
+    header = data[: data.index(b"\x1f\x43\xb6\x75")]  # Before the first Cluster.
+    assert header.count(b"\x9a\x81\x01") == 1
+    wrong = tmp_path / "wrong.mkv"
+    wrong.write_bytes(data.replace(b"\x9a\x81\x01", b"\x9a\x81\x02", 1))
     result = inspect(wrong)
     assert result.technical.primary_video.scan_type is None
     assert any("declared progressive" in w for w in result.warnings)
