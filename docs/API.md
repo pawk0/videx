@@ -256,7 +256,7 @@ Unknown extracted values never clear known values. For `primary_video`, compatib
 - `{status: "saved", acknowledgment, replayed}`: the acknowledgment a single save would have returned, and whether it was a replay.
 - `{status: "error", http_status, error}`: the error body a single save would have returned, with its HTTP status; nothing of that item was saved. An unexpected server failure is `500 internal_error` with `retryable=true`.
 
-An invalid item, a repeated `operation_id`, or a list outside 1–100 rejects the whole request with 422 before anything is saved. After a lost batch response, a client retries each unconfirmed command unchanged, in a batch or alone through `POST /collections`; both replay the same receipt. A server without these routes answers 404 without an error envelope; the collector then sends each request on its own.
+An invalid item, a repeated `operation_id`, or a list outside 1–100 rejects the whole request with 422 before anything is saved. After a lost batch response, a client retries each unconfirmed command unchanged, in a batch or alone through `POST /collections`; both replay the same receipt.
 
 Review uses `POST /collection-previews` with:
 

@@ -45,7 +45,6 @@ from videx_contracts.api.resources import (
     ServerInfo,
     Video,
 )
-from videx_contracts.common import Fingerprint
 from videx_contracts.errors import ErrorEnvelope
 from videx_contracts.wire import to_wire
 
@@ -93,11 +92,6 @@ type SaveOutcome = tuple[CollectionResult, Acknowledgment] | ApiError | Uncertai
 type PreviewOutcome = PreviewEnvelope | ApiError | UncertainOutcome
 
 
-def _route_missing(exc: ApiError) -> bool:
-    """A 404 without a Videx error envelope: a server older than the route."""
-    return exc.status == 404 and exc.code == "http_error"
-
-
 class VidexClient:
     def __init__(
         self,
@@ -109,10 +103,6 @@ class VidexClient:
         self.base_url = normalize_base_url(base_url)
         self._key = api_key
         self._http = http or httpx.Client(timeout=timeout)
-        # Cleared when the server turns out not to have the batch routes.
-        self.batches = True
-        # Likewise for ``/rename-preview-batches``, which came in a later server version.
-        self.rename_preview_batches = True
 
     def close(self) -> None:
         self._http.close()
@@ -189,29 +179,13 @@ class VidexClient:
                 return names
             cursor = page.next_cursor
 
-    def identify(self, fingerprint: Fingerprint, filename: str) -> IdentificationResult:
-        request = IdentificationRequest(fingerprint=fingerprint, filename=filename)
-        return self._parse(
-            IdentificationResult, self._json("POST", "/identifications", to_wire(request))
-        )
-
     def identify_many(self, requests: list[IdentificationRequest]) -> list[IdentificationResult]:
-        """One result per request, in order; at most ``MAX_BATCH_ITEMS`` requests.
-
-        Falls back to one request per item on a server without ``/identification-batches``."""
+        """One result per request, in order; at most ``MAX_BATCH_ITEMS`` requests."""
         if not requests:
             return []
-        if self.batches:
-            body = to_wire(IdentificationBatchRequest(items=requests))
-            try:
-                data = self._json("POST", "/identification-batches", body)
-            except ApiError as exc:
-                if not _route_missing(exc):
-                    raise
-                self.batches = False
-            else:
-                return self._parse(IdentificationBatchResult, data).items
-        return [self.identify(r.fingerprint, r.filename) for r in requests]
+        body = to_wire(IdentificationBatchRequest(items=requests))
+        data = self._json("POST", "/identification-batches", body)
+        return self._parse(IdentificationBatchResult, data).items
 
     # ------------------------------------------------------------ collection
 
@@ -223,28 +197,12 @@ class VidexClient:
         """Send several collection commands; each item's outcome or error, in order.
 
         Items are independent: an error for one says nothing about the others. A raised
-        ``UncertainOutcome`` or ``ApiError`` applies to every item. On a server without
-        ``/collection-batches``, the commands are sent one by one, unchanged, and a lost
-        response becomes that item's ``UncertainOutcome``."""
+        ``UncertainOutcome`` or ``ApiError`` applies to every item."""
         if not commands:
             return []
-        if self.batches:
-            body = to_wire(CollectionBatchRequest(items=commands))
-            try:
-                data = self._json("POST", "/collection-batches", body)
-            except ApiError as exc:
-                if not _route_missing(exc):
-                    raise
-                self.batches = False
-            else:
-                return [_outcome(i) for i in self._parse(CollectionBatchResult, data).items]
-        outcomes: list[SaveOutcome] = []
-        for command in commands:
-            try:
-                outcomes.append(self.save_collection(command))
-            except (ApiError, UncertainOutcome) as exc:
-                outcomes.append(exc)
-        return outcomes
+        body = to_wire(CollectionBatchRequest(items=commands))
+        data = self._json("POST", "/collection-batches", body)
+        return [_outcome(i) for i in self._parse(CollectionBatchResult, data).items]
 
     def collection_preview(
         self,
@@ -269,29 +227,12 @@ class VidexClient:
     def rename_previews(self, requests: list[RenamePreviewRequest]) -> list[PreviewOutcome]:
         """Each request's preview or error, in order; at most ``MAX_BATCH_ITEMS`` requests.
 
-        A raised ``UncertainOutcome`` or ``ApiError`` applies to every item. On a server without
-        ``/rename-preview-batches``, the requests are sent one by one, and an error or a lost
-        response becomes that item's outcome."""
+        A raised ``UncertainOutcome`` or ``ApiError`` applies to every item."""
         if not requests:
             return []
-        if self.rename_preview_batches:
-            body = to_wire(RenamePreviewBatchRequest(items=requests))
-            try:
-                data = self._json("POST", "/rename-preview-batches", body)
-            except ApiError as exc:
-                if not _route_missing(exc):
-                    raise
-                self.rename_preview_batches = False
-            else:
-                result = self._parse(RenamePreviewBatchResult, data)
-                return [_preview_outcome(i) for i in result.items]
-        outcomes: list[PreviewOutcome] = []
-        for request in requests:
-            try:
-                outcomes.append(self.rename_preview(request))
-            except (ApiError, UncertainOutcome) as exc:
-                outcomes.append(exc)
-        return outcomes
+        body = to_wire(RenamePreviewBatchRequest(items=requests))
+        data = self._json("POST", "/rename-preview-batches", body)
+        return [_preview_outcome(i) for i in self._parse(RenamePreviewBatchResult, data).items]
 
     def rename_check(self, preview_token: str) -> RenameCheckResponse:
         body = to_wire(RenameCheckRequest(preview_token=preview_token))

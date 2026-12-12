@@ -1,8 +1,6 @@
 import os
 from pathlib import Path
 
-import pytest
-
 from videx_collector.batch import Batch
 from videx_collector.collecting import CollectedFile
 from videx_collector.hashing import HashResult, LocalSnapshot
@@ -59,7 +57,6 @@ def test_selected_copies_are_trashed_and_an_unselected_one_kept(tmp_path: Path) 
     assert [(d.item, d.kept) for d in check.duplicates] == [(b1, a1)]
 
 
-@pytest.mark.skipif(not hasattr(os, "link"), reason="needs hard links")
 def test_hard_links_to_the_kept_copy_are_left_alone(tmp_path: Path) -> None:
     a1 = saved(tmp_path / "x.mkv", b"1", 1)
     link = tmp_path / "linked.mkv"
