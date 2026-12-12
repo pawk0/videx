@@ -14,7 +14,8 @@
   </select>
   {% endif %}
   <select name="issue" aria-label="Detected issue">
-    <option value="">Any or no detected issue</option>
+    <option value="">With or without detected issues</option>
+    <option value="any" {% if issue == "any" %}selected{% endif %}>Has detected issues</option>
     {% for code in DETECTION_CODES %}<option value="{{ code }}" {% if code == issue %}selected{% endif %}>{{ DETECTION_LABELS[code] }}</option>{% endfor %}
   </select>
   {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}

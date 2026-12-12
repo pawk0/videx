@@ -528,7 +528,7 @@ The catalog should support:
 - An Unidentified view for saved files not yet assigned to a video.
 - Recognizing previously rejected files and seeing their notes and flaws.
 - Finding needs-upgrade files together with their flaws, detected issues, and known sources.
-- Finding files with a given detected issue that is not dismissed.
+- Finding files with a given detected issue, or with any, that is not dismissed.
 - Finding clips with unknown sources and inspecting known source videos.
 
 Exact screens, filters, and additional views remain to be designed.

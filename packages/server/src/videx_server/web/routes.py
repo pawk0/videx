@@ -1029,6 +1029,8 @@ FILE_VIEWS: dict[str, dict[str, Any]] = {
     "provisional": {"title": "Provisional", "provisional": True},
 }
 
+# The ``issue`` filter's value for files with any detected issue they have not dismissed.
+ANY_ISSUE = "any"
 
 MATCH_REASONS = {
     "title_similarity": "similar to the video title",
@@ -1060,7 +1062,7 @@ async def files_page(request: Request) -> Response:
     if assessment not in (None, *ASSESSMENTS):
         assessment = None
     issue = params.get("issue") or None
-    if issue not in DETECTION_CODES:
+    if issue != ANY_ISSUE and issue not in DETECTION_CODES:
         issue = None
     listing = browse.Listing.parse(
         browse.FILE_SORTS,
@@ -1079,7 +1081,8 @@ async def files_page(request: Request) -> Response:
             unassigned=view.get("unassigned"),
             assessment=cast(str | None, assessment),
             provisional=view.get("provisional"),
-            detection=issue,
+            detection=None if issue == ANY_ISSUE else issue,
+            detected=True if issue == ANY_ISSUE else None,
         )
         ids = [f.id for f in result.items]
         video = None if video_id is None else session.get(Video, video_id)

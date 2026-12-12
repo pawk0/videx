@@ -141,6 +141,7 @@ def filter_files[*Ts](
     provisional: bool | None = None,
     origin_id: int | None = None,
     detection: str | None = None,
+    detected: bool | None = None,
 ) -> Select[*Ts]:
     """Apply the file listing filters shared by the API and the browser catalog."""
     if text:
@@ -173,6 +174,10 @@ def filter_files[*Ts](
                 FileDetection.code == detection,
                 FileDetection.dismissed.is_(False),
             )
+        )
+    if detected is True:  # Files with any detected issue they have not dismissed.
+        stmt = stmt.where(
+            exists().where(FileDetection.file_id == File.id, FileDetection.dismissed.is_(False))
         )
     return stmt
 
