@@ -78,7 +78,7 @@ EXTENSION_CONTAINERS = {
 INT64_MAX = 2**63 - 1
 # Increase whenever a change here can give different results for the same file, so inspections
 # remembered in the local hash cache (videx_collector.cache) are made again.
-INSPECTION_VERSION = 5
+INSPECTION_VERSION = 4
 # Where in the file the primary stream's frames are sampled for scan type, as fractions of the
 # duration, and how many packets are decoded at each point.
 FRAME_SAMPLE_POINTS = (Fraction(0), Fraction(1, 5), Fraction(2, 5), Fraction(3, 5), Fraction(4, 5))
