@@ -60,6 +60,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       QT_QPA_PLATFORM: offscreen
+      VIDEX_REQUIRE_FFMPEG: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,35 +68,14 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           qt: "true"
-      # The tests that run real FFmpeg skip without ffmpeg and ffprobe on PATH, so install them
-      # here, where the collector's inspection and detection run on both OSes. Each version is
-      # pinned, so a new FFmpeg cannot change test results by itself, and both OSes run the same
-      # release; raise them together in a change of their own, with a run that shows the tests
-      # pass on it.
-      # Linux: Ubuntu 26.04's release archive, which keeps this version for the life of the
-      # release. ffmpeg needs its libraries only at a minimum version, so they are pinned too.
-      # An ubuntu-latest without this version fails here, which is the signal to update it.
-      - name: Install FFmpeg (Linux)
-        if: runner.os == 'Linux'
-        env:
-          FFMPEG_VERSION: "7:8.0.1-3ubuntu2"
-        run: |
-          packages=()
-          for name in ffmpeg libavcodec62 libavdevice62 libavfilter11 libavformat62 libavutil60 \
-            libswresample6 libswscale9; do
-            packages+=("$name=$FFMPEG_VERSION")
-          done
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "${packages[@]}"
-          ffprobe -version
-      # Windows: the Chocolatey community package, which keeps every published version.
-      - name: Install FFmpeg (Windows)
-        if: runner.os == 'Windows'
-        env:
-          FFMPEG_VERSION: "8.0.1"
-        run: |
-          choco install ffmpeg --version "$env:FFMPEG_VERSION" --yes --no-progress
-          ffprobe -version
+      # The tests that run real FFmpeg (marked ffmpeg) skip without ffmpeg and ffprobe on PATH, so
+      # install them here, where the collector's inspection and detection run on both OSes, and
+      # make a missing one fail them (VIDEX_REQUIRE_FFMPEG) instead of skipping. The full suite
+      # runs on the newest pinned release; the ffmpeg-oldest job runs those tests on the oldest
+      # the collector supports. .github/ffmpeg/versions has both, and how to raise them.
+      - name: Install FFmpeg
+        shell: bash
+        run: bash .github/ffmpeg/install.sh newest "$RUNNER_TEMP/ffmpeg"
       # Pyrefly only checks the sys.platform branches of the OS it runs on, and the
       # collector has Windows-only code; the lint job covers Linux.
       - name: Pyrefly (Windows)
@@ -116,6 +96,29 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+
+  ffmpeg-oldest:
+    name: Real-FFmpeg tests (oldest FFmpeg)
+    # Linux, where the oldest supported release is what an LTS distribution still ships; on
+    # Windows, FFmpeg is usually downloaded new. The rest of the suite does not call FFmpeg.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      QT_QPA_PLATFORM: offscreen
+      VIDEX_REQUIRE_FFMPEG: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Qt's libraries too: collecting the tests imports every collector test module.
+      - uses: ./.github/actions/setup
+        with:
+          qt: "true"
+          save-cache: "false"
+      - name: Install FFmpeg
+        run: bash .github/ffmpeg/install.sh oldest "$RUNNER_TEMP/ffmpeg"
+      - name: Pytest (real FFmpeg)
+        run: uv run --no-sync pytest -ra -m ffmpeg
 
   coverage:
     name: Coverage

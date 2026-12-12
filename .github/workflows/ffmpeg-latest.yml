@@ -1,0 +1,52 @@
+name: FFmpeg latest
+
+# CI pins FFmpeg (.github/ffmpeg/versions), so a new release cannot change a pull request's
+# result by itself. This runs the real-FFmpeg tests on conda-forge's newest release instead, and
+# fails either way something needs doing: the tests fail on it (fix the collector or the tests
+# before raising the pin), or they pass and it is newer than the pin (raise newest).
+on:
+  schedule:
+    - cron: "41 3 * * 1" # Mondays
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  latest:
+    name: Real-FFmpeg tests (latest FFmpeg, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      QT_QPA_PLATFORM: offscreen
+      VIDEX_REQUIRE_FFMPEG: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Qt's libraries too: collecting the tests imports every collector test module.
+      - uses: ./.github/actions/setup
+        with:
+          qt: "true"
+          save-cache: "false"
+      - name: Install FFmpeg
+        id: ffmpeg
+        shell: bash
+        run: bash .github/ffmpeg/install.sh latest "$RUNNER_TEMP/ffmpeg"
+      - name: Pytest (real FFmpeg)
+        run: uv run --no-sync pytest -ra -m ffmpeg
+      - name: Pinned newest is the latest
+        shell: bash
+        env:
+          LATEST: ${{ steps.ffmpeg.outputs.version }}
+        run: |
+          pinned=$(sed -n 's/^newest=//p' .github/ffmpeg/versions)
+          if [ "$LATEST" != "$pinned" ]; then
+            echo "::error file=.github/ffmpeg/versions::FFmpeg $LATEST passes the real-FFmpeg tests; raise newest from $pinned in a change of its own"
+            exit 1
+          fi
+          echo "FFmpeg $LATEST is the latest release and the pinned newest"
