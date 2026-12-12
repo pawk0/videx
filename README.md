@@ -39,6 +39,13 @@ uv run pytest --cov    # with a branch coverage report
 
 Run the applications with `uv run videx-server` and `uv run videx-collector`.
 
+The tests marked `ffmpeg` run real `ffmpeg` and `ffprobe` and are skipped where they are not on `PATH`. CI runs them on the oldest FFmpeg the collector supports and on the newest, both pinned in `.github/ffmpeg/versions`. To run them on either release locally (Linux, or Git Bash on Windows):
+
+```sh
+bash .github/ffmpeg/install.sh oldest ~/ffmpeg-oldest   # or newest; prints the bin folder
+PATH=~/ffmpeg-oldest/bin:$PATH uv run pytest -m ffmpeg  # on Windows: ~/ffmpeg-oldest/Library/bin
+```
+
 ## Running the server
 
 The server needs an API key (at least 32 characters) and a preview-token signing key file. Generate both once and keep them in backed-up, access-restricted storage:
@@ -64,7 +71,7 @@ Database migrations run automatically at startup. Open the server URL in a brows
 
 ## Running the collector
 
-`uv run videx-collector` opens the desktop app. Enter the server URL and API key under **Settings**; the key is saved in the system credential store when one is available, otherwise only for the current session. Media inspection uses `ffprobe` from [FFmpeg](https://ffmpeg.org/) (on `PATH`, or set its location in Settings); without it, files are still fingerprinted and saved without technical metadata.
+`uv run videx-collector` opens the desktop app. Enter the server URL and API key under **Settings**; the key is saved in the system credential store when one is available, otherwise only for the current session. Media inspection uses `ffprobe` from [FFmpeg](https://ffmpeg.org/) 6.1 or newer (on `PATH`, or set its location in Settings); without it, files are still fingerprinted and saved without technical metadata.
 
 Files are read in full only the first time they are collected on a computer. The collector remembers each file's fingerprint and inspection in a local cache (`hash-cache.sqlite3` in the app's data folder, such as `%LOCALAPPDATA%\Videx\Videx Collector` on Windows), and later runs reuse them while the file's size and modification time are unchanged. Tick **Re-read known files** next to **Collect** to hash and inspect everything again; deleting the cache file is also safe.
 

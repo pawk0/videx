@@ -12,7 +12,11 @@ All paths are relative to the repository root. The drivers live in `.claude/skil
 
 Already present in the cloud container: Python 3.15 through `uv`, `ffmpeg`/`ffprobe` (media
 inspection and the test videos), Node with Playwright and Chromium (`require('playwright')`
-works from any directory), and `tmux`. Nothing needed `apt-get`. Qt runs with
+works from any directory), and `tmux`. Nothing needed `apt-get`. The environment's setup
+script installs the two FFmpeg releases CI tests on (`.github/ffmpeg/versions`): the newest on
+`PATH` (`/usr/local/bin`) and the oldest in `/opt/ffmpeg/oldest/bin`. Check with
+`ffprobe -version`; where they are missing, `bash .github/ffmpeg/install.sh newest|oldest DIR`
+installs either one into `DIR`. Qt runs with
 `QT_QPA_PLATFORM=offscreen`, which `collector.py` sets itself; no X server or xvfb is needed.
 
 ## Setup
@@ -169,7 +173,14 @@ uv run --offline pyrefly check
 uv run --offline lint-imports
 ```
 
-All pass (about 630 tests, ~35 s). Real-FFmpeg tests are skipped where `ffmpeg` is missing.
+All pass (about 660 tests, ~45 s). The tests marked `ffmpeg` (real FFmpeg) are skipped where
+`ffmpeg` or `ffprobe` is missing; `VIDEX_REQUIRE_FFMPEG=1` makes that a failure, as in CI. Run
+them on the oldest supported FFmpeg too, as CI does, before pushing a change that touches
+inspection or detection:
+
+```bash
+PATH=/opt/ffmpeg/oldest/bin:$PATH uv run --offline pytest -q -m ffmpeg
+```
 
 ## Gotchas
 

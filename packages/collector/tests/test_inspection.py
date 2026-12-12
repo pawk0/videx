@@ -1,5 +1,4 @@
 import json
-import shutil
 import subprocess
 from fractions import Fraction
 from pathlib import Path
@@ -370,7 +369,7 @@ def test_a_failed_frame_sample_leaves_scan_type_unknown(monkeypatch: pytest.Monk
     assert "Scan type is unknown." in result.warnings
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+@pytest.mark.ffmpeg
 def test_scan_type_of_real_files(tmp_path: Path) -> None:
     def encode(name: str, seconds: int, *codec: str) -> Path:
         path = tmp_path / name

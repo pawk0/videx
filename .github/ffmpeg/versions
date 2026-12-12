@@ -1,0 +1,11 @@
+# The FFmpeg releases the tests run on, installed from conda-forge by install.sh in this folder.
+# The collector supports FFmpeg 6.1 and newer (README.md, "Running the collector").
+#
+# newest: CI's full test suite, on Linux and Windows.
+# oldest: CI's real-FFmpeg tests on Linux; the oldest release the collector supports.
+#
+# Raise newest in a change of its own once the scheduled "FFmpeg latest" workflow passes on the
+# new release (it fails when conda-forge has a newer one than this). Raise oldest only together
+# with the supported minimum in README.md.
+newest=9.1.0
+oldest=6.1.0
