@@ -127,6 +127,7 @@
     <h2>Assessment</h2>
     <form method="post" action="/files/{{ file.id }}/assessment" class="inline">
       {{ hidden(user, file.revision) }}
+      {% if queue %}<input type="hidden" name="back" value="{{ query_url('/files/' ~ file.id, queue) }}">{% endif %}
       <select name="assessment">
         {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == file.assessment %}selected{% endif %}>{{ a }}</option>{% endfor %}
       </select>

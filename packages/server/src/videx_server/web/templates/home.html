@@ -7,7 +7,7 @@
 <h2>Needs attention</h2>
 <div class="tiles">
   {% set tiles = [
-    ("/files?view=unidentified", counts.unidentified, "Unidentified files", "Saved without a video; assign them."),
+    ("/files?view=unidentified", counts.unidentified, "Unidentified files", "Saved without a video and not rejected; assign them."),
     ("/files?assessment=unreviewed", counts.unreviewed, "Unreviewed files", "No assessment recorded yet."),
     ("/files?view=provisional", counts.provisional, "Provisional files", "Missing a full hash or size; merge when collected."),
     ("/files?view=needs_upgrade", counts.needs_upgrade, "Needs upgrade", "Kept for now; a better copy is wanted."),
@@ -41,6 +41,6 @@
 </table>
 {% if counts.unidentified > recent | length %}<p><a href="/files?view=unidentified&sort=id&dir=desc">All {{ counts.unidentified }} unidentified files →</a></p>{% endif %}
 {% else %}
-<p class="muted">Every file is assigned to a video.</p>
+<p class="muted">No files are waiting to be identified.</p>
 {% endif %}
 {% endblock %}

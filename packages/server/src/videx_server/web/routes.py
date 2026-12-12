@@ -435,14 +435,19 @@ def _listing_params(listing: browse.Listing, filters: dict[str, object]) -> dict
     }
 
 
+def _issue_param(value: str | None) -> str | None:
+    """The ``issue`` filter: a detection code, ``any``, or ``None`` for anything else."""
+    return value if value == browse.ANY_ISSUE or value in DETECTION_CODES else None
+
+
 # Review queues: a page opened from a list to go through one by one carries that list's
 # search and sort, so a decision can move on to the item that followed it.
 @dataclass(frozen=True, slots=True)
-class Queue:
-    """The unidentified files queue: assigning a file moves on to the next."""
+class ReviewQueue:
+    """What the review queues share: the list's search and sort, carried in the URL."""
 
-    NAME: ClassVar[str] = "unidentified"
-    SORTS: ClassVar[dict[str, SQLColumnExpression[Any]]] = browse.FILE_SORTS
+    NAME: ClassVar[str]
+    SORTS: ClassVar[dict[str, SQLColumnExpression[Any]]]
     listing: browse.Listing
     text: str | None
 
@@ -454,14 +459,14 @@ class Queue:
         return cls(listing, get("q") or None, **cls.parse_filters(get))
 
     @classmethod
-    def parse_filters(cls, get: Callable[[str], str | None]) -> dict[str, Any]:  # noqa: ARG003 — subclasses read it
+    def parse_filters(cls, get: Callable[[str], str | None]) -> dict[str, Any]:
         """The list's other filters, as keyword arguments for the queue."""
-        return {}
+        raise NotImplementedError
 
     @property
     def filters(self) -> dict[str, object]:
         """The list's other filters, as query parameters."""
-        return {}
+        raise NotImplementedError
 
     @property
     def params(self) -> dict[str, object]:
@@ -474,12 +479,31 @@ class Queue:
             "dir": "desc" if self.listing.descending else None,
         }
 
+
+@dataclass(frozen=True, slots=True)
+class UnidentifiedQueue(ReviewQueue):
+    """The unidentified files queue: assigning a file moves on to the next."""
+
+    NAME: ClassVar[str] = "unidentified"
+    SORTS: ClassVar[dict[str, SQLColumnExpression[Any]]] = browse.FILE_SORTS
+    issue: str | None = None
+
+    @classmethod
+    @override
+    def parse_filters(cls, get: Callable[[str], str | None]) -> dict[str, Any]:
+        return {"issue": _issue_param(get("issue"))}
+
+    @property
+    @override
+    def filters(self) -> dict[str, object]:
+        return {"issue": self.issue}
+
     def position(self, session: Session, item_id: int) -> browse.QueuePosition:
-        return browse.unidentified_queue(session, item_id, self.listing, self.text)
+        return browse.unidentified_queue(session, item_id, self.listing, self.text, self.issue)
 
 
 @dataclass(frozen=True, slots=True)
-class CompareQueue(Queue):
+class CompareQueue(ReviewQueue):
     """Videos with files to compare: once a video has none left, it moves on to the next."""
 
     NAME: ClassVar[str] = "compare"
@@ -506,7 +530,6 @@ class CompareQueue(Queue):
             "source_missing": "true" if self.source_missing else None,
         }
 
-    @override
     def position(
         self, session: Session, item_id: int, anchor: browse.Anchor | None = None
     ) -> browse.QueuePosition:
@@ -529,7 +552,7 @@ class CompareQueue(Queue):
 
 async def assigned_target(request: Request, form: Form, file_id: int) -> str:
     """Back to the file, or in the review queue on to the next unidentified file."""
-    queue = Queue.parse(form.get)
+    queue = UnidentifiedQueue.parse(form.get)
     if queue is None:
         return f"/files/{file_id}"
     position = await read(request, lambda session: queue.position(session, file_id))
@@ -1023,14 +1046,11 @@ async def origin_remove(request: Request, file_id: int, origin_id: int) -> Respo
 
 FILE_VIEWS: dict[str, dict[str, Any]] = {
     "all": {"title": "All files"},
-    "unidentified": {"title": "Unidentified", "unassigned": True},
+    "unidentified": {"title": "Unidentified", "unidentified": True},
     "needs_upgrade": {"title": "Needs upgrade", "assessment": "needs_upgrade"},
     "rejected": {"title": "Rejected", "assessment": "rejected"},
     "provisional": {"title": "Provisional", "provisional": True},
 }
-
-# The ``issue`` filter's value for files with any detected issue they have not dismissed.
-ANY_ISSUE = "any"
 
 MATCH_REASONS = {
     "title_similarity": "similar to the video title",
@@ -1061,9 +1081,7 @@ async def files_page(request: Request) -> Response:
     assessment = params.get("assessment") or view.get("assessment")
     if assessment not in (None, *ASSESSMENTS):
         assessment = None
-    issue = params.get("issue") or None
-    if issue != ANY_ISSUE and issue not in DETECTION_CODES:
-        issue = None
+    issue = _issue_param(params.get("issue"))
     listing = browse.Listing.parse(
         browse.FILE_SORTS,
         params.get("sort"),
@@ -1078,11 +1096,10 @@ async def files_page(request: Request) -> Response:
             listing,
             text=text,
             video_id=video_id,
-            unassigned=view.get("unassigned"),
+            unidentified=view.get("unidentified", False),
             assessment=cast(str | None, assessment),
             provisional=view.get("provisional"),
-            detection=None if issue == ANY_ISSUE else issue,
-            detected=True if issue == ANY_ISSUE else None,
+            issue=issue,
         )
         ids = [f.id for f in result.items]
         video = None if video_id is None else session.get(Video, video_id)
@@ -1092,6 +1109,9 @@ async def files_page(request: Request) -> Response:
             "parents": q.parent_ids_by_file(session, ids),
             "video_names": q.video_names(session, (f.video_id for f in result.items)),
             "video": video,
+            "rejected_unidentified": browse.rejected_unidentified_count(session)
+            if view.get("unidentified")
+            else 0,
         }
 
     context = await read(request, load)
@@ -1114,7 +1134,9 @@ async def files_page(request: Request) -> Response:
             "issue": issue,
             "listing": listing,
             "params": _listing_params(listing, filters),
-            "queue": (Queue(listing, text).params if view.get("unassigned") else None),
+            "queue": (
+                UnidentifiedQueue(listing, text, issue).params if view.get("unidentified") else None
+            ),
             **context,
         },
     )
@@ -1156,7 +1178,7 @@ async def file_create(request: Request) -> Response:
 @router.get("/files/{file_id}")
 async def file_page(request: Request, file_id: int) -> Response:
     user = await run_in_threadpool(require_user, request)
-    queue = Queue.parse(request.query_params.get)
+    queue = UnidentifiedQueue.parse(request.query_params.get)
     done_id = _int_param(request.query_params.get("done"))
 
     def load(session: Session) -> dict[str, object]:
@@ -1323,7 +1345,7 @@ async def file_assign_replace(request: Request, file_id: int) -> Response:
         command,
         lambda session: files.edit_file(session, file_id, command),
     )
-    queue = Queue.parse(form.get)
+    queue = UnidentifiedQueue.parse(form.get)
     back = await assigned_target(request, form, file_id)
     parameters = {"old_file_id": old_file_id, "replacement_file_id": file_id}
     fields = [("action", "replace"), ("file_id", str(old_file_id))]

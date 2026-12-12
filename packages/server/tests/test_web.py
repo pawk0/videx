@@ -407,6 +407,44 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     assert post(f"/files/{a}/assign", a, video_id=str(video)) == f"/files/{a}"
 
 
+def test_rejected_files_do_not_wait_to_be_identified(client: TestClient, api: Api) -> None:
+    a, junk, b = (
+        api.mutate("POST", "/files", filenames=[f"{x}.mkv"])["file_id"]
+        for x in ("first", "junk", "second")
+    )
+    api.mutate("POST", f"/files/{junk}/assessment", expected_revision=1, assessment="rejected")
+    csrf = sign_in(client)
+
+    home = client.get("/").text
+    assert re.search(r'<span class="count">2</span>\s*<span class="label">Unidentified', home)
+    assert "first.mkv" in home and "second.mkv" in home and "junk.mkv" not in home
+    listing = client.get("/files?view=unidentified").text
+    assert f'href="/files/{junk}' not in listing
+    assert "1 rejected file without a video is left out" in listing
+    assert "rejected file" not in client.get("/files").text  # Only the unidentified list says so.
+    page = client.get(f"/files/{a}?queue=unidentified").text
+    assert "Unidentified · 2 left" in page
+    assert f'href="/files/{b}?queue=unidentified">Skip' in page  # Past the rejected file.
+
+    # Rejecting a file from the queue keeps the queue; the file drops out of it.
+    response = client.post(
+        f"/files/{b}/assessment",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "expected_revision": str(api.file(b)["revision"]),
+            "assessment": "rejected",
+            "back": f"/files/{b}?queue=unidentified",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+    page = client.get(response.headers["location"]).text
+    assert "Unidentified · 1 left" in page
+    assert f'href="/files/{a}?queue=unidentified">' in page  # Prev
+    assert f'value="/files/{b}?queue=unidentified"' in page  # The form keeps the queue.
+
+
 def _reviewable_video(api: Api, name: str, *assessments: str) -> tuple[int, list[int]]:
     """A video with one file per assessment, and their numbers."""
     video = api.mutate("POST", "/videos", name=name)["video_id"]

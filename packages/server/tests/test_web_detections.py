@@ -2,6 +2,7 @@
 
 import html
 import re
+import uuid
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -136,6 +137,46 @@ def test_file_list_filters_by_any_issue(client: TestClient, api: Api) -> None:
     )
     page = client.get("/files", params={"issue": "any"}).text
     assert f'href="/files/{silent}"' not in page
+
+
+def test_unidentified_queue_keeps_the_issue_filter(client: TestClient, api: Api) -> None:
+    first = collect(api, HASH_A, SILENT)
+    clean = collect(api, HASH_B)  # Between the two, but left out by the filter.
+    last = collect(api, "c" * 64, SILENT, CUT)
+    csrf = sign_in(client)
+    listing = client.get("/files?view=unidentified&issue=audio_missing").text
+    assert f'href="/files/{clean}' not in listing
+    assert f'href="/files/{first}?queue=unidentified&amp;issue=audio_missing">' in listing
+    assert "Review one by one" in listing
+
+    page = client.get(f"/files/{first}?queue=unidentified&issue=audio_missing").text
+    assert "Unidentified · 2 left" in page
+    assert f'href="/files/{last}?queue=unidentified&amp;issue=audio_missing">Skip' in page
+    assert 'href="/files?issue=audio_missing&amp;view=unidentified">Back to list' in page
+
+    # Assigning moves on to the next file in the filtered list, skipping the clean one.
+    video = api.mutate("POST", "/videos", name="Target")["video_id"]
+    response = client.post(
+        f"/files/{first}/assign",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "expected_revision": str(api.file(first)["revision"]),
+            "video_id": str(video),
+            "queue": "unidentified",
+            "issue": "audio_missing",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+    assert response.headers["location"] == (
+        f"/files/{last}?queue=unidentified&issue=audio_missing&done={first}"
+    )
+    # "Any issue" is carried too, and an unknown value is dropped.
+    page = client.get(f"/files/{last}?queue=unidentified&issue=any").text
+    assert "Unidentified · 1 left" in page
+    page = client.get(f"/files/{last}?queue=unidentified&issue=made_up").text
+    assert "Unidentified · 2 left" in page  # The clean file and this one.
 
 
 def test_compare_panel_shows_detected_issues(client: TestClient, api: Api) -> None:

@@ -24,6 +24,7 @@
   <button type="submit">Filter</button>
 </form>
 {{ pager("/files", params, page, "files") }}
+{% if rejected_unidentified %}<p class="muted">{{ rejected_unidentified }} rejected file{{ "s" if rejected_unidentified != 1 }} without a video {{ "are" if rejected_unidentified != 1 else "is" }} left out: a rejected file needs no video. <a href="/files?view=rejected">Rejected files</a></p>{% endif %}
 {% if queue and page.items %}<p><a href="{{ query_url('/files/' ~ page.items[0].id, queue) }}">Review one by one ›</a> <span class="muted">Assigning a file moves on to the next.</span></p>{% endif %}
 
 <form method="post" action="/files/bulk" id="bulk">

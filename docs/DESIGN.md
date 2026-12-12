@@ -525,7 +525,7 @@ Playing changes nothing in the catalog or on disk.
 The catalog should support:
 
 - Browsing videos and their file variants, origins, assessments, and ancestry.
-- An Unidentified view for saved files not yet assigned to a video.
+- An Unidentified view for saved files not yet assigned to a video, apart from rejected ones: a file rejected without being identified needs no video, so it does not wait there. Going through the view one by one visits the files it lists, with the same search and filters.
 - Recognizing previously rejected files and seeing their notes and flaws.
 - Finding needs-upgrade files together with their flaws, detected issues, and known sources.
 - Finding files with a given detected issue, or with any, that is not dismissed.

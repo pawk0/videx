@@ -51,6 +51,23 @@ _VIDEO_FILE_COUNT = (
 )
 _ACCEPTED = ("kept", "needs_upgrade")
 
+# Files waiting to be identified: saved without a video and not rejected. A file rejected
+# without being identified needs no video, so it never waits in the unidentified list or queue.
+UNIDENTIFIED = and_(File.video_id.is_(None), File.assessment != "rejected")
+# Files rejected without being identified, which the unidentified list leaves out.
+REJECTED_UNIDENTIFIED = and_(File.video_id.is_(None), File.assessment == "rejected")
+
+# The ``issue`` filter's value for files with any detected issue they have not dismissed;
+# any other value is a detection code.
+ANY_ISSUE = "any"
+
+
+def _issue_filters(issue: str | None) -> dict[str, Any]:
+    """``filter_files`` arguments for an ``issue`` filter value."""
+    if issue == ANY_ISSUE:
+        return {"detected": True}
+    return {"detection": issue}
+
 
 # How far apart a video's files are, to take the easy decisions first: its best file (most
 # pixels, then highest bitrate) against its worst (fewest, then lowest), among the kept,
@@ -282,22 +299,21 @@ def browse_files(
     *,
     text: str | None = None,
     video_id: int | None = None,
-    unassigned: bool | None = None,
+    unidentified: bool = False,
     assessment: str | None = None,
     provisional: bool | None = None,
-    detection: str | None = None,
-    detected: bool | None = None,
+    issue: str | None = None,
 ) -> BrowsePage[r.FileSummary]:
     stmt = filter_files(
         select(File),
         text=text,
         video_id=video_id,
-        unassigned=unassigned,
         assessment=assessment,
         provisional=provisional,
-        detection=detection,
-        detected=detected,
+        **_issue_filters(issue),
     )
+    if unidentified:
+        stmt = stmt.where(UNIDENTIFIED)
     rows, total, page = _browse(session, stmt, listing, FILE_SORTS[listing.sort], File.id)
     return BrowsePage([s.file_summary(f) for f in rows], total, page, listing.per_page)
 
@@ -337,11 +353,20 @@ def _position(rows: list[tuple[int, bool]], item_id: int) -> QueuePosition:
 
 
 def unidentified_queue(
-    session: Session, file_id: int, listing: Listing, text: str | None = None
+    session: Session,
+    file_id: int,
+    listing: Listing,
+    text: str | None = None,
+    issue: str | None = None,
 ) -> QueuePosition:
-    """The neighbours of ``file_id`` in the unidentified list as sorted and filtered."""
-    pending = File.video_id.is_(None)
-    stmt = filter_files(select(File.id, pending), text=text).where(or_(pending, File.id == file_id))
+    """The neighbours of ``file_id`` in the unidentified list as sorted and filtered.
+
+    Takes the same filters as the list, so going through it one by one visits the files that
+    list showed.
+    """
+    stmt = filter_files(select(File.id, UNIDENTIFIED), text=text, **_issue_filters(issue)).where(
+        or_(UNIDENTIFIED, File.id == file_id)
+    )
     ordered = session.execute(_ordered(stmt, listing, FILE_SORTS[listing.sort], File.id))
     return _position([(i, p) for i, p in ordered], file_id)
 
@@ -656,7 +681,7 @@ def attention_counts(session: Session) -> AttentionCounts:
     return AttentionCounts(
         videos=_count(session, select(Video.id)),
         files=files(),
-        unidentified=files(unassigned=True),
+        unidentified=_count(session, select(File.id).where(UNIDENTIFIED)),
         unreviewed=files(assessment="unreviewed"),
         provisional=files(provisional=True),
         needs_upgrade=files(assessment="needs_upgrade"),
@@ -668,5 +693,10 @@ def attention_counts(session: Session) -> AttentionCounts:
 
 
 def recent_unidentified(session: Session, limit: int = 10) -> list[r.FileSummary]:
-    stmt = filter_files(select(File), unassigned=True).order_by(File.id.desc()).limit(limit)
+    stmt = select(File).where(UNIDENTIFIED).order_by(File.id.desc()).limit(limit)
     return [s.file_summary(f) for f in session.scalars(stmt)]
+
+
+def rejected_unidentified_count(session: Session) -> int:
+    """How many files were rejected without being identified."""
+    return _count(session, select(File.id).where(REJECTED_UNIDENTIFIED))
