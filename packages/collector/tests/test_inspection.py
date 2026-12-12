@@ -9,6 +9,7 @@ import pytest
 from videx_collector import inspection
 from videx_collector.inspection import (
     FRAME_SAMPLE_PACKETS,
+    Inspection,
     container_name,
     display_dimensions,
     frame_probe_stream,
@@ -130,30 +131,66 @@ def test_scan_type_from_frames(sampled: list[object], expected: str | None) -> N
     assert scan_type_from_frames(sampled) == expected
 
 
-def test_frames_decide_only_when_field_order_is_unknown() -> None:
-    def scan(field_order: str | None, sampled: list[object] | None) -> str | None:
-        fields = {} if field_order is None else {"field_order": field_order}
-        data: dict[str, Any] = {
-            "streams": [{**stream(), "field_order": None, **fields}],
-            "format": {},
-        }
-        return from_ffprobe(data, Path("x"), sampled).technical.primary_video.scan_type
+def scanned(field_order: str | None, sampled: list[object] | None) -> Inspection:
+    fields = {} if field_order is None else {"field_order": field_order}
+    data: dict[str, Any] = {"streams": [{**stream(), "field_order": None, **fields}], "format": {}}
+    return from_ffprobe(data, Path("x"), sampled)
 
-    assert scan(None, frames(1, 1)) == "interlaced"
-    assert scan("unknown", frames(0, 0)) == "progressive"
-    assert scan("progressive", frames(1, 1)) == "progressive"
-    assert scan("tt", frames(0, 0)) == "interlaced"
-    mixed = from_ffprobe(
-        {"streams": [stream(field_order="unknown")], "format": {}}, Path("x"), frames(1, 0)
+
+@pytest.mark.parametrize(
+    ("field_order", "sampled", "expected"),
+    [
+        # No declared field order: the frames decide, and must agree.
+        (None, frames(1, 1), "interlaced"),
+        ("unknown", frames(0, 0), "progressive"),
+        ("unknown", frames(1, 0), None),
+        # A declared field order the frames confirm.
+        ("progressive", frames(0, 0), "progressive"),
+        ("tt", frames(1, 1), "interlaced"),
+        ("bt", frames(1, 0, 1), "interlaced"),  # An interlaced stream may code frames whole.
+        # A declared field order the frames contradict, as a wrong container flag does.
+        ("progressive", frames(1, 1), None),
+        ("progressive", frames(0, 1, 0), None),
+        ("tt", frames(0, 0), None),
+        # Frames that cannot be judged leave the declared field order.
+        ("progressive", [], "progressive"),
+        ("tb", None, "interlaced"),
+        ("progressive", frames(1, None), "progressive"),
+        ("unknown", [], None),
+        ("unknown", [{}, {}], None),
+    ],
+)
+def test_scan_type_checks_the_declared_field_order_against_the_frames(
+    field_order: str | None, sampled: list[object] | None, expected: str | None
+) -> None:
+    result = scanned(field_order, sampled)
+    assert result.technical.primary_video.scan_type == expected
+    scan_warnings = [w for w in result.warnings if w.startswith("Scan type")]
+    assert len(scan_warnings) == (1 if expected is None else 0)
+
+
+def test_scan_type_warnings_say_why_it_is_unknown() -> None:
+    def warning(field_order: str | None, sampled: list[object] | None) -> str:
+        return next(w for w in scanned(field_order, sampled).warnings if w.startswith("Scan"))
+
+    assert "mix of interlaced and progressive" in warning(None, frames(1, 0))
+    assert warning("progressive", frames(0, 1, 1)) == (
+        "Scan type is unknown: the stream is declared progressive,"
+        " but 2 of 3 sampled frames are interlaced."
     )
-    assert any("mix of interlaced and progressive" in w for w in mixed.warnings)
+    assert warning("tt", frames(0, 0)) == (
+        "Scan type is unknown: the stream is declared interlaced,"
+        " but all 2 sampled frames are progressive."
+    )
+    assert "do not say whether" in warning(None, [{}, {}])
+    assert warning(None, []) == "Scan type is unknown."
 
 
-def test_frame_probe_targets_the_primary_stream_only_when_needed() -> None:
+def test_frame_probe_targets_the_primary_stream() -> None:
     cover = stream(index=0, disposition={"default": 0, "attached_pic": 1})
     assert frame_probe_stream({"streams": [cover, stream(index=1, field_order="unknown")]}) == 1
-    assert frame_probe_stream({"streams": [stream(index=0)]}) is None
-    assert frame_probe_stream({"streams": [stream(field_order="unknown")]}) is None
+    assert frame_probe_stream({"streams": [stream(index=0)]}) == 0
+    assert frame_probe_stream({"streams": [stream(field_order="unknown")]}) is None  # No index.
     assert frame_probe_stream({"streams": []}) is None
 
 
@@ -191,15 +228,58 @@ def test_inspect_samples_frames_when_field_order_is_missing(
     assert sample[sample.index("-read_intervals") + 1] == f"%+#{FRAME_SAMPLE_PACKETS}"
 
 
-def test_inspect_skips_sampling_when_field_order_is_known(
+def test_inspect_samples_frames_when_field_order_is_known(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    probe = FakeFfprobe([stream(index=0)], {"frames": frames(1)})
+    probe = FakeFfprobe([stream(index=0)], {"frames": frames(0, 0)})
     monkeypatch.setattr(inspection.subprocess, "run", probe)
     assert inspect(Path("a.mp4"), ffprobe="ffprobe").technical.primary_video.scan_type == (
         "progressive"
     )
-    assert len(probe.calls) == 1
+    assert len(probe.calls) == 2
+    sample = probe.calls[1]
+    assert sample[sample.index("-select_streams") + 1] == "0"
+
+
+def test_inspect_distrusts_a_field_order_the_frames_contradict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A Matroska FlagInterlaced or QuickTime fiel atom saying progressive over interlaced video.
+    probe = FakeFfprobe([stream(index=0)], {"frames": frames(1, 1, 1)})
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    result = inspect(Path("a.mkv"), ffprobe="ffprobe")
+    assert result.technical.primary_video.scan_type is None
+    assert any("declared progressive" in w for w in result.warnings)
+    # Not mixed interlacing: that is for a stream that declares no field order.
+    assert result.detections is not None
+    assert "mixed_interlacing" not in [d.code for d in result.detections]
+
+
+def test_mixed_frames_are_an_issue_only_without_a_declared_field_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def codes(field_order: str | None) -> list[str]:
+        probe = FakeFfprobe(
+            [{**stream(index=0), "field_order": field_order}], {"frames": frames(1, 0, 1)}
+        )
+        monkeypatch.setattr(inspection.subprocess, "run", probe)
+        result = inspect(Path("a.mp4"), ffprobe="ffprobe")
+        assert result.detections is not None
+        return [d.code for d in result.detections]
+
+    assert "mixed_interlacing" in codes(None)
+    assert "mixed_interlacing" not in codes("tt")
+    assert "mixed_interlacing" not in codes("progressive")
+
+
+def test_a_failed_frame_sample_keeps_the_declared_field_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe = FakeFfprobe([stream(index=0, field_order="tt")], 1)
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    result = inspect(Path("a.mp4"), ffprobe="ffprobe")
+    assert result.technical.primary_video.scan_type == "interlaced"
+    assert not any(w.startswith("Scan type") for w in result.warnings)
 
 
 def test_a_failed_frame_sample_leaves_scan_type_unknown(monkeypatch: pytest.MonkeyPatch) -> None:

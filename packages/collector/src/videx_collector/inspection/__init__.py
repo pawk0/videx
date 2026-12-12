@@ -14,11 +14,17 @@ Extraction specification (docs/API.md section 12, first item), using ``ffprobe``
   swapped for a rotation of ±90/270 degrees (display-matrix side data, else the ``rotate``
   tag). Rotations that are not multiples of 90 leave dimensions unknown. The final values are
   rounded once, half up; nonpositive results are unknown.
-- Scan type: ``field_order`` ``progressive`` → progressive; ``tt``/``bb``/``tb``/``bt`` →
-  interlaced. Otherwise (for example an MP4 without a field-order atom), a second ``ffprobe``
-  run decodes the first ``FRAME_SAMPLE_PACKETS`` packets of that same stream and reads each
-  frame's ``interlaced_frame`` flag: all set → interlaced; all clear → progressive (coded as
-  whole frames, as the decoder reports); a mix, no decoded frames, or a failed run → unknown.
+- Scan type: the declared ``field_order`` (``progressive`` → progressive; ``tt``/``bb``/``tb``/
+  ``bt`` → interlaced), checked against the decoded frames. A second ``ffprobe`` run decodes the
+  first ``FRAME_SAMPLE_PACKETS`` packets of that same stream and reads each frame's
+  ``interlaced_frame`` flag (set → interlaced; clear → progressive, coded as whole frames, as
+  the decoder reports). With no declared order (for example an MP4 without a field-order atom),
+  all set → interlaced; all clear → progressive; a mix → unknown. With a declared order, the
+  frames must not contradict it, since a container's flag (Matroska ``FlagInterlaced``, a
+  QuickTime ``fiel`` atom) can be wrong: declared progressive with any interlaced frame, or
+  declared interlaced with every frame progressive → unknown. Interlaced streams may code some
+  frames as whole frames, so declared interlaced with a mix stays interlaced. No decoded
+  frames, frames without the flag, or a failed run leave the declared order, else unknown.
   Unknown is never assumed progressive.
 
 The ffprobe checks for detected issues (``videx_collector.detection``) run with the inspection
@@ -69,7 +75,7 @@ EXTENSION_CONTAINERS = {
 INT64_MAX = 2**63 - 1
 # Increase whenever a change here can give different results for the same file, so inspections
 # remembered in the local hash cache (videx_collector.cache) are made again.
-INSPECTION_VERSION = 3
+INSPECTION_VERSION = 4
 # Packets of the primary stream decoded for the frame-flag scan-type fallback.
 FRAME_SAMPLE_PACKETS = 30
 # Containers in the ISO BMFF family, which can be fragmented MP4 without timestamps per fragment.
@@ -224,10 +230,46 @@ def scan_type_from_frames(frames: list[object]) -> str | None:
     return None
 
 
+def resolve_scan_type(
+    stream: JsonObject, frames: list[object] | None
+) -> tuple[str | None, str | None]:
+    """The stream's scan type and a warning when it is unknown: the declared field order,
+    checked against the sampled frames' ``interlaced_frame`` flags (see the module docstring)."""
+    declared = scan_type(stream)
+    flags = [_int(_obj(frame).get("interlaced_frame")) for frame in frames or []]
+    if not flags or not all(flag in (0, 1) for flag in flags):
+        if declared is not None:
+            return declared, None
+        if not flags:
+            return None, "Scan type is unknown."
+        return None, (
+            "Scan type is unknown: the sampled frames do not say whether they are interlaced."
+        )
+    interlaced = flags.count(1)
+    if declared is None:
+        sampled = scan_type_from_frames(frames or [])
+        if sampled is None:
+            return None, (
+                "Scan type is unknown: sampled frames are a mix of interlaced and progressive."
+            )
+        return sampled, None
+    if declared == "progressive" and interlaced:
+        return None, (
+            "Scan type is unknown: the stream is declared progressive, but"
+            f" {interlaced} of {len(flags)} sampled frames are interlaced."
+        )
+    if declared == "interlaced" and not interlaced:
+        return None, (
+            "Scan type is unknown: the stream is declared interlaced, but"
+            f" all {len(flags)} sampled frames are progressive."
+        )
+    return declared, None
+
+
 def frame_probe_stream(data: object) -> int | None:
-    """Index of the primary stream when its scan type must come from decoded frames."""
+    """Index of the primary stream, whose first frames are sampled for its scan type."""
     stream = select_primary_stream(_list(_obj(data).get("streams")))
-    if stream is None or scan_type(stream) is not None:
+    if stream is None:
         return None
     index = _int(stream.get("index"))
     return index if index is not None and index >= 0 else None
@@ -248,7 +290,7 @@ def container_name(format_name: object, path: Path) -> str | None:
 
 def from_ffprobe(data: object, path: Path, frames: list[object] | None = None) -> Inspection:
     """Map ``-show_format -show_streams`` JSON; ``frames`` are the primary stream's sampled
-    frames, used only when its ``field_order`` gives no scan type."""
+    frames, checked against its declared ``field_order`` for the scan type."""
     root = _obj(data)
     fmt = _obj(root.get("format"))
     warnings: list[str] = []
@@ -261,15 +303,9 @@ def from_ffprobe(data: object, path: Path, frames: list[object] | None = None) -
         dims = display_dimensions(stream)
         if dims is None:
             warnings.append("Display dimensions could not be determined reliably.")
-        scan = scan_type(stream)
-        if scan is None and frames:
-            scan = scan_type_from_frames(frames)
-            if scan is None:
-                warnings.append(
-                    "Scan type is unknown: sampled frames are a mix of interlaced and progressive."
-                )
-        elif scan is None:
-            warnings.append("Scan type is unknown.")
+        scan, scan_warning = resolve_scan_type(stream, frames)
+        if scan_warning is not None:
+            warnings.append(scan_warning)
         primary = PrimaryVideo.model_validate(
             {
                 "video_codec": codec if isinstance(codec, str) and codec.strip() else None,
@@ -382,6 +418,11 @@ def _detections(
         packets = _tail_packets(executable, path, declared, timeout)
         if packets is None:
             return None  # The length checks could not run.
+    # Mixed interlacing is an issue only in a stream that declares no field order: a declared
+    # interlaced stream may code some frames whole, and a declared progressive one with
+    # interlaced frames already leaves the scan type unknown with a warning.
+    if stream is not None and scan_type(stream) is not None:
+        frames = None
     return tuple(probe_detections(data, index, declared, packets, frames))
 
 
