@@ -78,7 +78,7 @@ EXTENSION_CONTAINERS = {
 INT64_MAX = 2**63 - 1
 # Increase whenever a change here can give different results for the same file, so inspections
 # remembered in the local hash cache (videx_collector.cache) are made again.
-INSPECTION_VERSION = 4
+INSPECTION_VERSION = 5
 # Where in the file the primary stream's frames are sampled for scan type, as fractions of the
 # duration, and how many packets are decoded at each point.
 FRAME_SAMPLE_POINTS = (Fraction(0), Fraction(1, 5), Fraction(2, 5), Fraction(3, 5), Fraction(4, 5))
@@ -88,6 +88,14 @@ FRAME_SAMPLE_PACKETS = 10
 # least), yet its packet loop reads them, so where new memory is not zeroed, as on Windows, an
 # open-ended read stops after an arbitrary number of packets and still exits 0 without a word.
 TAIL_READ_END_S = 10**12
+# Where ffprobe writes its report: standard output, through FFmpeg's own output, which ffprobe
+# flushes and closes before it exits. Printed the default way, the end of the report (the
+# closing brackets after the last section) waits in the C runtime's buffer for the flush at
+# exit. On Windows that flush is sometimes lost, more often on a busy computer, when FFmpeg's
+# libraries load GLib's GIO (conda-forge's FFmpeg 9.1 does, through librsvg): GIO's thread
+# that reads the registry is still working at exit, and the process ends while its libraries
+# are unloaded, before the flush, with exit code 0 and the JSON cut short.
+FFPROBE_OUTPUT = ("-o", "pipe:1")
 # Containers in the ISO BMFF family, which can be fragmented MP4 without timestamps per fragment.
 ISO_CONTAINERS = frozenset({"mp4", "mov", "m4a", "3gp", "3g2", "mj2"})
 # The timestamp-gap scan reads the whole file, so its time limit grows with the file's size.
@@ -395,7 +403,7 @@ def find_ffprobe(configured: str | None = None) -> str | None:
 def _run_ffprobe(executable: str, args: list[str], timeout: float) -> object:
     try:
         completed = subprocess.run(
-            [executable, "-v", "error", "-print_format", "json", *args],
+            [executable, "-v", "error", "-print_format", "json", *FFPROBE_OUTPUT, *args],
             capture_output=True,
             timeout=timeout,
             check=False,
