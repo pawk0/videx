@@ -175,10 +175,12 @@ def filter_files[*Ts](
                 FileDetection.dismissed.is_(False),
             )
         )
-    if detected is True:  # Files with any detected issue they have not dismissed.
-        stmt = stmt.where(
-            exists().where(FileDetection.file_id == File.id, FileDetection.dismissed.is_(False))
-        )
+    # Files with any detected issue they have not dismissed, or with none.
+    has_issue = exists().where(FileDetection.file_id == File.id, FileDetection.dismissed.is_(False))
+    if detected is True:
+        stmt = stmt.where(has_issue)
+    elif detected is False:
+        stmt = stmt.where(~has_issue)
     return stmt
 
 

@@ -435,8 +435,8 @@ def _listing_params(listing: browse.Listing, filters: dict[str, object]) -> dict
 
 
 def _issue_param(value: str | None) -> str | None:
-    """The ``issue`` filter: a detection code, ``any``, or ``None`` for anything else."""
-    return value if value == browse.ANY_ISSUE or value in DETECTION_CODES else None
+    """The ``issue`` filter: a detection code, ``any``, ``none``, or ``None`` for anything else."""
+    return value if value in (browse.ANY_ISSUE, browse.NO_ISSUE, *DETECTION_CODES) else None
 
 
 # Review queues: a page opened from a list to go through one by one carries that list's

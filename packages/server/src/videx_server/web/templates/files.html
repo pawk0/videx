@@ -4,27 +4,28 @@
 {% block content %}
 <h1>{% if filters.video is number %}{{ title ~ " files" if title else "Files" }} of {% if video %}<a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% else %}v{{ filters.video }}{% endif %}{% else %}{{ title or "All files" }}{% endif %}</h1>
 <form method="get" action="/files" class="filters">
-  <input type="search" name="q" value="{{ filters.text or '' }}" placeholder="Search encountered filenames">
-  <select name="video" aria-label="Video">
-    <option value="">Any video</option>
+  <input type="search" name="q" value="{{ filters.text or '' }}" placeholder="Search filenames" aria-label="Search filenames">
+  <label>Video: <select name="video">
+    <option value="">Any</option>
     {% if filters.video is number %}<option value="{{ filters.video }}" selected>v{{ filters.video }}{% if video %} {{ video.name }}{% endif %}</option>{% endif %}
     <option value="assigned" {% if filters.video == "assigned" %}selected{% endif %}>Assigned to a video</option>
     <option value="unidentified" {% if filters.video == "unidentified" %}selected{% endif %}>Unidentified</option>
-  </select>
-  <select name="assessment" aria-label="Assessment">
-    <option value="">Any assessment</option>
+  </select></label>
+  <label>Assessment: <select name="assessment">
+    <option value="">Any</option>
     {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == filters.assessment %}selected{% endif %}>{{ a | replace("_", " ") }}</option>{% endfor %}
-  </select>
-  <select name="fingerprint" aria-label="Fingerprint">
-    <option value="">Any fingerprint</option>
-    <option value="complete" {% if fingerprint == "complete" %}selected{% endif %}>Complete fingerprint</option>
+  </select></label>
+  <label>Fingerprint: <select name="fingerprint">
+    <option value="">Any</option>
+    <option value="complete" {% if fingerprint == "complete" %}selected{% endif %}>Complete</option>
     <option value="provisional" {% if fingerprint == "provisional" %}selected{% endif %}>Provisional</option>
-  </select>
-  <select name="issue" aria-label="Detected issue">
-    <option value="">With or without detected issues</option>
+  </select></label>
+  <label>Issue: <select name="issue">
+    <option value="">Any</option>
     <option value="any" {% if filters.issue == "any" %}selected{% endif %}>Has detected issues</option>
+    <option value="none" {% if filters.issue == "none" %}selected{% endif %}>No detected issue</option>
     {% for code in DETECTION_CODES %}<option value="{{ code }}" {% if code == filters.issue %}selected{% endif %}>{{ DETECTION_LABELS[code] }}</option>{% endfor %}
-  </select>
+  </select></label>
   {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
   {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
   {{ per_page_select(listing) }}

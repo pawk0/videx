@@ -60,15 +60,16 @@ UNIDENTIFIED = and_(File.video_id.is_(None), File.assessment != "rejected")
 ASSIGNED = "assigned"
 UNIDENTIFIED_FILTER = "unidentified"
 
-# The ``issue`` filter's value for files with any detected issue they have not dismissed;
-# any other value is a detection code.
+# The ``issue`` filter's values for files with any detected issue they have not dismissed, and
+# for files with none; any other value is a detection code.
 ANY_ISSUE = "any"
+NO_ISSUE = "none"
 
 
 def _issue_filters(issue: str | None) -> dict[str, Any]:
     """``filter_files`` arguments for an ``issue`` filter value."""
-    if issue == ANY_ISSUE:
-        return {"detected": True}
+    if issue in (ANY_ISSUE, NO_ISSUE):
+        return {"detected": issue == ANY_ISSUE}
     return {"detection": issue}
 
 
@@ -190,10 +191,10 @@ VIDEO_FILE_FILTERS: dict[str, str] = {
 # video is not recorded.
 WITHOUT_SOURCE = "without_source"
 CLIP_FILTERS: dict[str, str] = {
-    "clip": "Clip: Yes",
-    WITHOUT_SOURCE: "Clip: Yes, without a known source",
-    "not_clip": "Clip: No",
-    "unknown": "Clip: Unknown",
+    "clip": "Yes",
+    WITHOUT_SOURCE: "Yes, without a known source",
+    "not_clip": "No",
+    "unknown": "Unknown",
 }
 
 

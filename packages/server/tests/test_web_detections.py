@@ -139,6 +139,27 @@ def test_file_list_filters_by_any_issue(client: TestClient, api: Api) -> None:
     assert f'href="/files/{silent}"' not in page
 
 
+def test_file_list_filters_by_no_issue(client: TestClient, api: Api) -> None:
+    silent = collect(api, HASH_A, SILENT)
+    clean = collect(api, HASH_B)
+    sign_in(client)
+    page = client.get("/files", params={"issue": "none"}).text
+    assert f'href="/files/{clean}"' in page
+    assert f'href="/files/{silent}"' not in page
+    assert '<option value="none" selected>No detected issue</option>' in page
+    assert 'Issue: <select name="issue">' in page
+    # A dismissed issue no longer counts.
+    api.mutate(
+        "POST",
+        f"/files/{silent}/detection-dismissals",
+        expected_revision=api.file(silent)["revision"],
+        code="audio_missing",
+        dismissed=True,
+    )
+    page = client.get("/files", params={"issue": "none"}).text
+    assert f'href="/files/{silent}"' in page
+
+
 def test_unidentified_queue_keeps_the_issue_filter(client: TestClient, api: Api) -> None:
     first = collect(api, HASH_A, SILENT)
     clean = collect(api, HASH_B)  # Between the two, but left out by the filter.

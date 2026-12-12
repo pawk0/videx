@@ -178,11 +178,9 @@ def test_video_clip_filter(client: TestClient, api: Api) -> None:
 
     page = client.get("/videos?clip=without_source").text
     assert "<h1>Clips without a known source</h1>" in page
-    assert (
-        '<option value="without_source" selected>Clip: Yes, without a known source</option>' in page
-    )
-    assert '<option value="not_clip" >Clip: No</option>' in page
+    assert '<option value="without_source" selected>Yes, without a known source</option>' in page
+    assert '<option value="not_clip" >No</option>' in page
     assert 'name="source_missing"' not in page  # One dropdown, no separate checkbox.
-    assert ">Files: Any</option>" in page
+    assert 'Clip: <select name="clip">' in page and 'Files: <select name="files">' in page
     assert ">Has files, none accepted</option>" in page
     assert ">Has files to compare</option>" in page
