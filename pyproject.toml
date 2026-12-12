@@ -119,6 +119,10 @@ partially-unknown-type = false
 [tool.pytest.ini_options]
 testpaths = ["packages/contracts/tests", "packages/server/tests", "packages/collector/tests"]
 addopts = ["--import-mode=importlib", "--strict-markers"]
+markers = [
+    # Selected alone with -m ffmpeg, to run them on other FFmpeg releases (.github/ffmpeg).
+    "ffmpeg: runs real ffmpeg and ffprobe; skipped where they are not on PATH",
+]
 # A warning fails the test that raised it, so leaks (ResourceWarning) and deprecations
 # surface where they happen instead of in whichever test the garbage collector runs during.
 filterwarnings = ["error"]

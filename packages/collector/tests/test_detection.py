@@ -2,7 +2,6 @@
 
 import dataclasses
 import os
-import shutil
 import sqlite3
 import subprocess
 import time
@@ -463,7 +462,7 @@ def test_continuity_breaks_need_a_gap_or_a_failed_timestamp_scan() -> None:
 # ---------------------------------------------------------------- with real FFmpeg
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+@pytest.mark.ffmpeg
 def test_checks_on_real_files(tmp_path: Path) -> None:
     def make(name: str, audio_seconds: int | None) -> Path:
         path = tmp_path / name
@@ -519,7 +518,7 @@ def joined(folder: Path, segments: list[int], name: str) -> Path:
     return out
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+@pytest.mark.ffmpeg
 def test_gap_scan_on_real_files(tmp_path: Path) -> None:
     folder = segmented(tmp_path)
     complete = joined(folder, [0, 1, 2, 3, 4, 5], "complete.mp4")
@@ -537,7 +536,7 @@ def test_gap_scan_on_real_files(tmp_path: Path) -> None:
     assert scan_timeline(broken, None) == Timeline(None, Fragments())
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+@pytest.mark.ffmpeg
 def test_continuity_breaks_on_real_files(tmp_path: Path) -> None:
     folder = segmented(tmp_path)
 
@@ -560,7 +559,7 @@ def test_continuity_breaks_on_real_files(tmp_path: Path) -> None:
     assert scan_timeline(remuxed, "matroska").continuity == Continuity()
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+@pytest.mark.ffmpeg
 def test_gap_scan_reports_progress_and_can_be_cancelled(tmp_path: Path) -> None:
     path = joined(segmented(tmp_path), [0, 1, 2, 3, 4, 5], "complete.mkv")
     reached: list[int] = []
@@ -598,7 +597,7 @@ def without_fragments(data: bytes, drop: set[int]) -> bytes:
     return bytes(out)
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+@pytest.mark.ffmpeg
 def test_missing_fragments_on_real_files(tmp_path: Path) -> None:
     data = dash(tmp_path)
 
