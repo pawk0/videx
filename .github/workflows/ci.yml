@@ -67,6 +67,18 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           qt: "true"
+      # The tests that run real FFmpeg skip without ffmpeg and ffprobe on PATH, so install them
+      # here, where the collector's inspection and detection run on both OSes.
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          ffprobe -version
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install ffmpeg --yes --no-progress
+          ffprobe -version
       # Pyrefly only checks the sys.platform branches of the OS it runs on, and the
       # collector has Windows-only code; the lint job covers Linux.
       - name: Pyrefly (Windows)
