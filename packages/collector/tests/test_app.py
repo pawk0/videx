@@ -279,6 +279,53 @@ def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
     assert "changed.mkv" in window.status.text()
 
 
+def test_confirmed_duplicates_go_to_the_trash_and_one_copy_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second, other = tmp_path / "a.mkv", tmp_path / "b.mkv", tmp_path / "c.mkv"
+    trashed: list[Path] = []
+
+    def trash(path: Path) -> bool:
+        trashed.append(path)
+        return True
+
+    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
+    window = MainWindow(KeyStore(backend=Keyring()), settings, trash=trash)
+    for path, digit, file_id in ((first, "a", 1), (second, "a", 1), (other, "b", 2)):
+        path.write_bytes(b"1")
+        fingerprint = Fingerprint(hash_algorithm="blake3", full_hash=digit * 64, byte_size=1)
+        item = CollectedFile(path, hashed=HashResult(fingerprint, LocalSnapshot.of(path)))
+        item.result = CollectionResult.model_validate(
+            {"file_id": file_id, "created": True, "revision": 1}, strict=False
+        )
+        item.move_to("saved", "")
+        window.batch.items.append(item)
+    window.refresh_table()
+    asked: list[str] = []
+
+    def answer(button: QMessageBox.StandardButton) -> object:
+        def ask(_parent: object, _title: str, text: str) -> QMessageBox.StandardButton:
+            asked.append(text)
+            return button
+
+        return ask
+
+    monkeypatch.setattr(QMessageBox, "question", answer(QMessageBox.StandardButton.No))
+    window.trash_duplicates()
+    assert "b.mkv  (kept: a.mkv)" in asked[-1] and "c.mkv" not in asked[-1]
+    assert trashed == [] and window.status.text() == "Nothing moved."
+
+    monkeypatch.setattr(QMessageBox, "question", answer(QMessageBox.StandardButton.Yes))
+    window.duplicates_button.click()
+    wait_until(lambda: not window.running)
+    assert trashed == [second]
+    assert [i.path for i in window.items] == [first, other]
+    assert window.status.text() == f"Moved 1 duplicate file(s) to the {main_window.TRASH_NAME}."
+
+    window.duplicates_button.click()
+    assert window.status.text() == "No duplicates among the collected files."
+
+
 class DownClient:
     def rename_previews(self, _requests: object) -> object:
         raise UncertainOutcome("down")

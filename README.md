@@ -77,7 +77,7 @@ Files are read in full only the first time they are collected on a computer. The
 
 While collecting, the collector also checks each file for defects such as zero-filled data from an unfinished download, a file cut off before its declared length, or missing audio. The catalog shows them as **detected issues** on the file, apart from the flaws you write; dismiss one that is expected, or copy its sentence into the flaws.
 
-Workflow: add files or folders (drag and drop works), **Collect** to hash, inspect, and save them, assign and assess them in the browser catalog, then select them in the collector and choose **Rename…** to preview and apply identity-tag renames. **Trash rejected…** moves the selected files (or all listed ones) that the catalog marks as rejected to the Recycle Bin, after confirmation; their catalog records stay.
+Workflow: add files or folders (drag and drop works), **Collect** to hash, inspect, and save them, assign and assess them in the browser catalog, then select them in the collector and choose **Rename…** to preview and apply identity-tag renames. **Trash rejected…** moves the selected files (or all listed ones) that the catalog marks as rejected to the Recycle Bin, after confirmation; their catalog records stay. **Trash duplicates…** does the same for files collected more than once under different paths, such as the same release downloaded from two sites: of each set of identical files it keeps one (one you did not select, otherwise the first in the list) and moves the rest, while the catalog keeps every name and origin they were collected with.
 
 ### Comparing two files side by side
 

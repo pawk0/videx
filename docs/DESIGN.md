@@ -483,6 +483,19 @@ The collector can move selected local copies of rejected files to the system tra
 
 This is a local action only. Nothing is reported to the server: the catalog keeps the file record, its rejected assessment, and its history, as for any file deleted from disk.
 
+### Removing duplicate copies
+
+The same release is sometimes downloaded from several sites, under the same name or a different one. Once each copy has been collected, so that the catalog has recorded every filename and origin it came with, the collector can move the extra copies to the system trash and keep one:
+
+1. Only files hashed and saved in the current collector session are considered. Copies are duplicates when their complete fingerprints are equal; they are then one catalog file.
+2. Files in the list that are not saved are never moved and never count as the copy kept.
+3. With files selected, only those are moved, and of each set of identical copies the first one in list order that is not selected stays; when every copy is selected, or nothing is, the first copy in list order stays. A copy that was a hard link to the kept copy when it was hashed takes no extra space and is left alone.
+4. List each copy to move with the copy kept, and require confirmation.
+5. Immediately before moving each copy, compare both its own snapshot and the kept copy's with the filesystem; skip it when either changed or disappeared, so the last copy is never moved.
+6. Move it to the trash, never delete it permanently.
+
+This needs no catalog request and reports nothing: the catalog keeps the file record with all its names and origins.
+
 ## Comparing local copies
 
 Choosing between versions of a video often means watching them side by side. Videx does not play video itself: the collector starts an external comparison viewer, such as [video-compare](https://github.com/pixop/video-compare), with two local copies. Nothing in a comparison changes the catalog or any file; the decision is made afterwards with the usual assessment actions.
