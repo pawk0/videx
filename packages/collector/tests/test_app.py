@@ -118,6 +118,7 @@ def error(code: str) -> dict[str, object]:
     ("http", "state"),
     [
         (lambda: answering(200, SERVER_INFO), "connected"),
+        (lambda: answering(200, {**SERVER_INFO, "added_later": [1]}), "connected"),
         (lambda: answering(401, error("invalid_credentials")), "rejected"),
         (lambda: answering(500, error("internal_error")), "failing"),
         (lambda: answering(200, {"unexpected": True}), "failing"),

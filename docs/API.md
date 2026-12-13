@@ -55,6 +55,8 @@ Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionS
 }
 ```
 
+Clients must ignore fields of this response they do not know, even where they reject unknown fields elsewhere: it is the first answer a client reads, so a newer server must not make an older client think it is broken.
+
 The browser uses server-rendered pages and HTMX forms calling the same application services. It does not retain the API key or use its session cookie to authenticate collector JSON routes. Browser routes are separate from `/api/v1`; form adapters produce the typed commands specified here and render their outcomes as HTML. This avoids requiring the browser to construct large integers or implement collector authentication.
 
 | Browser route | Input / result |
