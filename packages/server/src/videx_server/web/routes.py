@@ -157,6 +157,14 @@ def _with_flaw(flaws: str | None, sentence: str) -> str:
     return f"{flaws.rstrip()}\n{sentence}" if flaws and flaws.strip() else sentence
 
 
+# Clip classifications as the New video form words them.
+CLIP_LABELS = {"unknown": "Unknown", "clip": "Clip", "not_clip": "Not a clip"}
+
+
+def _clip_label(classification: str) -> str:
+    return CLIP_LABELS.get(classification, classification)
+
+
 _filters = cast(dict[str, object], templates.env.filters)
 _filters.update(
     duration=_duration,
@@ -168,6 +176,7 @@ _filters.update(
     pretty=_pretty,
     issue=_issue,
     display_order=display_order,
+    clip_label=_clip_label,
 )
 _globals = cast(dict[str, object], templates.env.globals)
 _globals.update(
