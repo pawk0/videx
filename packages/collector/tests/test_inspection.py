@@ -307,6 +307,19 @@ def test_a_file_that_cannot_seek_is_sampled_at_the_start(
     assert len(reads) == 2 and "," in reads[0] and reads[1] == f"%+#{FRAME_SAMPLE_PACKETS}"
 
 
+def test_ffprobe_writes_its_report_through_its_own_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Printed to standard output the default way, the end of the report waits for the C
+    # runtime's flush at exit, which Windows sometimes loses on a busy computer.
+    probe = FakeFfprobe([stream(index=0, duration="12")], {"frames": frames(0, 0)})
+    monkeypatch.setattr(inspection.subprocess, "run", probe)
+    assert inspect(Path("a.mkv"), ffprobe="ffprobe").detections is not None
+    assert len(probe.calls) == 3  # Streams and format, sampled frames, the last packets.
+    for call in probe.calls:
+        assert call[call.index("-o") + 1] == "pipe:1"
+
+
 def test_inspect_samples_frames_when_field_order_is_known(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
