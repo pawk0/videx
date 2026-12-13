@@ -197,6 +197,9 @@ def shot(rest: str) -> None:
 def sql(rest: str) -> None:
     target, _, statement = rest.partition(" ")
     database = work / ("hash-cache.sqlite3" if target == "cache" else "videx.sqlite3")
+    if target == "cache" and window.cache is not None:
+        # A lookup of an existing file opens the cache, which first creates or upgrades it.
+        _ = window.cache.lookup(Path(__file__))
     with closing(sqlite3.connect(database)) as conn, conn:
         for row in conn.execute(statement).fetchall():
             print(row)

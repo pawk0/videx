@@ -300,6 +300,8 @@ def prepare(
             inspected,
             item.hashed.zero_blocks,
             timeline,
+            # Kept when the file was not read: a read sets zero blocks, which mark it current.
+            None if cached is None else cached.read_version,
         )
         try:
             cache.store(path, entry)

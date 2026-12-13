@@ -8,9 +8,12 @@ tick (2 s on FAT/exFAT) could change the content without changing the snapshot.
 
 Entries also remember the detected issues found then (``videx_collector.detection``): the
 zero-block result of the read and the timeline checked after it (timestamp gaps, fragment
-numbers and MPEG-TS continuity), and the ffprobe checks' findings with the inspection. All are
-reused only under the current ``DETECTOR_VERSION``; otherwise the inspection runs again and the
-zero-block and timeline checks wait for the next full read.
+numbers and MPEG-TS continuity), and the ffprobe checks' findings with the inspection. Each
+part carries the ``DETECTOR_VERSION`` it was found under and is reused only under the current
+one: ``detector_version`` for the ffprobe checks, which run again with the inspection, and
+``read_detector_version`` for the zero-block and timeline checks, which need a full read. A
+collection that reuses the fingerprint without reading the file updates the first but not the
+second, so the cache tells which files were last read under an older version.
 
 The cache never stops a collection: an unreadable or broken database is treated as empty, and
 a failed write is reported to the caller as ``CacheError``. It lives on this computer only and
@@ -62,7 +65,15 @@ _ADDED_COLUMNS = {
     "gaps": "TEXT",
     "fragments": "TEXT",
     "continuity": "TEXT",
+    "read_detector_version": "INTEGER",
 }
+
+# Before ``read_detector_version``, one version covered every check, and a zero-block result was
+# stored only from a read under it (or from the cache while still current): carry that over, so
+# an upgraded cache reads no file again.
+_FILL_READ_VERSION = (
+    "UPDATE files SET read_detector_version = detector_version WHERE zero_blocks IS NOT NULL"
+)
 
 
 class CacheError(Exception):
@@ -79,15 +90,19 @@ class CachedFile:
     snapshot: LocalSnapshot
     hashed_at_ns: int
     inspection: Inspection | None = None
-    zero_blocks: ZeroBlocks | None = None  # None: not known under the current detector version.
-    timeline: Timeline | None = None  # Likewise; also None when no timeline check ran.
+    # The checks made by a full read: None unless the file was last read under the current
+    # detector version. The timeline is also None when its checks gave nothing; the zero-block
+    # check always gives a result, so one here means a read under the current version.
+    zero_blocks: ZeroBlocks | None = None
+    timeline: Timeline | None = None
+    # The detector version of the last full read (``read_detector_version``); None when unknown.
+    # Stored as the current version whenever ``zero_blocks`` is set.
+    read_version: int | None = None
 
     @property
     def read_current(self) -> bool:
-        """Whether the file was read under the current detector version. The zero-block check
-        runs on every read and never fails to give a result, so its result is the mark; the
-        timeline checks can give none even after a read."""
-        return self.zero_blocks is not None
+        """Whether the file was last read under the current detector version."""
+        return self.read_version == DETECTOR_VERSION
 
 
 def cache_key(path: Path, snapshot: LocalSnapshot) -> str:
@@ -117,6 +132,8 @@ class HashCache:
                         for name, kind in _ADDED_COLUMNS.items():
                             if name not in present:
                                 _ = conn.execute(f"ALTER TABLE files ADD COLUMN {name} {kind}")
+                        if "read_detector_version" not in present:
+                            _ = conn.execute(_FILL_READ_VERSION)
                 except BaseException:
                     conn.close()
                     raise
@@ -131,7 +148,8 @@ class HashCache:
                 row = conn.execute(
                     "SELECT size, mtime_ns, hash_algorithm, full_hash, hashed_at_ns,"
                     " inspection_version, technical, warnings, detector_version, zero_blocks,"
-                    " zero_first_offset, detections, gaps, fragments, continuity"
+                    " zero_first_offset, detections, gaps, fragments, continuity,"
+                    " read_detector_version"
                     " FROM files WHERE key = ?",
                     (cache_key(path, snapshot),),
                 ).fetchone()
@@ -141,9 +159,11 @@ class HashCache:
             return None
         (size, mtime_ns, algorithm, full_hash, hashed_at_ns, version, technical, warnings) = row[:8]
         detector, zero_blocks, zero_first_offset, detections, gap_scan, fragment_walk, counters = (
-            row[8:]
+            row[8:15]
         )
-        current = detector == DETECTOR_VERSION
+        current = detector == DETECTOR_VERSION  # The ffprobe checks with the inspection.
+        read_version = row[15]
+        read = read_version == DETECTOR_VERSION  # The checks made by the last full read.
         if (size, mtime_ns) != (snapshot.size, snapshot.mtime_ns):
             return None
         if hashed_at_ns - mtime_ns < RACY_WINDOW_NS:
@@ -160,10 +180,10 @@ class HashCache:
                     else tuple(DetectionInput.model_validate(d) for d in json.loads(detections)),
                 )
             zeros = None
-            if current and zero_blocks is not None:
+            if read and zero_blocks is not None:
                 zeros = ZeroBlocks(int(zero_blocks), zero_first_offset)
             timeline = None
-            if current and (gap_scan is not None or fragment_walk is not None):
+            if read and (gap_scan is not None or fragment_walk is not None):
                 timeline = Timeline(
                     None if gap_scan is None else Gaps(**json.loads(gap_scan)),
                     None if fragment_walk is None else Fragments(**json.loads(fragment_walk)),
@@ -171,7 +191,9 @@ class HashCache:
                 )
         except ValueError, TypeError:
             return None  # A damaged row is a miss; the next store replaces it.
-        return CachedFile(fingerprint, snapshot, hashed_at_ns, inspection, zeros, timeline)
+        return CachedFile(
+            fingerprint, snapshot, hashed_at_ns, inspection, zeros, timeline, read_version
+        )
 
     def store(self, path: Path, entry: CachedFile) -> None:
         """Remember ``entry`` for the file at ``path``, replacing any earlier one."""
@@ -185,8 +207,8 @@ class HashCache:
                     "INSERT OR REPLACE INTO files (key, size, mtime_ns, hash_algorithm,"
                     " full_hash, hashed_at_ns, inspection_version, technical, warnings,"
                     " detector_version, zero_blocks, zero_first_offset, detections, gaps,"
-                    " fragments, continuity)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " fragments, continuity, read_detector_version)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         cache_key(path, entry.snapshot),
                         entry.snapshot.size,
@@ -197,13 +219,14 @@ class HashCache:
                         None if inspection is None else INSPECTION_VERSION,
                         None if inspection is None else inspection.technical.model_dump_json(),
                         None if inspection is None else json.dumps(inspection.warnings),
-                        DETECTOR_VERSION,
+                        None if inspection is None else DETECTOR_VERSION,
                         None if zeros is None else zeros.blocks,
                         None if zeros is None else zeros.first_offset,
                         None
                         if found is None
                         else json.dumps([d.model_dump(mode="json") for d in found]),
                         *_timeline_columns(entry.timeline),
+                        DETECTOR_VERSION if zeros is not None else entry.read_version,
                     ),
                 )
         except (OSError, sqlite3.Error) as exc:
