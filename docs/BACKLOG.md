@@ -132,3 +132,37 @@ the field would treat a newer server's answer as invalid ("answering with errors
 `ServerInfo` leniently in the collector first (or make the new field optional and ship the
 collector change one release ahead of the server), as docs/API.md already promises that clients
 may ignore unknown response fields within v1.
+
+## Rare ffprobe hang on Windows
+
+While probing the cut-short ffprobe output that `FFPROBE_OUTPUT` (`-o pipe:1`, in
+`inspection/__init__.py`) fixed, one ffprobe run of about 20,000 did not finish within 120 s:
+a tail packet read on `windows-latest`, with conda-forge's FFmpeg 9.1 and three runs at once in
+one process. The probe stopped there, so neither the run's output nor where ffprobe was stuck
+was kept. Another job stopped making progress for 26 minutes, but it ran ffmpeg without a time
+limit, so what hung there is unknown. Later rounds counted hangs and found none in 277,200
+runs, but those ran ffmpeg, FFmpeg 6.1's ffprobe and small C programs loading 9.1's libraries,
+not 9.1's ffprobe.
+
+It may be the same race as the lost output: GIO, which that build loads through librsvg, starts
+a thread at load that reads the registry, and an exit that stops while that thread held a lock
+could wait forever instead of ending. That is not shown.
+
+In the collector, `_run_ffprobe`'s 120 s limit bounds it: after two minutes the run fails as
+unreadable output would (no technical metadata, a scan type sampled at the start only, or no
+ffprobe checks) and the collection goes on. `-o pipe:1` does not help here, since
+`subprocess.run` waits until ffprobe exits. After the limit, `subprocess.run` kills ffprobe and
+then, on Windows, waits for its pipes without a limit, so a process that does not go away would
+stall the collection. The timestamp-gap scan kills a run that outlives its limit with its own
+`_Watchdog`.
+
+- Find out where it hangs. With `-o pipe:1` the report is complete before ffprobe exits, so a
+  complete report in the killed run's output (`TimeoutExpired.stdout`) means it hung at exit.
+  Before the kill, write a minidump (`MiniDumpWriteDump` from dbghelp, or Sysinternals
+  procdump) and read the threads' stacks. The probe is in commit
+  `c237e81647813f1c0f3b4336cc313e3a50996e02` (`.github/flake-probe/` and
+  `.github/workflows/flush-probe.yml`), no longer on any branch but readable by SHA.
+- If it hangs only after a complete report, read ffprobe's output as it comes and stop waiting
+  shortly after the report parses, instead of after 120 s.
+- Give the wait after the kill a limit too, so an unkillable ffprobe fails one inspection
+  instead of stalling the collection.
