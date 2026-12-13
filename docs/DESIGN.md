@@ -539,7 +539,7 @@ The catalog should support:
 
 - Browsing videos and their file variants, origins, assessments, and ancestry.
 - An Unidentified view for saved files not yet assigned to a video, apart from rejected ones: a file rejected without being identified needs no video, so it does not wait there unless rejected files are asked for. Going through the view one by one visits the files it lists, with the same search and filters.
-- File lists filtered by video, assessment, fingerprint completeness, and detected issue in any combination, such as unidentified provisional files or the unreviewed files of one video.
+- File lists filtered by video, assessment, fingerprint completeness, detected issue, and whether the collector's checks ran (none, some, or all, or only an older collector's) in any combination, such as unidentified provisional files or the unreviewed files of one video.
 - Recognizing previously rejected files and seeing their notes and flaws.
 - Finding needs-upgrade files together with their flaws, detected issues, and known sources.
 - Finding files with a given detected issue, or with any, that is not dismissed.

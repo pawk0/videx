@@ -184,3 +184,19 @@ def test_video_clip_filter(client: TestClient, api: Api) -> None:
     assert 'Clip: <select name="clip">' in page and 'Files: <select name="files">' in page
     assert ">Has files, none accepted</option>" in page
     assert ">Has files to compare</option>" in page
+
+
+def test_lists_clear_filters_and_show_readable_values(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="Full", clip_classification="not_clip")["video_id"]
+    _file(api, 1, video_id=video, assessment="needs_upgrade")
+    sign_in(client)
+
+    videos = client.get("/videos?clip=not_clip&files=any&sort=name").text
+    assert '<a href="/videos?sort=name">Clear filters</a>' in videos
+    assert "<td>Not a clip</td>" in videos
+    assert "Clear filters" not in client.get("/videos?sort=name").text
+
+    files = client.get(f"/files?video={video}&issue=none&dir=desc&per_page=25").text
+    assert '<a href="/files?dir=desc&amp;per_page=25">Clear filters</a>' in files
+    assert "<td>needs upgrade</td>" in files
+    assert "Clear filters" not in client.get("/files?dir=desc").text

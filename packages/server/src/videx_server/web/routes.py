@@ -157,6 +157,14 @@ def _with_flaw(flaws: str | None, sentence: str) -> str:
     return f"{flaws.rstrip()}\n{sentence}" if flaws and flaws.strip() else sentence
 
 
+# Clip classifications as the New video form words them.
+CLIP_LABELS = {"unknown": "Unknown", "clip": "Clip", "not_clip": "Not a clip"}
+
+
+def _clip_label(classification: str) -> str:
+    return CLIP_LABELS.get(classification, classification)
+
+
 _filters = cast(dict[str, object], templates.env.filters)
 _filters.update(
     duration=_duration,
@@ -168,6 +176,7 @@ _filters.update(
     pretty=_pretty,
     issue=_issue,
     display_order=display_order,
+    clip_label=_clip_label,
 )
 _globals = cast(dict[str, object], templates.env.globals)
 _globals.update(
@@ -1062,6 +1071,7 @@ def _file_filters(get: Callable[[str], str | None]) -> browse.FileFilters:
         assessment=assessment if assessment in ASSESSMENTS else None,
         provisional=FINGERPRINT_FILTERS.get(fingerprint) if fingerprint else None,
         issue=_issue_param(get("issue")),
+        checks=checks if (checks := get("checks")) in browse.CHECKS_FILTERS else None,
     )
 
 
@@ -1076,6 +1086,7 @@ def _file_filter_params(filters: browse.FileFilters) -> dict[str, object]:
         "assessment": filters.assessment,
         "fingerprint": None if filters.provisional is None else fingerprint,
         "issue": filters.issue,
+        "checks": filters.checks,
     }
 
 
@@ -1132,6 +1143,7 @@ async def files_page(request: Request) -> Response:
             "filters": filters,
             "filter_params": filter_params,
             "fingerprint": filter_params["fingerprint"],
+            "checks_filters": browse.CHECKS_FILTERS,
             "listing": listing,
             "params": _listing_params(listing, filter_params),
             "queue": UnidentifiedQueue(listing, filters).params if filters.queues else None,

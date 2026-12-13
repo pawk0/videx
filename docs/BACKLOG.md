@@ -132,3 +132,18 @@ the field would treat a newer server's answer as invalid ("answering with errors
 `ServerInfo` leniently in the collector first (or make the new field optional and ship the
 collector change one release ahead of the server), as docs/API.md already promises that clients
 may ignore unknown response fields within v1.
+
+## Older-collector filter when versions differ
+
+The file list's "Checked by an older collector" filter (`_checks_condition` in
+`services/browse.py`) compares each file's detector version with the server's
+`DETECTOR_VERSION` (`videx_contracts.detections`). Server and collector ship together, but
+between upgrading one and the other the filter is wrong. With a newer collector it misses files
+checked by the previous one. With a newer server it lists files that re-reading with the
+installed collector cannot update, until the collector is upgraded too.
+
+Compare against the newer of the server's version and the highest `detector_version` stored in
+`file_detection_sets`. A newer collector's first complete set, from a new or re-read file, then
+raises the target; a newer server keeps listing the files, which is accurate. A collector
+warning about a server that expects newer checks would need a field in `/server-info`, with the
+same compatibility care as "Show the server's version in the collector" above; do both together.

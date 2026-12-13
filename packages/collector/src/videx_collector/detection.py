@@ -1,6 +1,7 @@
 """Detected issues: checks of a file's bytes for defects that need no judgment (docs/DESIGN.md
-"Detected issues"). Raise ``DETECTOR_VERSION`` whenever a change here, or in what the checks
-read, can give a different result for the same bytes.
+"Detected issues"). Raise ``DETECTOR_VERSION`` (in ``videx_contracts.detections``, shared with the
+server) whenever a change here, or in what the checks read, can give a different result for the
+same bytes.
 
 Checks and their details:
 
@@ -94,9 +95,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import BinaryIO, cast
 
-from videx_contracts.detections import DetectionInput, DetectionSet
+from videx_contracts.detections import DETECTOR_VERSION, DetectionInput, DetectionSet
 
-DETECTOR_VERSION = 7
 ZERO_BLOCK = 1024 * 1024
 LENGTH_TOLERANCE_US = 2_000_000
 TAIL_US = 60_000_000

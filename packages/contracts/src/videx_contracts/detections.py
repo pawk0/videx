@@ -13,6 +13,11 @@ from pydantic import Field, model_validator
 
 from videx_contracts.common import INT64_MAX, Contract, PositiveInt
 
+# The version of the collector's checks (``videx_collector.detection``), raised whenever a change
+# to them can give a different result for the same bytes. It lives here so the server knows the
+# current version too, and can tell files checked by an older collector.
+DETECTOR_VERSION = 7
+
 type DetectionCode = Literal[
     "zero_filled_blocks",
     "truncated",
