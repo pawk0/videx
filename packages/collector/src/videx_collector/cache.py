@@ -82,6 +82,13 @@ class CachedFile:
     zero_blocks: ZeroBlocks | None = None  # None: not known under the current detector version.
     timeline: Timeline | None = None  # Likewise; also None when no timeline check ran.
 
+    @property
+    def read_current(self) -> bool:
+        """Whether the file was read under the current detector version. The zero-block check
+        runs on every read and never fails to give a result, so its result is the mark; the
+        timeline checks can give none even after a read."""
+        return self.zero_blocks is not None
+
 
 def cache_key(path: Path, snapshot: LocalSnapshot) -> str:
     if snapshot.inode:

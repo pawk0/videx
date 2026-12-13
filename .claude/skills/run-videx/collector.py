@@ -8,6 +8,7 @@ cache, and ``shots/``. After each command the driver prints ``ready>``. Commands
     add PATH...           add files or folders to the list
     clear                 clear the list
     reread on|off         tick or untick "Re-read known files"
+    outdated on|off       tick or untick "Read files with outdated checks" (on by default)
     origin VALUE          type a batch origin (empty VALUE clears it)
     collect               click Collect and wait for the batch to finish
     select all|none|ROWS  select table rows (0-based, comma-separated)
@@ -205,6 +206,7 @@ COMMANDS: dict[str, Callable[[str], None]] = {
     "add": add,
     "clear": clear,
     "reread": lambda rest: window.reread.setChecked(rest == "on"),
+    "outdated": lambda rest: window.read_outdated.setChecked(rest == "on"),
     "origin": window.origin_value.setText,
     "collect": collect,
     "select": select,

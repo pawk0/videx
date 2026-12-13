@@ -816,6 +816,31 @@ def test_prepare_from_an_older_cache_entry_sends_an_incomplete_set(
     assert again.from_cache and not again.needs_read
 
 
+@pytest.mark.usefixtures("silent_inspection")
+def test_read_outdated_reads_only_files_read_under_an_older_detector_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mkv", data_block() + bytes(2 * MIB))
+    prepare(path, cache=cache)
+    # Read under the current version: the cache is used.
+    current = prepare(path, cache=cache, read_outdated=True)
+    assert current.from_cache and not current.needs_read
+    monkeypatch.setattr(cache_module, "DETECTOR_VERSION", DETECTOR_VERSION + 1)
+    monkeypatch.setattr("videx_collector.detection.DETECTOR_VERSION", DETECTOR_VERSION + 1)
+    # Without the option, a collection from the cache stamps the entry with the new version
+    # but leaves the zero-block check unknown: the file still counts as outdated.
+    spared = prepare(path, cache=cache)
+    assert spared.from_cache and spared.needs_read
+    found = cache.lookup(path)
+    assert found is not None and not found.read_current
+    item = prepare(path, cache=cache, read_outdated=True)
+    assert not item.from_cache and not item.needs_read
+    assert item.detections is not None and item.detections.complete
+    again = prepare(path, cache=cache, read_outdated=True)
+    assert again.from_cache and not again.needs_read
+
+
 def test_the_note_counts_files_that_need_a_read() -> None:
     assert collecting.needs_read_note(0) == ""
     assert collecting.needs_read_note(1).startswith("1 file was not read again,")

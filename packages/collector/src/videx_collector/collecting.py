@@ -224,8 +224,12 @@ def prepare(
     cancelled: Callable[[], bool] | None = None,
     cache: HashCache | None = None,
     verify: bool = False,
+    read_outdated: bool = False,
 ) -> CollectedFile:
     """The local part of collecting: fingerprint (read, or from `cache`) and inspection.
+
+    `verify` reads the file even if the cache knows it; `read_outdated` reads it only when its
+    last read was under an older detector version, so the checks that need a read run again.
 
     `progress` gets (bytes, file size) as the file is read. With ffprobe the file is read
     twice, for hashing and for the timestamp-gap scan, and each pass fills half of it.
@@ -233,6 +237,8 @@ def prepare(
     The result is ``ready`` to submit, or already final (failed, or cancelled and queued)."""
     item = CollectedFile(path)
     cached = None if cache is None else cache.lookup(path)
+    if read_outdated and cached is not None and not cached.read_current:
+        verify = True
     hashed_at_ns = 0
     reading = _ReadProgress.of(progress, ffprobe)
     if cached is not None and not verify:

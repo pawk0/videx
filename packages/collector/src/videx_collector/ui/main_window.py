@@ -482,6 +482,17 @@ class MainWindow(QMainWindow):
             "collected on this computer. Use it to check files for silent changes."
         )
         self.reread.setVisible(cache is not None)
+        self.read_outdated = QCheckBox("Read files with outdated checks")
+        self.read_outdated.setToolTip(
+            "Read the known files whose detected-issue checks ran under an older version of "
+            "this collector, so the checks that need a full read run again. Other known files "
+            "are not read again."
+        )
+        self.read_outdated.setChecked(self._setting_bool("collect/read_outdated", True))
+        self.read_outdated.toggled.connect(self._save_read_outdated)
+        self.read_outdated.setVisible(cache is not None)
+        # Re-reading every file covers the outdated ones too.
+        self.reread.toggled.connect(self.read_outdated.setDisabled)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setToolTip("Stop after the current read; unsaved files stay queued.")
         self.cancel_button.clicked.connect(self.cancel)
@@ -577,6 +588,7 @@ class MainWindow(QMainWindow):
         ):
             selection.addWidget(widget)
         selection.addStretch(1)
+        selection.addWidget(self.read_outdated)
         selection.addWidget(self.reread)
         selection.addWidget(self.collect_button)
         selection.addWidget(self.cancel_button)
@@ -640,6 +652,9 @@ class MainWindow(QMainWindow):
 
     def _save_subfolders(self, checked: bool) -> None:
         self.settings.setValue("include_subfolders", checked)
+
+    def _save_read_outdated(self, checked: bool) -> None:
+        self.settings.setValue("collect/read_outdated", checked)
 
     def _save_origin_kind(self, _index: int) -> None:
         self.settings.setValue("origin/kind", self.origin_kind.currentData())
@@ -1056,6 +1071,7 @@ class MainWindow(QMainWindow):
             self.origin_filenames,
         ):
             widget.setEnabled(not busy)
+        self.read_outdated.setEnabled(not busy and not self.reread.isChecked())
         self.remove_action.setEnabled(not busy)
         self.cancel_button.setVisible(busy and cancellable)
         self.cancel_button.setEnabled(True)
@@ -1135,7 +1151,12 @@ class MainWindow(QMainWindow):
     def collect(self, only: list[CollectedFile] | None = None) -> None:
         """Collect every row still to collect, or only the rows in ``only``."""
         targets, job = self.batch.collect_job(
-            self.ffprobe, [], self.cache, self.reread.isChecked(), only
+            self.ffprobe,
+            [],
+            self.cache,
+            self.reread.isChecked(),
+            only,
+            self.read_outdated.isChecked(),
         )
         if not targets:
             self.status.setText("Nothing to collect.")
