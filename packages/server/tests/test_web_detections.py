@@ -220,3 +220,27 @@ def test_compare_panel_shows_detected_issues(client: TestClient, api: Api) -> No
     cells = re.findall(r'<td class="wrap">(.*?)</td>', row, re.DOTALL)
     assert cells[0] == "—"
     assert CUT_SENTENCE in cells[1]
+
+
+def test_file_list_filters_by_checks(client: TestClient, api: Api) -> None:
+    clean = collect(api, HASH_A)
+    partial = collect(api, HASH_B, complete=False)
+    flagged = collect(api, "c" * 64, SILENT)
+    manual = api.mutate("POST", "/files", filenames=["Manual.mkv"])["file_id"]
+    sign_in(client)
+
+    def listed(query: str) -> set[int]:
+        body = client.get(f"/files?{query}").text.split("<tbody>", 1)[1]
+        return {int(m) for m in re.findall(r'<td><a href="/files/(\d+)(?:\?[^"]*)?">#', body)}
+
+    assert listed("checks=not_checked") == {manual}
+    assert listed("checks=incomplete") == {partial}
+    assert listed("checks=complete") == {clean, flagged}
+    # Fully checked and nothing found, apart from files never checked.
+    assert listed("checks=complete&issue=none") == {clean}
+    assert listed("checks=bogus") == {clean, partial, flagged, manual}
+
+    page = client.get("/files?video=unidentified&checks=incomplete").text
+    assert '<option value="incomplete" selected>Some checks didn&#39;t run</option>' in page
+    assert f'href="/files/{partial}?queue=unidentified&amp;checks=incomplete">' in page
+    assert '<a href="/files">Clear filters</a>' in page

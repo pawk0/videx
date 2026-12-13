@@ -26,11 +26,15 @@
     <option value="none" {% if filters.issue == "none" %}selected{% endif %}>No detected issue</option>
     {% for code in DETECTION_CODES %}<option value="{{ code }}" {% if code == filters.issue %}selected{% endif %}>{{ DETECTION_LABELS[code] }}</option>{% endfor %}
   </select></label>
+  <label>Checks: <select name="checks">
+    <option value="">Any</option>
+    {% for key, label in checks_filters.items() %}<option value="{{ key }}" {% if key == filters.checks %}selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select></label>
   {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
   {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
   {{ per_page_select(listing) }}
   <button type="submit">Filter</button>
-  {% if filter_params.values() | select | list %}<a href="{{ query_url('/files', params, q=none, video=none, assessment=none, fingerprint=none, issue=none) }}">Clear filters</a>{% endif %}
+  {% if filter_params.values() | select | list %}<a href="{{ query_url('/files', params, q=none, video=none, assessment=none, fingerprint=none, issue=none, checks=none) }}">Clear filters</a>{% endif %}
 </form>
 {{ pager("/files", params, page, "files") }}
 {% if rejected_unidentified %}<p class="muted">{{ rejected_unidentified }} rejected file{{ "s" if rejected_unidentified != 1 }} without a video {{ "are" if rejected_unidentified != 1 else "is" }} left out: a rejected file needs no video. <a href="{{ query_url('/files', filter_params, assessment='rejected') }}">Show them</a></p>{% endif %}

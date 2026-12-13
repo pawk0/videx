@@ -1071,6 +1071,7 @@ def _file_filters(get: Callable[[str], str | None]) -> browse.FileFilters:
         assessment=assessment if assessment in ASSESSMENTS else None,
         provisional=FINGERPRINT_FILTERS.get(fingerprint) if fingerprint else None,
         issue=_issue_param(get("issue")),
+        checks=checks if (checks := get("checks")) in browse.CHECKS_FILTERS else None,
     )
 
 
@@ -1085,6 +1086,7 @@ def _file_filter_params(filters: browse.FileFilters) -> dict[str, object]:
         "assessment": filters.assessment,
         "fingerprint": None if filters.provisional is None else fingerprint,
         "issue": filters.issue,
+        "checks": filters.checks,
     }
 
 
@@ -1141,6 +1143,7 @@ async def files_page(request: Request) -> Response:
             "filters": filters,
             "filter_params": filter_params,
             "fingerprint": filter_params["fingerprint"],
+            "checks_filters": browse.CHECKS_FILTERS,
             "listing": listing,
             "params": _listing_params(listing, filter_params),
             "queue": UnidentifiedQueue(listing, filters).params if filters.queues else None,

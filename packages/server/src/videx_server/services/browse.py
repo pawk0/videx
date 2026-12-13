@@ -29,7 +29,14 @@ from sqlalchemy.orm import Session, aliased
 
 from videx_contracts.api import resources as r
 from videx_contracts.common import ASSESSMENTS
-from videx_server.db.models import File, FileOrigin, FileOriginFilename, Origin, Video
+from videx_server.db.models import (
+    File,
+    FileDetectionSet,
+    FileOrigin,
+    FileOriginFilename,
+    Origin,
+    Video,
+)
 from videx_server.errors import not_found
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
@@ -315,6 +322,23 @@ def _browse[M: (File, Video, Origin)](
     return rows, total, page
 
 
+# The file list's ``checks`` filter, with its labels: whether the collector's checks for
+# detected issues ran on the file when it was last collected.
+CHECKS_FILTERS: dict[str, str] = {
+    "not_checked": "Not checked",
+    "incomplete": "Some checks didn't run",
+    "complete": "All checks ran",
+}
+
+
+def _checks_condition(checks: str) -> Any:
+    """Files matching a ``checks`` filter value."""
+    checked = exists().where(FileDetectionSet.file_id == File.id)
+    if checks == "not_checked":
+        return ~checked
+    return checked.where(FileDetectionSet.complete.is_(checks == "complete"))
+
+
 @dataclass(frozen=True, slots=True)
 class FileFilters:
     """The file list's filters, which combine freely.
@@ -329,6 +353,7 @@ class FileFilters:
     assessment: str | None = None
     provisional: bool | None = None
     issue: str | None = None
+    checks: str | None = None
 
     def apply[*Ts](self, stmt: Select[*Ts]) -> Select[*Ts]:
         unassigned = None
@@ -347,6 +372,8 @@ class FileFilters:
         )
         if self.video == UNIDENTIFIED_FILTER and self.assessment is None:
             stmt = stmt.where(File.assessment != "rejected")
+        if self.checks is not None:
+            stmt = stmt.where(_checks_condition(self.checks))
         return stmt
 
     @property
