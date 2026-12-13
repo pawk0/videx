@@ -546,6 +546,36 @@ def test_reread_option_reaches_the_collect_job(tmp_path: Path) -> None:
     assert job.cache is cache and job.verify
 
 
+def test_read_outdated_option_is_remembered_and_reaches_the_collect_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert make_window(tmp_path).read_outdated.isHidden()  # No cache: nothing to re-read.
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    window = make_window(tmp_path, "ui2.ini", cache)
+    assert not window.read_outdated.isHidden() and window.read_outdated.isChecked()
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window.add_paths([tmp_path / "a.mkv"])
+    jobs: list[CollectJob] = []
+
+    def collect_batch(_client: object, job: CollectJob, *_args: object) -> None:
+        jobs.append(job)
+
+    monkeypatch.setattr(main_window, "collect_batch", collect_batch)
+    monkeypatch.setattr(window, "client", ClosingClient)
+    window.collect()
+    wait_until(lambda: not window.running)
+    window.read_outdated.setChecked(False)
+    window.collect()
+    wait_until(lambda: not window.running)
+    assert [job.read_outdated for job in jobs] == [True, False]
+    assert not make_window(tmp_path, "ui2.ini", cache).read_outdated.isChecked()
+    # Re-reading every file covers the outdated ones, so the option waits until it is off.
+    window.reread.setChecked(True)
+    assert not window.read_outdated.isEnabled()
+    window.reread.setChecked(False)
+    assert window.read_outdated.isEnabled()
+
+
 class ClosingClient:
     def __init__(self) -> None:
         self.closed = False

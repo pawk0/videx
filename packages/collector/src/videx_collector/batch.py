@@ -75,6 +75,9 @@ class CollectJob:
     cache: HashCache | None = None
     verify: bool = False  # Read every file, even those the cache knows.
     read_again: frozenset[int] = frozenset()  # Indexes of files to read even if known.
+    # Read the known files last read under an older detector version, to run the checks that
+    # need a full read.
+    read_outdated: bool = False
 
     @property
     def total(self) -> int:
@@ -84,13 +87,22 @@ class CollectJob:
         """Read this file even if the cache knows it."""
         return self.verify or index in self.read_again
 
+    def reads(self) -> list[bool]:
+        """Whether each file is read: the cache does not know it unchanged, it must be read
+        anyway, or (with ``read_outdated``) its last read was under an older detector version."""
+        cache = self.cache
+        if cache is None:
+            return [True] * len(self.paths)
+        return [
+            self.must_read(i)
+            or (cached := cache.lookup(path)) is None
+            or (self.read_outdated and not cached.full_read_current)
+            for i, path in enumerate(self.paths)
+        ]
+
     def bytes_to_read(self) -> list[int]:
         """Each file's size, or 0 when the cache already knows it unchanged."""
-        cache = self.cache
-        return [
-            0 if cache is not None and not self.must_read(i) and cache.lookup(path) else size
-            for i, (path, size) in enumerate(zip(self.paths, self.sizes, strict=True))
-        ]
+        return [size if read else 0 for read, size in zip(self.reads(), self.sizes, strict=True)]
 
 
 def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: Cancelled) -> None:
@@ -125,7 +137,15 @@ def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: C
         def read(done: int, _total: int, base: int = finished_bytes) -> None:
             emit(BatchProgress(base + done, total, time.monotonic() - started))
 
-        item = prepare(path, job.ffprobe, read, cancelled, job.cache, job.must_read(index))
+        item = prepare(
+            path,
+            job.ffprobe,
+            read,
+            cancelled,
+            job.cache,
+            job.must_read(index),
+            job.read_outdated,
+        )
         if ready(item):
             pending.append((index, item))
             if len(pending) >= client.batch_limit:
@@ -275,6 +295,7 @@ class Batch:
         cache: HashCache | None = None,
         verify: bool = False,
         only: list[CollectedFile] | None = None,
+        read_outdated: bool = False,
     ) -> tuple[list[CollectedFile], CollectJob]:
         """The rows still to collect (among ``only``, when given), and the job for them
         (``Collected.index`` is the row)."""
@@ -287,7 +308,14 @@ class Batch:
                 sizes.append(0)
         read_again = frozenset(n for n, item in enumerate(targets) if item.read_again)
         return targets, CollectJob(
-            [i.path for i in targets], sizes, ffprobe, origins, cache, verify, read_again
+            [i.path for i in targets],
+            sizes,
+            ffprobe,
+            origins,
+            cache,
+            verify,
+            read_again,
+            read_outdated,
         )
 
     def refresh_targets(self) -> list[RefreshTarget]:

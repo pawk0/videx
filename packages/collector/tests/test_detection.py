@@ -708,6 +708,7 @@ def test_cache_keeps_zero_blocks_and_ffprobe_findings(tmp_path: Path) -> None:
             Fragments(True, True, True, 1, 1, 4096),
             Continuity(3, 4_100_000),
         ),
+        DETECTOR_VERSION,
     )
     cache.store(path, entry)
     assert cache.lookup(path) == entry
@@ -756,10 +757,41 @@ def test_a_cache_from_before_detections_is_upgraded(tmp_path: Path) -> None:
     path = old_file(tmp_path / "a.mkv", data_block())
     hashed = hash_file(path)
     entry = CachedFile(
-        hashed.fingerprint, hashed.snapshot, time.time_ns(), None, hashed.zero_blocks
+        hashed.fingerprint,
+        hashed.snapshot,
+        time.time_ns(),
+        None,
+        hashed.zero_blocks,
+        full_read_version=DETECTOR_VERSION,
     )
     cache.store(path, entry)
     assert cache.lookup(path) == entry
+
+
+def test_an_upgraded_cache_keeps_the_version_of_each_files_last_read(tmp_path: Path) -> None:
+    database = tmp_path / "cache.sqlite3"
+    cache = HashCache(database)
+    read, spared = (old_file(tmp_path / n, data_block()) for n in ("read.mkv", "spared.mkv"))
+    for path in (read, spared):
+        hashed = hash_file(path)
+        zeros = hashed.zero_blocks if path is read else None
+        cache.store(
+            path, CachedFile(hashed.fingerprint, hashed.snapshot, time.time_ns(), None, zeros)
+        )
+    # As a cache from before the column: one version for every check.
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("ALTER TABLE files DROP COLUMN full_read_detector_version")
+        conn.execute("UPDATE files SET detector_version = ?", (DETECTOR_VERSION,))
+    upgraded = HashCache(database)
+    _ = upgraded.lookup(read)  # The first connection upgrades the cache.
+    assert sorted(versions(upgraded), key=lambda v: v[1] is None) == [
+        (DETECTOR_VERSION, DETECTOR_VERSION),
+        (DETECTOR_VERSION, None),
+    ]
+    found = upgraded.lookup(read)
+    assert found is not None and found.full_read_current
+    found = upgraded.lookup(spared)
+    assert found is not None and not found.full_read_current
 
 
 # ---------------------------------------------------------------- preparing and saving
@@ -814,6 +846,41 @@ def test_prepare_from_an_older_cache_entry_sends_an_incomplete_set(
     # And the cache then remembers every check.
     again = prepare(path, cache=cache)
     assert again.from_cache and not again.needs_read
+
+
+@pytest.mark.usefixtures("silent_inspection")
+def test_read_outdated_reads_only_files_read_under_an_older_detector_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mkv", data_block() + bytes(2 * MIB))
+    prepare(path, cache=cache)
+    # Read under the current version: the cache is used.
+    current = prepare(path, cache=cache, read_outdated=True)
+    assert current.from_cache and not current.needs_read
+    monkeypatch.setattr(cache_module, "DETECTOR_VERSION", DETECTOR_VERSION + 1)
+    monkeypatch.setattr("videx_collector.detection.DETECTOR_VERSION", DETECTOR_VERSION + 1)
+    # Without the option, a collection from the cache runs the ffprobe checks under the new
+    # version, but the cache still records the last read under the old one.
+    spared = prepare(path, cache=cache)
+    assert spared.from_cache and spared.needs_read
+    assert versions(cache) == [(DETECTOR_VERSION + 1, DETECTOR_VERSION)]
+    found = cache.lookup(path)
+    assert found is not None and found.inspection is not None and not found.full_read_current
+    item = prepare(path, cache=cache, read_outdated=True)
+    assert not item.from_cache and not item.needs_read
+    assert item.detections is not None and item.detections.complete
+    assert versions(cache) == [(DETECTOR_VERSION + 1, DETECTOR_VERSION + 1)]
+    again = prepare(path, cache=cache, read_outdated=True)
+    assert again.from_cache and not again.needs_read
+
+
+def versions(cache: HashCache) -> list[tuple[int | None, int | None]]:
+    """Each cache row's ``detector_version`` and ``full_read_detector_version``."""
+    with closing(sqlite3.connect(cache.path)) as conn:
+        return conn.execute(
+            "SELECT detector_version, full_read_detector_version FROM files"
+        ).fetchall()
 
 
 def test_the_note_counts_files_that_need_a_read() -> None:

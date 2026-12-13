@@ -89,6 +89,7 @@ EOF
 | `add PATH...` | add files or folders to the list |
 | `clear` | clear the list |
 | `reread on\|off` | tick or untick "Re-read known files" |
+| `outdated on\|off` | tick or untick "Read files with outdated checks" (on by default; remembered in the work folder's settings) |
 | `origin VALUE` | type a batch origin |
 | `collect` | click Collect, wait for the batch, print the status line |
 | `select all\|none\|ROWS` | select table rows, 0-based, comma-separated (`1,2`) |
@@ -118,15 +119,19 @@ tmux send-keys -t collector "quit" Enter
 tmux kill-session -t collector
 ```
 
-**Simulating files cached by an older collector** (the "not read again" warning, the status
-note and Read again): mark the cache rows with an older detector version, collect the same files
-again, then read some of them again from the row menu. "Read again" is disabled for files that
+**Simulating files cached by an older collector**: mark the cache rows with an older detector
+version (`detector_version` covers the ffprobe checks, `full_read_detector_version` those of
+the last full read) and collect the same files again. With "Read files with outdated checks" on (the
+default), Collect reads those files in full and their detected issues come out complete. To see
+the "not read again" warning, the status note and Read again instead, turn the option off first,
+then read some of the files again from the row menu. "Read again" is disabled for files that
 were just read, so it does nothing on a cold run.
 
 ```bash
 uv run --offline python -u .claude/skills/run-videx/collector.py $W <<EOF 2>&1 | grep -v "propagateSizeHints\|UV_NATIVE_TLS"
-sql cache UPDATE files SET detector_version = 2
+sql cache UPDATE files SET detector_version = 2, full_read_detector_version = 2
 add $W/media
+outdated off
 collect
 select 1,2
 menu Read again

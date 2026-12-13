@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from server_helpers import API_KEY, Clock, make_settings
+from videx_collector import cache as cache_module
 from videx_collector import collecting
 from videx_collector.batch import (
     BatchProgress,
@@ -44,6 +45,7 @@ from videx_contracts.common import (
     PrimaryVideo,
     TechnicalMetadata,
 )
+from videx_contracts.detections import DETECTOR_VERSION
 from videx_contracts.wire import to_wire
 from videx_server.api.v1 import routes
 from videx_server.app import build_services, create_app
@@ -470,6 +472,31 @@ def test_batch_progress_counts_only_files_read(
     items = [e.item for e in events if isinstance(e, Collected)]
     assert [i.from_cache for i in items] == [False, True]
     assert {e.total for e in events if isinstance(e, BatchProgress)} == {4096}
+
+
+def test_batch_reads_only_files_with_outdated_checks(
+    tmp_path: Path, client: VidexClient, inspected: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del inspected
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    outdated, current = tmp_path / "Outdated.mkv", tmp_path / "Current.mkv"
+    _ = make_old(outdated, b"\x01" * 4096)
+    _ = make_old(current, b"\x02" * 8192)
+    with monkeypatch.context() as older:  # Collected by a collector with older checks.
+        older.setattr(cache_module, "DETECTOR_VERSION", DETECTOR_VERSION - 1)
+        assert collect_one(client, outdated, cache=cache).state == "saved"
+    assert collect_one(client, current, cache=cache).state == "saved"
+    paths, sizes = [outdated, current], [4096, 8192]
+    assert CollectJob(paths, sizes, None, [], cache).bytes_to_read() == [0, 0]
+    job = CollectJob(paths, sizes, None, [], cache, read_outdated=True)
+    assert job.bytes_to_read() == [4096, 0]
+    events: list[object] = []
+    collect_batch(client, job, events.append, lambda: False)
+    items = [e.item for e in events if isinstance(e, Collected)]
+    assert [i.from_cache for i in items] == [False, True]
+    assert not any(i.needs_read for i in items)
+    assert {e.total for e in events if isinstance(e, BatchProgress)} == {4096}
+    assert job.bytes_to_read() == [0, 0]  # Read under the current version now.
 
 
 # ---------------------------------------------------------------- batched server requests
