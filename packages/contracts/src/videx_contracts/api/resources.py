@@ -36,6 +36,10 @@ class ServerInfo(Contract):
     hash_algorithms: list[str]
     preview_ttl_seconds: int
     receipt_retention: Literal["indefinite"]
+    # Added after 0.18.0; None when an older server leaves them out.
+    server_version: str | None = None
+    detector_version: PositiveInt | None = None
+    max_batch_items: PositiveInt | None = None
 
 
 class Page[T](Contract):

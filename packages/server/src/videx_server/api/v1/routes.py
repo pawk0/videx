@@ -12,8 +12,13 @@ from videx_contracts import API_VERSION
 from videx_contracts.api import commands as c
 from videx_contracts.api import previews as p
 from videx_contracts.api.resources import IdentificationBatchRequest, IdentificationRequest
-from videx_contracts.common import ASSESSMENTS, CLIP_CLASSIFICATIONS, format_timestamp
-from videx_contracts.detections import DETECTION_CODES
+from videx_contracts.common import (
+    ASSESSMENTS,
+    CLIP_CLASSIFICATIONS,
+    MAX_BATCH_ITEMS,
+    format_timestamp,
+)
+from videx_contracts.detections import DETECTION_CODES, DETECTOR_VERSION
 from videx_contracts.wire import canonical_value
 from videx_server.api.v1.common import (
     RawBody,
@@ -33,6 +38,7 @@ from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.services.context import Services
 from videx_server.services.plans import envelope
+from videx_server.version import server_version
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 
@@ -72,6 +78,9 @@ def server_info(services: ServicesDep) -> JSONResponse:
             "hash_algorithms": ["blake3"],
             "preview_ttl_seconds": p.PREVIEW_TTL_SECONDS,
             "receipt_retention": "indefinite",
+            "server_version": server_version(),
+            "detector_version": DETECTOR_VERSION,
+            "max_batch_items": MAX_BATCH_ITEMS,
         }
     )
 

@@ -30,7 +30,7 @@ from videx_collector.renaming import RenameItem
 from videx_collector.trashing import DuplicateCheck, find_duplicates
 from videx_contracts.api.previews import CollectionOrigin, Resolution
 from videx_contracts.api.resources import IdentificationRequest, IdentificationResult
-from videx_contracts.common import MAX_BATCH_ITEMS, Fingerprint
+from videx_contracts.common import Fingerprint
 
 type Emit = Callable[[object], None]
 type Cancelled = Callable[[], bool]
@@ -128,7 +128,7 @@ def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: C
         item = prepare(path, job.ffprobe, read, cancelled, job.cache, job.must_read(index))
         if ready(item):
             pending.append((index, item))
-            if len(pending) >= MAX_BATCH_ITEMS:
+            if len(pending) >= client.batch_limit:
                 send()
         else:
             emit(Collected(index, item))
@@ -167,14 +167,15 @@ class Refreshed:
 def refresh(
     client: VidexClient, targets: list[RefreshTarget], emit: Emit, cancelled: Cancelled
 ) -> Refreshed:
-    """Identify each target again, up to ``MAX_BATCH_ITEMS`` per request; after each request,
+    """Identify each target again, up to ``client.batch_limit`` per request; after each request,
     emits the index of the last target it answered."""
     results: list[tuple[CollectedFile, IdentificationResult]] = []
     errors: list[str] = []
-    for start in range(0, len(targets), MAX_BATCH_ITEMS):
+    size = client.batch_limit
+    for start in range(0, len(targets), size):
         if cancelled():
             break
-        chunk = targets[start : start + MAX_BATCH_ITEMS]
+        chunk = targets[start : start + size]
         requests = [
             IdentificationRequest(fingerprint=t.fingerprint, filename=t.filename) for t in chunk
         ]

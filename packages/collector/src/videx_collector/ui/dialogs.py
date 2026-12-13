@@ -41,6 +41,7 @@ from videx_collector.renaming import (
     run_batch,
 )
 from videx_collector.ui import tasks
+from videx_collector.ui.server import server_summary
 from videx_collector.ui.text import notes_line
 from videx_collector.version import collector_version
 from videx_contracts.api.previews import Conflict, Resolution
@@ -234,7 +235,7 @@ class SettingsDialog(QDialog):
 
         tasks.start(
             work,
-            lambda info: self.test_result.setText(f"Connected. Server time {info.server_time}."),
+            lambda info: self.test_result.setText(f"Connected. {server_summary(info)}"),
             lambda error: self.test_result.setText(f"Failed: {error}"),
         )
 

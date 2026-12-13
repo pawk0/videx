@@ -99,9 +99,11 @@ from videx_collector.trashing import (
 )
 from videx_collector.ui import tasks
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
+from videx_collector.ui.server import checks_mismatch, server_summary
 from videx_collector.ui.text import notes_line, notes_lines
 from videx_collector.viewer_windows import Placement, ViewerWindows, window_system
 from videx_contracts.api.previews import CollectionOrigin, Resolution
+from videx_contracts.api.resources import ServerInfo
 from videx_contracts.common import OriginInput
 
 STATE_LABELS: dict[CollectState, str] = {
@@ -150,10 +152,11 @@ SERVER_CHECK_MS = 60_000
 SERVER_CHECK_TIMEOUT = httpx.Timeout(5.0)
 
 
-type ConnectionState = Literal["connected", "rejected", "failing", "unreachable"]
+type ConnectionState = Literal["connected", "mismatched", "rejected", "failing", "unreachable"]
 # The mark and words beside the server's address, by what the last check found.
 CONNECTION_LABELS: dict[ConnectionState, tuple[str, str]] = {
     "connected": ("#2e9d44", "Connected"),
+    "mismatched": ("#d08a00", "Connected, checks differ"),
     "rejected": ("#d08a00", "Reachable, API key rejected"),
     "failing": ("#d08a00", "Reachable, but answering with errors"),
     "unreachable": ("#d0453a", "Not reachable"),
@@ -166,6 +169,7 @@ class Connection:
 
     state: ConnectionState
     detail: str
+    info: ServerInfo | None = None  # What the server said, when it answered.
 
 
 def check_connection(client: VidexClient) -> Connection:
@@ -180,7 +184,8 @@ def check_connection(client: VidexClient) -> Connection:
         return Connection("unreachable", str(exc))
     except ValidationError:
         return Connection("failing", "The server's answer was not what this collector expects.")
-    return Connection("connected", f"Server time {info.server_time}.")
+    state: ConnectionState = "connected" if checks_mismatch(info) is None else "mismatched"
+    return Connection(state, server_summary(info), info)
 
 
 @dataclass(frozen=True, slots=True)
@@ -765,7 +770,9 @@ class MainWindow(QMainWindow):
             )
             return None
         try:
-            return VidexClient(self.server_url, key)
+            info = self.connection.info if self.connection is not None else None
+            limit = info.max_batch_items if info is not None else None
+            return VidexClient(self.server_url, key, batch_limit=limit)
         except ValueError as exc:
             QMessageBox.warning(self, "Videx", str(exc))
             return None

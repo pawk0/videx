@@ -37,8 +37,15 @@ from videx_collector.renaming import (
 from videx_collector.trashing import find_rejected, trash_all
 from videx_contracts.api.commands import AssessmentSet, VideoCreate
 from videx_contracts.api.previews import CollectionOrigin, CollectionSave, Resolution
-from videx_contracts.common import Fingerprint, OriginInput, PrimaryVideo, TechnicalMetadata
+from videx_contracts.common import (
+    MAX_BATCH_ITEMS,
+    Fingerprint,
+    OriginInput,
+    PrimaryVideo,
+    TechnicalMetadata,
+)
 from videx_contracts.wire import to_wire
+from videx_server.api.v1 import routes
 from videx_server.app import build_services, create_app
 
 
@@ -617,6 +624,43 @@ def test_refresh_identifies_targets_in_one_request(
     recorder.lose.add("/identification-batches")
     lost = refresh(client, targets, events.append, lambda: False)
     assert lost.results == [] and [e.split(":")[0] for e in lost.errors] == ["One.mkv", "Two.mkv"]
+
+
+def test_batches_follow_a_smaller_server_limit(
+    tmp_path: Path, server: TestClient, inspected: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del inspected
+    recorder = Recorder(server)
+    client = recorder.client()
+    assert client.batch_limit == MAX_BATCH_ITEMS
+    monkeypatch.setattr(routes, "MAX_BATCH_ITEMS", 1)
+    assert client.server_info().max_batch_items == 1 and client.batch_limit == 1
+    paths = [tmp_path / "One.mkv", tmp_path / "Two.mkv"]
+    for number, path in enumerate(paths):
+        _ = make_old(path, bytes([number + 1]) * 4096)
+    recorder.paths.clear()
+    items = [c.item for c in run_job(client, CollectJob(paths, [4096, 4096], None, []))]
+    assert recorder.paths == ["/identification-batches", "/collection-batches"] * 2
+    assert [i.state for i in items] == ["saved", "saved"]
+
+    targets = []
+    for item in items:
+        assert item.hashed is not None
+        targets.append(RefreshTarget(item, item.hashed.fingerprint, item.path.name))
+    recorder.paths.clear()
+    events: list[object] = []
+    _ = refresh(client, targets, events.append, lambda: False)
+    assert recorder.paths == ["/identification-batches"] * 2 and events == [0, 1]
+
+    renames = renameable(server, tmp_path, ["Three.mkv", "Four.mkv"])
+    recorder.paths.clear()
+    preview_items(client, renames)
+    assert recorder.paths == ["/rename-preview-batches"] * 2
+    assert [i.state for i in renames] == ["ready", "ready"]
+
+    # A limit passed in, from an earlier answer, applies without asking; a larger one does not.
+    assert VidexClient("http://x", API_KEY, batch_limit=3).batch_limit == 3
+    assert VidexClient("http://x", API_KEY, batch_limit=1000).batch_limit == MAX_BATCH_ITEMS
 
 
 # ---------------------------------------------------------------- batched rename previews

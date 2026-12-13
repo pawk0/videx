@@ -29,7 +29,7 @@ from videx_contracts.api.previews import (
     RenamePreviewRequest,
     RenameReport,
 )
-from videx_contracts.common import MAX_BATCH_ITEMS, validate_basename
+from videx_contracts.common import validate_basename
 
 WINDOWS_RESERVED = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
@@ -199,11 +199,12 @@ def preview_items(
     items: list[RenameItem],
     on_update: Callable[[RenameItem], None] | None = None,
 ) -> None:
-    """Preview the items as ``preview_item`` would, ``MAX_BATCH_ITEMS`` to a request.
+    """Preview the items as ``preview_item`` would, ``client.batch_limit`` to a request.
 
     A failure fails only the items it covers: one item's error, or a whole request's."""
-    for start in range(0, len(items), MAX_BATCH_ITEMS):
-        chunk = items[start : start + MAX_BATCH_ITEMS]
+    size = client.batch_limit
+    for start in range(0, len(items), size):
+        chunk = items[start : start + size]
         for item in chunk:
             item.reset()
         outcomes: list[PreviewOutcome]
