@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from server_helpers import HASH_A, HASH_B, Api, fingerprint
 from test_web import sign_in
+from videx_contracts.detections import DETECTOR_VERSION
 
 SILENT = {"code": "audio_missing"}
 CUT = {"code": "truncated", "details": {"declared_us": 120_000_000, "ends_at_us": 90_000_000}}
@@ -17,13 +18,15 @@ CUT_SENTENCE = (
 )
 
 
-def collect(api: Api, full_hash: str, *items: dict[str, Any], complete: bool = True) -> int:
+def collect(
+    api: Api, full_hash: str, *items: dict[str, Any], complete: bool = True, version: int = 1
+) -> int:
     file_id: int = api.mutate(
         "POST",
         "/collections",
         fingerprint=fingerprint(full_hash),
         filename=f"{full_hash[:4]}.mkv",
-        detections={"detector_version": 1, "complete": complete, "items": list(items)},
+        detections={"detector_version": version, "complete": complete, "items": list(items)},
     )["file_id"]
     return file_id
 
@@ -244,3 +247,17 @@ def test_file_list_filters_by_checks(client: TestClient, api: Api) -> None:
     assert '<option value="incomplete" selected>Some checks didn&#39;t run</option>' in page
     assert f'href="/files/{partial}?queue=unidentified&amp;checks=incomplete">' in page
     assert '<a href="/files">Clear filters</a>' in page
+
+
+def test_file_list_finds_files_checked_by_an_older_collector(client: TestClient, api: Api) -> None:
+    older = collect(api, HASH_A, version=DETECTOR_VERSION - 1)
+    older_partial = collect(api, HASH_B, complete=False, version=DETECTOR_VERSION - 1)
+    current = collect(api, "c" * 64, version=DETECTOR_VERSION)
+    current_partial = collect(api, "d" * 64, complete=False, version=DETECTOR_VERSION)
+    api.mutate("POST", "/files", filenames=["Manual.mkv"])  # Not checked at all.
+    sign_in(client)
+    page = client.get("/files?checks=older").text
+    assert f'href="/files/{older}"' in page and f'href="/files/{older_partial}"' in page
+    assert f'href="/files/{current}"' not in page and f'href="/files/{current_partial}"' not in page
+    assert "Manual.mkv" not in page
+    assert '<option value="older" selected>Checked by an older collector</option>' in page

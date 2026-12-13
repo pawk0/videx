@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session, aliased
 
 from videx_contracts.api import resources as r
 from videx_contracts.common import ASSESSMENTS
+from videx_contracts.detections import DETECTOR_VERSION
 from videx_server.db.models import (
     File,
     FileDetectionSet,
@@ -328,6 +329,7 @@ CHECKS_FILTERS: dict[str, str] = {
     "not_checked": "Not checked",
     "incomplete": "Some checks didn't run",
     "complete": "All checks ran",
+    "older": "Checked by an older collector",
 }
 
 
@@ -336,6 +338,8 @@ def _checks_condition(checks: str) -> Any:
     checked = exists().where(FileDetectionSet.file_id == File.id)
     if checks == "not_checked":
         return ~checked
+    if checks == "older":  # Checks added since did not run; re-reading the file runs them.
+        return checked.where(FileDetectionSet.detector_version < DETECTOR_VERSION)
     return checked.where(FileDetectionSet.complete.is_(checks == "complete"))
 
 
