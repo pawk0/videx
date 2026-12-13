@@ -59,7 +59,6 @@ from videx_contracts.api.previews import (
     Resolution,
 )
 from videx_contracts.api.resources import IdentificationRequest, IdentificationResult
-from videx_contracts.common import MAX_BATCH_ITEMS
 from videx_contracts.detections import DetectionSet, describe, display_order
 
 VIDEO_EXTENSIONS = frozenset(
@@ -402,12 +401,13 @@ def ready(item: CollectedFile) -> bool:
 def submit_many(
     client: VidexClient, items: list[CollectedFile], origins: list[CollectionOrigin] | None = None
 ) -> None:
-    """Identify and save each ``ready`` item, in batches of at most ``MAX_BATCH_ITEMS``.
+    """Identify and save each ``ready`` item, in batches of at most ``client.batch_limit``.
 
     Every item gets its own command and operation ID, so a later retry resends just that one."""
     pending = [i for i in items if ready(i)]
-    for start in range(0, len(pending), MAX_BATCH_ITEMS):
-        chunk = pending[start : start + MAX_BATCH_ITEMS]
+    size = client.batch_limit
+    for start in range(0, len(pending), size):
+        chunk = pending[start : start + size]
         _identify(client, chunk)
         for item in chunk:
             assert item.hashed is not None and item.inspection is not None

@@ -41,14 +41,16 @@ from videx_collector.ui.main_window import (
     format_duration,
     identification_cell,
 )
+from videx_collector.ui.server import checks_mismatch, server_summary
 from videx_contracts.api.previews import (
     CollectionResult,
     Conflict,
     PreviewEnvelope,
     RenamePreviewRequest,
 )
-from videx_contracts.api.resources import FileSummary, IdentificationResult
-from videx_contracts.common import UNKNOWN_TECHNICAL, Fingerprint
+from videx_contracts.api.resources import FileSummary, IdentificationResult, ServerInfo
+from videx_contracts.common import MAX_BATCH_ITEMS, UNKNOWN_TECHNICAL, Fingerprint
+from videx_contracts.detections import DETECTOR_VERSION
 
 pytestmark = pytest.mark.usefixtures("qapp")
 
@@ -85,13 +87,38 @@ def test_settings_dialog_shows_the_collector_version() -> None:
     assert dialog.version.text() == f"Videx Collector {version('videx-collector')}"
 
 
-SERVER_INFO = {
+OLDER_SERVER_INFO: dict[str, object] = {  # From a server up to 0.18.0.
     "api_version": "1",
     "server_time": "2026-11-14T12:00:00.000000Z",
     "hash_algorithms": ["blake3"],
     "preview_ttl_seconds": 1800,
     "receipt_retention": "indefinite",
 }
+SERVER_INFO: dict[str, object] = {
+    **OLDER_SERVER_INFO,
+    "server_version": "0.19.0",
+    "detector_version": DETECTOR_VERSION,
+    "max_batch_items": 100,
+}
+
+
+def server_info(base: dict[str, object], **changes: object) -> ServerInfo:
+    return ServerInfo.model_validate({**base, **changes}, strict=False)
+
+
+def test_server_summary_names_the_version_and_any_checks_mismatch() -> None:
+    info = server_info(SERVER_INFO)
+    assert checks_mismatch(info) is None
+    assert server_summary(info).startswith("Videx Server 0.19.0. Server time 2026-11-14")
+    older = server_summary(server_info(OLDER_SERVER_INFO))
+    assert older.startswith("The server does not report its version")
+    newer = server_info(SERVER_INFO, detector_version=DETECTOR_VERSION + 1)
+    assert server_summary(newer).startswith(
+        f"The server expects detected-issue checks version {DETECTOR_VERSION + 1}, but this "
+        f"collector runs version {DETECTOR_VERSION}: upgrade the collector"
+    )
+    behind = server_info(SERVER_INFO, detector_version=DETECTOR_VERSION - 1)
+    assert "upgrade the server" in (checks_mismatch(behind) or "")
 
 
 def answering(status: int, body: object) -> httpx.Client:
@@ -118,6 +145,9 @@ def error(code: str) -> dict[str, object]:
     ("http", "state"),
     [
         (lambda: answering(200, SERVER_INFO), "connected"),
+        (lambda: answering(200, OLDER_SERVER_INFO), "connected"),
+        (lambda: answering(200, {**SERVER_INFO, "added_later": [1]}), "connected"),
+        (lambda: answering(200, {**SERVER_INFO, "detector_version": 999}), "mismatched"),
         (lambda: answering(401, error("invalid_credentials")), "rejected"),
         (lambda: answering(500, error("internal_error")), "failing"),
         (lambda: answering(200, {"unexpected": True}), "failing"),
@@ -138,13 +168,16 @@ def test_main_window_shows_whether_the_server_is_reachable(
     def handle(request: httpx.Request) -> httpx.Response:
         asked.append(str(request.url))
         status = answers[0]
-        body = SERVER_INFO if status == 200 else error("invalid_credentials")
+        info = {**SERVER_INFO, "max_batch_items": 7}
+        body = info if status == 200 else error("invalid_credentials")
         return httpx.Response(status, json=body)
 
-    def fake_client(url: str, key: str, timeout: httpx.Timeout) -> VidexClient:
+    def fake_client(
+        url: str, key: str, timeout: httpx.Timeout | None = None, batch_limit: int | None = None
+    ) -> VidexClient:
         del timeout
         http = httpx.Client(transport=httpx.MockTransport(handle))
-        return VidexClient(url, key, http=http)
+        return VidexClient(url, key, http=http, batch_limit=batch_limit)
 
     monkeypatch.setattr(main_window, "VidexClient", fake_client)
     window = make_window(tmp_path)
@@ -156,8 +189,10 @@ def test_main_window_shows_whether_the_server_is_reachable(
     assert "Checking" in window.connection_label.text()
     wait_until(lambda: window.connection is not None)
     assert "Connected" in window.connection_label.text()
-    assert "Server time" in window.connection_label.toolTip()
+    assert "Videx Server 0.19.0. Server time" in window.connection_label.toolTip()
     assert asked == ["http://videx.test/api/v1/server-info"]
+    client = window.client()
+    assert client is not None and client.batch_limit == 7  # The server's limit, unasked.
 
     answers[0] = 401
     window.check_server()
@@ -415,6 +450,8 @@ def test_confirmed_duplicates_go_to_the_trash_and_one_copy_stays(
 
 
 class DownClient:
+    batch_limit = MAX_BATCH_ITEMS
+
     def rename_previews(self, _requests: object) -> object:
         raise UncertainOutcome("down")
 
@@ -433,6 +470,8 @@ def test_rename_dialog_applies_worker_results_to_its_own_rows(tmp_path: Path) ->
 
 
 class ReadyClient:
+    batch_limit = MAX_BATCH_ITEMS
+
     def rename_previews(self, requests: list[RenamePreviewRequest]) -> list[PreviewEnvelope]:
         return [self.rename_preview(r) for r in requests]
 

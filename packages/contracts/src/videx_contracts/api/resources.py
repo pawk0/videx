@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from videx_contracts.common import (
     MAX_BATCH_ITEMS,
@@ -26,11 +26,20 @@ from videx_contracts.detections import Detection
 
 
 class ServerInfo(Contract):
+    """Unlike other wire models, unknown fields are ignored: a collector asks for this first, and
+    a newer server's added fields must not make it look broken (docs/API.md section 2)."""
+
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
+
     api_version: str
     server_time: Timestamp
     hash_algorithms: list[str]
     preview_ttl_seconds: int
     receipt_retention: Literal["indefinite"]
+    # Added after 0.18.0; None when an older server leaves them out.
+    server_version: str | None = None
+    detector_version: PositiveInt | None = None
+    max_batch_items: PositiveInt | None = None
 
 
 class Page[T](Contract):

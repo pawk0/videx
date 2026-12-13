@@ -1,6 +1,10 @@
 from fastapi.testclient import TestClient
 
 from server_helpers import Api, error_code
+from videx_contracts.api.resources import ServerInfo
+from videx_contracts.common import MAX_BATCH_ITEMS
+from videx_contracts.detections import DETECTOR_VERSION
+from videx_server.version import server_version
 
 
 def test_openapi_is_served_under_api_prefix(client: TestClient) -> None:
@@ -19,6 +23,12 @@ def test_server_info_requires_api_key(client: TestClient, api: Api) -> None:
     assert info["api_version"] == "1"
     assert info["server_time"] == "2026-11-14T12:00:00.000000Z"
     assert info["preview_ttl_seconds"] == 1800
+    assert info["server_version"] == server_version()
+    assert info["detector_version"] == DETECTOR_VERSION
+    assert info["max_batch_items"] == MAX_BATCH_ITEMS
+    assert (
+        ServerInfo.model_validate(info, strict=False).model_dump(mode="json") == info
+    )  # Every field is in the contract.
 
 
 def test_strict_json_rejects_duplicates_and_floats(client: TestClient, api: Api) -> None:

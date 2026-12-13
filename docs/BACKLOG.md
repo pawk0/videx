@@ -122,17 +122,6 @@ check that both are null or both are set, and keeping only `file_detections` as 
 table. That needs a migration that rebuilds `files`, and it saves the extra query per batch of
 files and the join in the `detection` filter.
 
-## Show the server's version in the collector
-
-The collector's main window says whether the server is reachable (`check_connection` in
-`ui/main_window.py`, which asks for `/server-info`) but not which version the server runs. Add a
-`server_version` field to `ServerInfo` and show it in the connection tooltip and the Settings
-dialog's Test connection result. `Contract` rejects unknown fields, so a collector built before
-the field would treat a newer server's answer as invalid ("answering with errors"). Parse
-`ServerInfo` leniently in the collector first (or make the new field optional and ship the
-collector change one release ahead of the server), as docs/API.md already promises that clients
-may ignore unknown response fields within v1.
-
 ## Older-collector filter when versions differ
 
 The file list's "Checked by an older collector" filter (`_checks_condition` in
@@ -144,6 +133,6 @@ installed collector cannot update, until the collector is upgraded too.
 
 Compare against the newer of the server's version and the highest `detector_version` stored in
 `file_detection_sets`. A newer collector's first complete set, from a new or re-read file, then
-raises the target; a newer server keeps listing the files, which is accurate. A collector
-warning about a server that expects newer checks would need a field in `/server-info`, with the
-same compatibility care as "Show the server's version in the collector" above; do both together.
+raises the target; a newer server keeps listing the files, which is accurate. The collector
+already warns when its checks differ from the server's (`detector_version` in `/server-info`,
+shown as "Connected, checks differ").

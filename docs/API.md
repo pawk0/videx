@@ -51,9 +51,16 @@ Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionS
   "server_time": "2026-11-14T12:00:00.000000Z",
   "hash_algorithms": ["blake3"],
   "preview_ttl_seconds": 1800,
-  "receipt_retention": "indefinite"
+  "receipt_retention": "indefinite",
+  "server_version": "0.19.0",
+  "detector_version": 7,
+  "max_batch_items": 100
 }
 ```
+
+`server_version` is the installed server's release, for display. `detector_version` is the version of the collector's detected-issue checks this server expects (section 1); a collector whose own version differs warns that one of the two needs upgrading. `max_batch_items` is the most items a batch request may hold; a client sends no more than the smaller of this and its own limit. Servers up to 0.18.0 leave out these three fields; clients treat them as unknown.
+
+Clients must ignore fields of this response they do not know, even where they reject unknown fields elsewhere: it is the first answer a client reads, so a newer server must not make an older client think it is broken.
 
 The browser uses server-rendered pages and HTMX forms calling the same application services. It does not retain the API key or use its session cookie to authenticate collector JSON routes. Browser routes are separate from `/api/v1`; form adapters produce the typed commands specified here and render their outcomes as HTML. This avoids requiring the browser to construct large integers or implement collector authentication.
 

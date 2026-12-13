@@ -45,6 +45,7 @@ from videx_contracts.api.resources import (
     ServerInfo,
     Video,
 )
+from videx_contracts.common import MAX_BATCH_ITEMS
 from videx_contracts.errors import ErrorEnvelope
 from videx_contracts.wire import to_wire
 
@@ -84,6 +85,12 @@ def normalize_base_url(value: str) -> str:
     return url
 
 
+def batch_size(server_limit: int | None) -> int:
+    """The batch size to use with a server that accepts ``server_limit`` items (None: unknown,
+    an older server that has the same limit as this collector)."""
+    return MAX_BATCH_ITEMS if server_limit is None else min(MAX_BATCH_ITEMS, server_limit)
+
+
 def new_operation_id() -> str:
     return str(uuid.uuid4())
 
@@ -99,10 +106,14 @@ class VidexClient:
         api_key: str,
         http: httpx.Client | None = None,
         timeout: httpx.Timeout = DEFAULT_TIMEOUT,
+        batch_limit: int | None = None,
     ) -> None:
         self.base_url = normalize_base_url(base_url)
         self._key = api_key
         self._http = http or httpx.Client(timeout=timeout)
+        # Most requests a batch may hold: this collector's limit, or the server's if smaller.
+        # Pass the server's from an earlier ``server_info``; asking for it again updates it.
+        self.batch_limit = batch_size(batch_limit)
 
     def close(self) -> None:
         self._http.close()
@@ -157,7 +168,9 @@ class VidexClient:
     # ------------------------------------------------------------ reads
 
     def server_info(self) -> ServerInfo:
-        return self._parse(ServerInfo, self._json("GET", "/server-info"))
+        info = self._parse(ServerInfo, self._json("GET", "/server-info"))
+        self.batch_limit = batch_size(info.max_batch_items)
+        return info
 
     def file(self, file_id: int) -> File:
         return self._parse(File, self._json("GET", f"/files/{file_id}"))
@@ -180,7 +193,7 @@ class VidexClient:
             cursor = page.next_cursor
 
     def identify_many(self, requests: list[IdentificationRequest]) -> list[IdentificationResult]:
-        """One result per request, in order; at most ``MAX_BATCH_ITEMS`` requests."""
+        """One result per request, in order; at most ``batch_limit`` requests."""
         if not requests:
             return []
         body = to_wire(IdentificationBatchRequest(items=requests))
@@ -225,7 +238,7 @@ class VidexClient:
         )
 
     def rename_previews(self, requests: list[RenamePreviewRequest]) -> list[PreviewOutcome]:
-        """Each request's preview or error, in order; at most ``MAX_BATCH_ITEMS`` requests.
+        """Each request's preview or error, in order; at most ``batch_limit`` requests.
 
         A raised ``UncertainOutcome`` or ``ApiError`` applies to every item."""
         if not requests:
