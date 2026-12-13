@@ -136,3 +136,21 @@ Compare against the newer of the server's version and the highest `detector_vers
 raises the target; a newer server keeps listing the files, which is accurate. The collector
 already warns when its checks differ from the server's (`detector_version` in `/server-info`,
 shown as "Connected, checks differ").
+
+## Separate detector versions for ffprobe checks and full-read checks
+
+One `DETECTOR_VERSION` (`videx_contracts.detections`) covers both groups of detected-issue
+checks: those found with the ffprobe inspection, which any collection can redo cheaply, and
+the zero-block and timeline checks, which need a full read of the file. The collector's hash
+cache already records each group's version separately (`detector_version` and
+`full_read_detector_version`), but both compare against the one constant. Raising it for a
+change to the ffprobe checks alone therefore marks every cached file as needing a full read,
+and with "Read files with outdated checks" on (the default) the next collection reads every
+known file in full.
+
+Split the constant into one version for each group, so that only a change to the full-read
+checks makes files read again. `DETECTOR_VERSION` is shared with the server, which stores it
+with each file's detection set (`file_detection_sets.detector_version`), filters on it ("Checked
+by an older collector") and reports it in `/server-info`. The split has to decide what the
+server stores and compares: both versions, or a combined one that still rises with either. Worth
+doing only if changes that touch just the ffprobe checks turn out to be common.

@@ -11,9 +11,9 @@ zero-block result of the read and the timeline checked after it (timestamp gaps,
 numbers and MPEG-TS continuity), and the ffprobe checks' findings with the inspection. Each
 part carries the ``DETECTOR_VERSION`` it was found under and is reused only under the current
 one: ``detector_version`` for the ffprobe checks, which run again with the inspection, and
-``read_detector_version`` for the zero-block and timeline checks, which need a full read. A
-collection that reuses the fingerprint without reading the file updates the first but not the
-second, so the cache tells which files were last read under an older version.
+``full_read_detector_version`` for the zero-block and timeline checks, which need a full
+read. A collection that reuses the fingerprint without reading the file updates the first but
+not the second, so the cache tells which files were last read under an older version.
 
 The cache never stops a collection: an unreadable or broken database is treated as empty, and
 a failed write is reported to the caller as ``CacheError``. It lives on this computer only and
@@ -65,14 +65,14 @@ _ADDED_COLUMNS = {
     "gaps": "TEXT",
     "fragments": "TEXT",
     "continuity": "TEXT",
-    "read_detector_version": "INTEGER",
+    "full_read_detector_version": "INTEGER",
 }
 
-# Before ``read_detector_version``, one version covered every check, and a zero-block result was
-# stored only from a read under it (or from the cache while still current): carry that over, so
-# an upgraded cache reads no file again.
-_FILL_READ_VERSION = (
-    "UPDATE files SET read_detector_version = detector_version WHERE zero_blocks IS NOT NULL"
+# Before ``full_read_detector_version``, one version covered every check, and a zero-block
+# result was stored only from a read under it (or from the cache while still current): carry
+# that over, so an upgraded cache reads no file again.
+_FILL_FULL_READ_VERSION = (
+    "UPDATE files SET full_read_detector_version = detector_version WHERE zero_blocks IS NOT NULL"
 )
 
 
@@ -95,14 +95,14 @@ class CachedFile:
     # check always gives a result, so one here means a read under the current version.
     zero_blocks: ZeroBlocks | None = None
     timeline: Timeline | None = None
-    # The detector version of the last full read (``read_detector_version``); None when unknown.
-    # Stored as the current version whenever ``zero_blocks`` is set.
-    read_version: int | None = None
+    # The detector version of the last full read (``full_read_detector_version``); None when
+    # unknown. Stored as the current version whenever ``zero_blocks`` is set.
+    full_read_version: int | None = None
 
     @property
-    def read_current(self) -> bool:
+    def full_read_current(self) -> bool:
         """Whether the file was last read under the current detector version."""
-        return self.read_version == DETECTOR_VERSION
+        return self.full_read_version == DETECTOR_VERSION
 
 
 def cache_key(path: Path, snapshot: LocalSnapshot) -> str:
@@ -132,8 +132,8 @@ class HashCache:
                         for name, kind in _ADDED_COLUMNS.items():
                             if name not in present:
                                 _ = conn.execute(f"ALTER TABLE files ADD COLUMN {name} {kind}")
-                        if "read_detector_version" not in present:
-                            _ = conn.execute(_FILL_READ_VERSION)
+                        if "full_read_detector_version" not in present:
+                            _ = conn.execute(_FILL_FULL_READ_VERSION)
                 except BaseException:
                     conn.close()
                     raise
@@ -149,7 +149,7 @@ class HashCache:
                     "SELECT size, mtime_ns, hash_algorithm, full_hash, hashed_at_ns,"
                     " inspection_version, technical, warnings, detector_version, zero_blocks,"
                     " zero_first_offset, detections, gaps, fragments, continuity,"
-                    " read_detector_version"
+                    " full_read_detector_version"
                     " FROM files WHERE key = ?",
                     (cache_key(path, snapshot),),
                 ).fetchone()
@@ -162,8 +162,8 @@ class HashCache:
             row[8:15]
         )
         current = detector == DETECTOR_VERSION  # The ffprobe checks with the inspection.
-        read_version = row[15]
-        read = read_version == DETECTOR_VERSION  # The checks made by the last full read.
+        full_read_version = row[15]
+        read = full_read_version == DETECTOR_VERSION  # The checks made by the last full read.
         if (size, mtime_ns) != (snapshot.size, snapshot.mtime_ns):
             return None
         if hashed_at_ns - mtime_ns < RACY_WINDOW_NS:
@@ -192,7 +192,7 @@ class HashCache:
         except ValueError, TypeError:
             return None  # A damaged row is a miss; the next store replaces it.
         return CachedFile(
-            fingerprint, snapshot, hashed_at_ns, inspection, zeros, timeline, read_version
+            fingerprint, snapshot, hashed_at_ns, inspection, zeros, timeline, full_read_version
         )
 
     def store(self, path: Path, entry: CachedFile) -> None:
@@ -207,7 +207,7 @@ class HashCache:
                     "INSERT OR REPLACE INTO files (key, size, mtime_ns, hash_algorithm,"
                     " full_hash, hashed_at_ns, inspection_version, technical, warnings,"
                     " detector_version, zero_blocks, zero_first_offset, detections, gaps,"
-                    " fragments, continuity, read_detector_version)"
+                    " fragments, continuity, full_read_detector_version)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         cache_key(path, entry.snapshot),
@@ -226,7 +226,7 @@ class HashCache:
                         if found is None
                         else json.dumps([d.model_dump(mode="json") for d in found]),
                         *_timeline_columns(entry.timeline),
-                        DETECTOR_VERSION if zeros is not None else entry.read_version,
+                        DETECTOR_VERSION if zeros is not None else entry.full_read_version,
                     ),
                 )
         except (OSError, sqlite3.Error) as exc:

@@ -120,8 +120,8 @@ tmux kill-session -t collector
 ```
 
 **Simulating files cached by an older collector**: mark the cache rows with an older detector
-version (`detector_version` covers the ffprobe checks, `read_detector_version` those of the last
-full read) and collect the same files again. With "Read files with outdated checks" on (the
+version (`detector_version` covers the ffprobe checks, `full_read_detector_version` those of
+the last full read) and collect the same files again. With "Read files with outdated checks" on (the
 default), Collect reads those files in full and their detected issues come out complete. To see
 the "not read again" warning, the status note and Read again instead, turn the option off first,
 then read some of the files again from the row menu. "Read again" is disabled for files that
@@ -129,7 +129,7 @@ were just read, so it does nothing on a cold run.
 
 ```bash
 uv run --offline python -u .claude/skills/run-videx/collector.py $W <<EOF 2>&1 | grep -v "propagateSizeHints\|UV_NATIVE_TLS"
-sql cache UPDATE files SET detector_version = 2, read_detector_version = 2
+sql cache UPDATE files SET detector_version = 2, full_read_detector_version = 2
 add $W/media
 outdated off
 collect

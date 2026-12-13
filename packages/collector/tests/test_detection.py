@@ -762,7 +762,7 @@ def test_a_cache_from_before_detections_is_upgraded(tmp_path: Path) -> None:
         time.time_ns(),
         None,
         hashed.zero_blocks,
-        read_version=DETECTOR_VERSION,
+        full_read_version=DETECTOR_VERSION,
     )
     cache.store(path, entry)
     assert cache.lookup(path) == entry
@@ -780,7 +780,7 @@ def test_an_upgraded_cache_keeps_the_version_of_each_files_last_read(tmp_path: P
         )
     # As a cache from before the column: one version for every check.
     with closing(sqlite3.connect(database)) as conn, conn:
-        conn.execute("ALTER TABLE files DROP COLUMN read_detector_version")
+        conn.execute("ALTER TABLE files DROP COLUMN full_read_detector_version")
         conn.execute("UPDATE files SET detector_version = ?", (DETECTOR_VERSION,))
     upgraded = HashCache(database)
     _ = upgraded.lookup(read)  # The first connection upgrades the cache.
@@ -789,9 +789,9 @@ def test_an_upgraded_cache_keeps_the_version_of_each_files_last_read(tmp_path: P
         (DETECTOR_VERSION, None),
     ]
     found = upgraded.lookup(read)
-    assert found is not None and found.read_current
+    assert found is not None and found.full_read_current
     found = upgraded.lookup(spared)
-    assert found is not None and not found.read_current
+    assert found is not None and not found.full_read_current
 
 
 # ---------------------------------------------------------------- preparing and saving
@@ -866,7 +866,7 @@ def test_read_outdated_reads_only_files_read_under_an_older_detector_version(
     assert spared.from_cache and spared.needs_read
     assert versions(cache) == [(DETECTOR_VERSION + 1, DETECTOR_VERSION)]
     found = cache.lookup(path)
-    assert found is not None and found.inspection is not None and not found.read_current
+    assert found is not None and found.inspection is not None and not found.full_read_current
     item = prepare(path, cache=cache, read_outdated=True)
     assert not item.from_cache and not item.needs_read
     assert item.detections is not None and item.detections.complete
@@ -876,9 +876,11 @@ def test_read_outdated_reads_only_files_read_under_an_older_detector_version(
 
 
 def versions(cache: HashCache) -> list[tuple[int | None, int | None]]:
-    """Each cache row's ``detector_version`` and ``read_detector_version``."""
+    """Each cache row's ``detector_version`` and ``full_read_detector_version``."""
     with closing(sqlite3.connect(cache.path)) as conn:
-        return conn.execute("SELECT detector_version, read_detector_version FROM files").fetchall()
+        return conn.execute(
+            "SELECT detector_version, full_read_detector_version FROM files"
+        ).fetchall()
 
 
 def test_the_note_counts_files_that_need_a_read() -> None:

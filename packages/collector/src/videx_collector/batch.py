@@ -96,7 +96,7 @@ class CollectJob:
         return [
             self.must_read(i)
             or (cached := cache.lookup(path)) is None
-            or (self.read_outdated and not cached.read_current)
+            or (self.read_outdated and not cached.full_read_current)
             for i, path in enumerate(self.paths)
         ]
 

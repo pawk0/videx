@@ -237,7 +237,7 @@ def prepare(
     The result is ``ready`` to submit, or already final (failed, or cancelled and queued)."""
     item = CollectedFile(path)
     cached = None if cache is None else cache.lookup(path)
-    if read_outdated and cached is not None and not cached.read_current:
+    if read_outdated and cached is not None and not cached.full_read_current:
         verify = True
     hashed_at_ns = 0
     reading = _ReadProgress.of(progress, ffprobe)
@@ -301,7 +301,7 @@ def prepare(
             item.hashed.zero_blocks,
             timeline,
             # Kept when the file was not read: a read sets zero blocks, which mark it current.
-            None if cached is None else cached.read_version,
+            None if cached is None else cached.full_read_version,
         )
         try:
             cache.store(path, entry)
