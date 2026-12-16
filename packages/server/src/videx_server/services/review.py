@@ -31,7 +31,14 @@ from videx_contracts.common import (
     TechnicalMetadata,
     format_timestamp,
 )
-from videx_contracts.detections import DetectionSet, replaces
+from videx_contracts.detections import (
+    CHECK_GROUPS,
+    CODE_GROUPS,
+    CheckGroup,
+    ChecksRun,
+    DetectionSet,
+    replaces,
+)
 from videx_server.db.models import (
     File,
     FileDetection,
@@ -44,7 +51,7 @@ from videx_server.db.models import (
 from videx_server.errors import ApiError, validation_error
 from videx_server.services import queries as q
 from videx_server.services.origins import add_filename
-from videx_server.services.serialize import technical_of
+from videx_server.services.serialize import checks_run, technical_of
 
 
 def json_list(values: list[str] | list[int]) -> list[JsonValue]:
@@ -75,25 +82,29 @@ def details_json(details: dict[str, bool | int | str]) -> str:
 
 @dataclass(frozen=True)
 class DetectionsState:
-    """A file's detected-issue set (docs/DESIGN.md "Detected issues"). Frozen, so copies of a
-    ``FileState`` may share it. ``items`` are ``(code, details_json, dismissed)`` by code."""
+    """A file's detected-issue set (docs/DESIGN.md "Detected issues"): the last run of each
+    group of checks (None while that group never ran), and ``items``, ``(code, details_json,
+    dismissed)`` by code. Frozen, so copies of a ``FileState`` may share it."""
 
-    detector_version: int
-    complete: bool
+    probe: ChecksRun | None
+    read: ChecksRun | None
     items: tuple[tuple[str, str, bool], ...]
+
+    def run(self, group: CheckGroup) -> ChecksRun | None:
+        return self.probe if group == "probe" else self.read
 
     @classmethod
     def of(cls, stored: FileDetectionSet) -> DetectionsState:
         return cls(
-            stored.detector_version,
-            stored.complete,
+            checks_run(stored.probe_version, stored.probe_complete),
+            checks_run(stored.read_version, stored.read_complete),
             tuple((i.code, i.details, i.dismissed) for i in stored.items),
         )
 
     def json(self) -> dict[str, JsonValue]:
         return {
-            "detector_version": self.detector_version,
-            "complete": self.complete,
+            "probe": None if self.probe is None else self.probe.model_dump(),
+            "read": None if self.read is None else self.read.model_dump(),
             "items": [
                 {"code": code, "details": json.loads(details), "dismissed": dismissed}
                 for code, details, dismissed in self.items
@@ -106,21 +117,30 @@ def apply_detections(
 ) -> DetectionsState | None:
     """The set a file keeps after a collection reports ``incoming``.
 
-    A replacement keeps the dismissal of every code both sets have; codes the new set lacks go,
-    dismissals included."""
-    if stored is not None and not replaces(
-        incoming.detector_version, incoming.complete, stored.detector_version, stored.complete
-    ):
+    Each group of checks is replaced on its own, with the codes it finds, when the incoming
+    run replaces the stored one (``replaces``); a group the collection did not run keeps its
+    run and codes. A replaced group keeps the dismissal of every code both runs found; codes
+    the new run lacks go, dismissals included."""
+    runs: dict[CheckGroup, ChecksRun | None] = {}
+    replaced: set[CheckGroup] = set()
+    for group in CHECK_GROUPS:
+        new, old = incoming.run(group), None if stored is None else stored.run(group)
+        if new is not None and replaces(new, old):
+            runs[group] = new
+            replaced.add(group)
+        else:
+            runs[group] = old
+    if not replaced:
         return stored
-    dismissed = {code for code, _, d in (stored.items if stored else ()) if d}
-    return DetectionsState(
-        incoming.detector_version,
-        incoming.complete,
-        tuple(
-            (item.code, details_json(dict(item.details)), item.code in dismissed)
-            for item in incoming.items
-        ),
-    )
+    previous = () if stored is None else stored.items
+    kept = [item for item in previous if CODE_GROUPS[item[0]] not in replaced]
+    dismissed = {code for code, _, d in previous if d}
+    found = [
+        (item.code, details_json(dict(item.details)), item.code in dismissed)
+        for item in incoming.items
+        if CODE_GROUPS[item.code] in replaced
+    ]
+    return DetectionsState(runs["probe"], runs["read"], tuple(sorted(kept + found)))
 
 
 @dataclass
@@ -593,7 +613,11 @@ def write_detections(session: Session, file: File, wanted: DetectionsState | Non
     if stored is None:
         stored = FileDetectionSet(file_id=file.id)
         session.add(stored)
-    stored.detector_version, stored.complete = wanted.detector_version, wanted.complete
+    probe, read = wanted.probe, wanted.read
+    stored.probe_version = None if probe is None else probe.version
+    stored.probe_complete = None if probe is None else probe.complete
+    stored.read_version = None if read is None else read.version
+    stored.read_complete = None if read is None else read.complete
     session.flush()
     session.execute(delete(FileDetection).where(FileDetection.file_id == file.id))
     session.add_all(

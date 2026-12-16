@@ -119,10 +119,13 @@ tmux send-keys -t collector "quit" Enter
 tmux kill-session -t collector
 ```
 
-**Simulating files cached by an older collector**: mark the cache rows with an older detector
-version (`detector_version` covers the ffprobe checks, `full_read_detector_version` those of
-the last full read) and collect the same files again. With "Read files with outdated checks" on (the
-default), Collect reads those files in full and their detected issues come out complete. To see
+**Simulating files cached by an older collector**: mark the cache rows with an older version
+of the checks (`detector_version` holds the probe checks' version, `full_read_detector_version`
+the read checks' version of the last full read; both are `PROBE_CHECKS_VERSION` and
+`READ_CHECKS_VERSION` in `videx_contracts.detections`) and collect the same files again. An
+older probe version alone only inspects the files again, without reading them. With an older read
+version and "Read files with outdated checks" on (the default), Collect reads those files in
+full and their detected issues come out complete. To see
 the "not read again" warning, the status note and Read again instead, turn the option off first,
 then read some of the files again from the row menu. "Read again" is disabled for files that
 were just read, so it does nothing on a cold run.

@@ -4,8 +4,11 @@ from pydantic import ValidationError
 from videx_contracts.api.commands import DetectionDismissal
 from videx_contracts.api.previews import CollectionSave
 from videx_contracts.detections import (
+    CHECK_GROUPS,
+    CODE_GROUPS,
     DETECTION_CODES,
     DETECTION_LABELS,
+    ChecksRun,
     DetectionInput,
     DetectionSet,
     describe,
@@ -20,18 +23,38 @@ OP = "80239d85-1254-43c1-9e95-200c743fa263"
 HASH = "3fa9c1d2" * 8
 
 
+RUN = {"version": 1, "complete": True}
+
+
 def test_codes_have_labels() -> None:
     assert set(DETECTION_LABELS) == set(DETECTION_CODES)
+
+
+def test_each_code_belongs_to_one_group() -> None:
+    assert set(CODE_GROUPS) == set(DETECTION_CODES)
+    assert set(CODE_GROUPS.values()) == set(CHECK_GROUPS)
 
 
 def test_set_items_must_be_sorted_and_unique() -> None:
     a = {"code": "audio_missing"}
     z = {"code": "zero_filled_blocks", "details": {"blocks": 1, "first_offset": 0}}
-    DetectionSet.model_validate({"detector_version": 1, "complete": True, "items": [a, z]})
+    DetectionSet.model_validate({"probe": RUN, "read": RUN, "items": [a, z]})
     with pytest.raises(ValidationError):
-        DetectionSet.model_validate({"detector_version": 1, "complete": True, "items": [z, a]})
+        DetectionSet.model_validate({"probe": RUN, "read": RUN, "items": [z, a]})
     with pytest.raises(ValidationError):
-        DetectionSet.model_validate({"detector_version": 1, "complete": True, "items": [a, a]})
+        DetectionSet.model_validate({"probe": RUN, "read": RUN, "items": [a, a]})
+
+
+def test_a_set_holds_only_codes_of_the_groups_that_ran() -> None:
+    probed = DetectionSet.model_validate({"probe": RUN, "items": [{"code": "audio_missing"}]})
+    assert (probed.run("probe"), probed.run("read")) == (ChecksRun(version=1, complete=True), None)
+    DetectionSet.model_validate({"read": RUN, "items": [{"code": "timestamp_gaps"}]})
+    with pytest.raises(ValidationError, match="needs the read checks"):
+        DetectionSet.model_validate({"probe": RUN, "items": [{"code": "timestamp_gaps"}]})
+    with pytest.raises(ValidationError, match="needs the probe checks"):
+        DetectionSet.model_validate({"read": RUN, "items": [{"code": "truncated"}]})
+    with pytest.raises(ValidationError, match="at least one group"):
+        DetectionSet.model_validate({"items": []})
 
 
 @pytest.mark.parametrize(
@@ -54,7 +77,10 @@ def test_unknown_codes_and_versions_are_rejected() -> None:
     with pytest.raises(ValidationError):
         DetectionInput.model_validate({"code": "made_up"})
     with pytest.raises(ValidationError):
-        DetectionSet.model_validate({"detector_version": 0, "complete": True})
+        DetectionSet.model_validate({"probe": {"version": 0, "complete": True}})
+    # The single version of collectors up to 0.19.0 is no longer accepted.
+    with pytest.raises(ValidationError):
+        DetectionSet.model_validate({"detector_version": 7, "complete": True})
 
 
 def test_details_keep_booleans_apart_from_integers() -> None:
@@ -66,7 +92,7 @@ def test_details_keep_booleans_apart_from_integers() -> None:
 @pytest.mark.parametrize(
     ("incoming", "stored", "expected"),
     [
-        ((1, False), (None, None), True),
+        ((1, False), None, True),
         ((1, True), (1, True), False),
         ((2, True), (1, True), True),
         ((2, False), (1, True), False),
@@ -78,9 +104,12 @@ def test_details_keep_booleans_apart_from_integers() -> None:
     ],
 )
 def test_replacement_rule(
-    incoming: tuple[int, bool], stored: tuple[int | None, bool | None], expected: bool
+    incoming: tuple[int, bool], stored: tuple[int, bool] | None, expected: bool
 ) -> None:
-    assert replaces(*incoming, *stored) is expected
+    def run(pair: tuple[int, bool]) -> ChecksRun:
+        return ChecksRun(version=pair[0], complete=pair[1])
+
+    assert replaces(run(incoming), None if stored is None else run(stored)) is expected
 
 
 def test_collection_carries_detections_and_digests_them() -> None:
@@ -92,12 +121,12 @@ def test_collection_carries_detections_and_digests_them() -> None:
     without = CollectionSave.model_validate(body)
     assert without.detections is None
     assert canonical_value(without.collection())["detections"] is None
-    detections = {"detector_version": 1, "complete": False, "items": [{"code": "audio_missing"}]}
+    detections = {"probe": {"version": 1, "complete": False}, "items": [{"code": "audio_missing"}]}
     save = CollectionSave.model_validate({**body, "detections": detections})
     assert save.collection().detections == save.detections
     assert canonical_value(save.collection())["detections"] == {
-        "detector_version": 1,
-        "complete": False,
+        "probe": {"version": 1, "complete": False},
+        "read": None,
         "items": [{"code": "audio_missing", "details": {}}],
     }
 
@@ -116,7 +145,8 @@ def test_display_order_follows_the_list_of_codes() -> None:
     found = [DetectionInput.model_validate({"code": c}) for c in sorted(DETECTION_CODES)]
     assert [d.code for d in display_order(found)] == list(DETECTION_CODES)
     # The set itself keeps code order.
-    assert [d.code for d in DetectionSet(detector_version=1, complete=True, items=found).items] == (
+    run = ChecksRun(version=1, complete=True)
+    assert [d.code for d in DetectionSet(probe=run, read=run, items=found).items] == (
         sorted(DETECTION_CODES)
     )
 

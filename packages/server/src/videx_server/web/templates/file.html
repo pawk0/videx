@@ -136,7 +136,7 @@
     <p class="muted">Changes only this file. Use the actions below for replacements.</p>
     {% if file.flaws %}<h3>Flaws</h3><p class="notes">{{ file.flaws }}</p>{% endif %}
     <h3 id="issues">Detected issues</h3>
-    {% if file.detector_version is none %}
+    {% if file.detections_complete is none %}
     <p class="muted">Not checked: the file has not been collected since the collector began checking for issues.</p>
     {% else %}
     {% for d in file.detections | display_order %}

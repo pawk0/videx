@@ -4,6 +4,12 @@ issues", docs/API.md section 1).
 Codes form a fixed list shared by the collector, which reports them, and the server, which
 stores them; both come from this package, so they change together. ``describe`` turns a code
 and its details into the sentence the catalog and the collector show.
+
+The collector's checks fall in two groups, each with its own version: the probe checks, found
+with the media inspection, which any collection can run again cheaply, and the read checks,
+which need the whole file read. Each code belongs to one group (``CODE_GROUPS``). A set says
+which version of each group ran and whether every check of it did, and the server replaces each
+group's part of a stored set on its own (``replaces``).
 """
 
 from collections.abc import Iterable
@@ -13,10 +19,22 @@ from pydantic import Field, model_validator
 
 from videx_contracts.common import INT64_MAX, Contract, PositiveInt
 
-# The version of the collector's checks (``videx_collector.detection``), raised whenever a change
-# to them can give a different result for the same bytes. It lives here so the server knows the
-# current version too, and can tell files checked by an older collector.
-DETECTOR_VERSION = 7
+type CheckGroup = Literal["probe", "read"]
+
+CHECK_GROUPS: tuple[CheckGroup, ...] = ("probe", "read")
+
+# The version of each group of the collector's checks (``videx_collector.detection.probe`` and
+# ``videx_collector.detection.read``), raised whenever a change to that group, or to what its
+# checks read, can give a different result for the same bytes. Raising the read version makes
+# the collector read known files in full again; raising the probe version only inspects them
+# again. They live here so the server knows them too, and can tell files checked by an older
+# collector. Both continue the single version the checks had before the split (7).
+PROBE_CHECKS_VERSION = 7
+READ_CHECKS_VERSION = 7
+CHECKS_VERSIONS: dict[CheckGroup, int] = {
+    "probe": PROBE_CHECKS_VERSION,
+    "read": READ_CHECKS_VERSION,
+}
 
 type DetectionCode = Literal[
     "zero_filled_blocks",
@@ -52,6 +70,19 @@ DETECTION_LABELS: dict[str, str] = {
     "mixed_interlacing": "Mixed interlacing",
 }
 
+# The group of checks that finds each code. Moving a code to the other group raises both
+# versions.
+CODE_GROUPS: dict[str, CheckGroup] = {
+    "zero_filled_blocks": "read",
+    "truncated": "probe",
+    "timestamp_gaps": "read",
+    "missing_fragments": "read",
+    "continuity_breaks": "read",
+    "audio_missing": "probe",
+    "audio_video_length_mismatch": "probe",
+    "mixed_interlacing": "probe",
+}
+
 _DISPLAY_RANK = {code: rank for rank, code in enumerate(DETECTION_CODES)}
 
 MAX_DETAILS = 16
@@ -79,20 +110,43 @@ class DetectionInput(Contract):
         return self
 
 
-class DetectionSet(Contract):
-    """Every issue one collection found, with the checks' version and whether all of them ran.
+class ChecksRun(Contract):
+    """Which version of one group of checks ran, and whether every check of it did."""
 
-    An empty ``items`` list means the checks found nothing."""
-
-    detector_version: PositiveInt
+    version: PositiveInt
     complete: bool
+
+
+class DetectionSet(Contract):
+    """Every issue one collection found, with the groups of checks that ran.
+
+    A group left out (None) did not run, and the set makes no claim about its codes. At least
+    one group ran, and every item's code belongs to a group that ran. An empty ``items`` list
+    means the checks that ran found nothing."""
+
+    probe: ChecksRun | None = None
+    read: ChecksRun | None = None
     items: list[DetectionInput] = []
 
+    def run(self, group: CheckGroup) -> ChecksRun | None:
+        """The run of ``group``'s checks, or None when they did not run."""
+        return self.probe if group == "probe" else self.read
+
+    @property
+    def complete(self) -> bool:
+        """Whether both groups ran, every check of them."""
+        return all(run is not None and run.complete for run in (self.probe, self.read))
+
     @model_validator(mode="after")
-    def _sorted_unique(self) -> DetectionSet:
+    def _consistent(self) -> DetectionSet:
         codes = [i.code for i in self.items]
         if codes != sorted(set(codes)):
             raise ValueError("items must be sorted by code, without repeated codes")
+        if self.probe is None and self.read is None:
+            raise ValueError("at least one group of checks must have run")
+        for code in codes:
+            if self.run(CODE_GROUPS[code]) is None:
+                raise ValueError(f"{code} needs the {CODE_GROUPS[code]} checks, which did not run")
         return self
 
 
@@ -104,22 +158,18 @@ class Detection(Contract):
     dismissed: bool
 
 
-def replaces(
-    incoming_version: int,
-    incoming_complete: bool,
-    stored_version: int | None,
-    stored_complete: bool | None,
-) -> bool:
-    """Whether an incoming set replaces the stored one (docs/DESIGN.md "Detected issues").
+def replaces(incoming: ChecksRun, stored: ChecksRun | None) -> bool:
+    """Whether a group's incoming run replaces its stored one, and with it the group's codes
+    (docs/DESIGN.md "Detected issues").
 
-    A file without a set takes any set. A complete set gives way only to a complete set from a
-    newer version; an incomplete set to any complete set, or an incomplete one from a newer
+    A group that never ran takes any run. A complete run gives way only to a complete run of a
+    newer version; an incomplete run to any complete run, or an incomplete one of a newer
     version. A complete result is never lost to a partial one."""
-    if stored_version is None:
+    if stored is None:
         return True
-    if stored_complete:
-        return incoming_complete and incoming_version > stored_version
-    return incoming_complete or incoming_version > stored_version
+    if stored.complete:
+        return incoming.complete and incoming.version > stored.version
+    return incoming.complete or incoming.version > stored.version
 
 
 # ---------------------------------------------------------------- display

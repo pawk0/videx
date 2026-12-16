@@ -30,9 +30,10 @@ Extraction specification (docs/API.md section 12, first item), using ``ffprobe``
   or a failed run leave the declared order, else unknown.
   Unknown is never assumed progressive.
 
-The ffprobe checks for detected issues (``videx_collector.detection``) run with the inspection
-and are kept with it; one more ffprobe run reads the packets near the end of the file.
-``scan_timeline`` runs the checks for skipped segments: the fragment walk of an ISO BMFF file,
+The probe checks for detected issues (``videx_collector.detection.probe``) run with the
+inspection and are kept with it; one more ffprobe run reads the packets near the end of the
+file. ``scan_timeline`` runs the read checks for skipped segments
+(``videx_collector.detection.read``): the fragment walk of an ISO BMFF file,
 and the timestamp-gap check, which lists every packet of the file (and for MPEG-TS reads the
 continuity breaks from the same run's debug log). They are not part of the
 inspection, since the packet listing reads the whole file and so runs only after a full read.
@@ -53,16 +54,15 @@ from fractions import Fraction
 from pathlib import Path
 from typing import IO, cast
 
-from videx_collector.detection import (
+from videx_collector.detection.probe import probe_detections, tail_start_us
+from videx_collector.detection.read import (
     Continuity,
     ContinuityLog,
     Fragments,
     Gaps,
     GapScan,
     Timeline,
-    probe_detections,
     read_fragments,
-    tail_start_us,
 )
 from videx_contracts.common import UNKNOWN_TECHNICAL, PrimaryVideo, TechnicalMetadata
 from videx_contracts.detections import DetectionInput
@@ -683,9 +683,9 @@ def scan_timeline(
     progress: Callable[[int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> Timeline:
-    """The checks for skipped segments (``videx_collector.detection``): the fragment walk of an
-    ISO BMFF file, then the timestamp-gap check, which lists every packet of the file and, for
-    MPEG-TS (``container`` ``mpegts``), logs the breaks in its continuity counters.
+    """The read checks for skipped segments (``videx_collector.detection.read``): the fragment
+    walk of an ISO BMFF file, then the timestamp-gap check, which lists every packet of the file
+    and, for MPEG-TS (``container`` ``mpegts``), logs the breaks in its continuity counters.
 
     ``container`` is the inspection's; ``progress`` gets how far into the file (in bytes) the
     packets reached. The timeline's ``gaps`` is None when the timestamp check cannot run: no

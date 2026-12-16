@@ -83,7 +83,8 @@ so change it to the same range too. Check each query with `EXPLAIN QUERY PLAN`: 
 ## More detected-issue checks
 
 Candidates left out of the initial [detected issues](DESIGN.md#detected-issues). Each new check
-raises the detector version.
+raises the version of its group: the probe version for a check found with media inspection, the
+read version for one that needs a full read (`videx_contracts.detections`).
 
 - Sampled FFmpeg filters, a few seconds per file: `cropdetect` for black bars baked into the
   picture, `idet` for telecine or a poor deinterlace (it could also replace the frame-flag scan
@@ -115,42 +116,25 @@ FFmpeg's `blockdetect` and `blurdetect` give too many false alarms to flag files
 
 ## Fold the detection set into `files` before v1.0
 
-`file_detection_sets` holds one row per file (`detector_version`, `complete`) only because the
-`0002` migration added detected issues without rebuilding `files` (see
-[SCHEMA.md](SCHEMA.md)). Before v1.0, consider moving those two columns onto `files`, with a
-check that both are null or both are set, and keeping only `file_detections` as a separate
-table. That needs a migration that rebuilds `files`, and it saves the extra query per batch of
+`file_detection_sets` holds one row per file (`probe_version`, `probe_complete`, `read_version`,
+`read_complete`) only because the `0002` migration added detected issues without rebuilding
+`files` (see [SCHEMA.md](SCHEMA.md)). Before v1.0, consider moving those four columns onto
+`files`, with the same checks (each group's two null together), and keeping only
+`file_detections` as a separate table. That needs a migration that rebuilds `files`, and it saves the extra query per batch of
 files and the join in the `detection` filter.
 
 ## Older-collector filter when versions differ
 
 The file list's "Checked by an older collector" filter (`_checks_condition` in
-`services/browse.py`) compares each file's detector version with the server's
-`DETECTOR_VERSION` (`videx_contracts.detections`). Server and collector ship together, but
-between upgrading one and the other the filter is wrong. With a newer collector it misses files
-checked by the previous one. With a newer server it lists files that re-reading with the
-installed collector cannot update, until the collector is upgraded too.
+`services/browse.py`) compares each file's probe and read versions with the server's
+`PROBE_CHECKS_VERSION` and `READ_CHECKS_VERSION` (`videx_contracts.detections`). Server and
+collector ship together, but between upgrading one and the other the filter is wrong. With a
+newer collector it misses files checked by the previous one. With a newer server it lists files
+that collecting with the installed collector cannot update, until the collector is upgraded too.
 
-Compare against the newer of the server's version and the highest `detector_version` stored in
-`file_detection_sets`. A newer collector's first complete set, from a new or re-read file, then
-raises the target; a newer server keeps listing the files, which is accurate. The collector
-already warns when its checks differ from the server's (`detector_version` in `/server-info`,
-shown as "Connected, checks differ").
-
-## Separate detector versions for ffprobe checks and full-read checks
-
-One `DETECTOR_VERSION` (`videx_contracts.detections`) covers both groups of detected-issue
-checks: those found with the ffprobe inspection, which any collection can redo cheaply, and
-the zero-block and timeline checks, which need a full read of the file. The collector's hash
-cache already records each group's version separately (`detector_version` and
-`full_read_detector_version`), but both compare against the one constant. Raising it for a
-change to the ffprobe checks alone therefore marks every cached file as needing a full read,
-and with "Read files with outdated checks" on (the default) the next collection reads every
-known file in full.
-
-Split the constant into one version for each group, so that only a change to the full-read
-checks makes files read again. `DETECTOR_VERSION` is shared with the server, which stores it
-with each file's detection set (`file_detection_sets.detector_version`), filters on it ("Checked
-by an older collector") and reports it in `/server-info`. The split has to decide what the
-server stores and compares: both versions, or a combined one that still rises with either. Worth
-doing only if changes that touch just the ffprobe checks turn out to be common.
+For each group, compare against the newer of the server's version and the highest version of
+that group stored in `file_detection_sets`. A newer collector's first complete run, from a new
+or collected file, then raises the target; a newer server keeps listing the files, which is
+accurate. The collector already warns when its checks differ from the server's
+(`probe_checks_version` and `read_checks_version` in `/server-info`, shown as "Connected,
+checks differ").

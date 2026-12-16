@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from server_helpers import HASH_A, HASH_B, Api, fingerprint
 from test_web import sign_in
-from videx_contracts.detections import DETECTOR_VERSION
+from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
 
 SILENT = {"code": "audio_missing"}
 CUT = {"code": "truncated", "details": {"declared_us": 120_000_000, "ends_at_us": 90_000_000}}
@@ -18,15 +18,27 @@ CUT_SENTENCE = (
 )
 
 
+def run(version: int = 1, complete: bool = True) -> dict[str, Any]:
+    return {"version": version, "complete": complete}
+
+
 def collect(
-    api: Api, full_hash: str, *items: dict[str, Any], complete: bool = True, version: int = 1
+    api: Api,
+    full_hash: str,
+    *items: dict[str, Any],
+    complete: bool = True,
+    runs: dict[str, Any] | None = None,
 ) -> int:
+    """Collect a file with a set of ``items``; ``runs`` are the groups of checks that ran, by
+    default both, of version 1 and ``complete``."""
+    if runs is None:
+        runs = {"probe": run(1, complete), "read": run(1, complete)}
     file_id: int = api.mutate(
         "POST",
         "/collections",
         fingerprint=fingerprint(full_hash),
         filename=f"{full_hash[:4]}.mkv",
-        detections={"detector_version": version, "complete": complete, "items": list(items)},
+        detections={**runs, "items": list(items)},
     )["file_id"]
     return file_id
 
@@ -229,6 +241,8 @@ def test_file_list_filters_by_checks(client: TestClient, api: Api) -> None:
     clean = collect(api, HASH_A)
     partial = collect(api, HASH_B, complete=False)
     flagged = collect(api, "c" * 64, SILENT)
+    unread = collect(api, "d" * 64, SILENT, runs={"probe": run()})
+    half_read = collect(api, "e" * 64, runs={"probe": run(), "read": run(1, False)})
     manual = api.mutate("POST", "/files", filenames=["Manual.mkv"])["file_id"]
     sign_in(client)
 
@@ -237,11 +251,12 @@ def test_file_list_filters_by_checks(client: TestClient, api: Api) -> None:
         return {int(m) for m in re.findall(r'<td><a href="/files/(\d+)(?:\?[^"]*)?">#', body)}
 
     assert listed("checks=not_checked") == {manual}
-    assert listed("checks=incomplete") == {partial}
+    # A group that never ran, or did not run every check, leaves the file incomplete.
+    assert listed("checks=incomplete") == {partial, unread, half_read}
     assert listed("checks=complete") == {clean, flagged}
     # Fully checked and nothing found, apart from files never checked.
     assert listed("checks=complete&issue=none") == {clean}
-    assert listed("checks=bogus") == {clean, partial, flagged, manual}
+    assert listed("checks=bogus") == {clean, partial, flagged, unread, half_read, manual}
 
     page = client.get("/files?video=unidentified&checks=incomplete").text
     assert '<option value="incomplete" selected>Some checks didn&#39;t run</option>' in page
@@ -250,14 +265,29 @@ def test_file_list_filters_by_checks(client: TestClient, api: Api) -> None:
 
 
 def test_file_list_finds_files_checked_by_an_older_collector(client: TestClient, api: Api) -> None:
-    older = collect(api, HASH_A, version=DETECTOR_VERSION - 1)
-    older_partial = collect(api, HASH_B, complete=False, version=DETECTOR_VERSION - 1)
-    current = collect(api, "c" * 64, version=DETECTOR_VERSION)
-    current_partial = collect(api, "d" * 64, complete=False, version=DETECTOR_VERSION)
+    probe, read = PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
+    listed_files = {
+        # Either group run by an older collector.
+        "older probe": {"probe": run(probe - 1), "read": run(read)},
+        "older read": {"probe": run(probe), "read": run(read - 1, False)},
+        "older read only": {"read": run(read - 1)},
+    }
+    unlisted_files = {
+        "current": {"probe": run(probe), "read": run(read)},
+        "current partial": {"probe": run(probe), "read": run(read, False)},
+        # Never read: incomplete, not older.
+        "current probe only": {"probe": run(probe)},
+    }
+    ids = {
+        name: collect(api, f"{n:064x}", runs=runs)
+        for n, (name, runs) in enumerate({**listed_files, **unlisted_files}.items(), start=1)
+    }
     api.mutate("POST", "/files", filenames=["Manual.mkv"])  # Not checked at all.
     sign_in(client)
     page = client.get("/files?checks=older").text
-    assert f'href="/files/{older}"' in page and f'href="/files/{older_partial}"' in page
-    assert f'href="/files/{current}"' not in page and f'href="/files/{current_partial}"' not in page
+    for name in listed_files:
+        assert f'href="/files/{ids[name]}"' in page, name
+    for name in unlisted_files:
+        assert f'href="/files/{ids[name]}"' not in page, name
     assert "Manual.mkv" not in page
     assert '<option value="older" selected>Checked by an older collector</option>' in page

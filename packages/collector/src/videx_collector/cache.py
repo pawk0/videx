@@ -7,13 +7,15 @@ the file was last modified well before hashing began: otherwise a write in the s
 tick (2 s on FAT/exFAT) could change the content without changing the snapshot.
 
 Entries also remember the detected issues found then (``videx_collector.detection``): the
-zero-block result of the read and the timeline checked after it (timestamp gaps, fragment
-numbers and MPEG-TS continuity), and the ffprobe checks' findings with the inspection. Each
-part carries the ``DETECTOR_VERSION`` it was found under and is reused only under the current
-one: ``detector_version`` for the ffprobe checks, which run again with the inspection, and
-``full_read_detector_version`` for the zero-block and timeline checks, which need a full
-read. A collection that reuses the fingerprint without reading the file updates the first but
-not the second, so the cache tells which files were last read under an older version.
+read checks' findings, which are the zero-block result of the read and the timeline checked
+after it (timestamp gaps, fragment numbers and MPEG-TS continuity), and the probe checks'
+findings with the inspection. Each group carries the version it was found under and is reused
+only under the current one: the ``detector_version`` column holds ``PROBE_CHECKS_VERSION`` for
+the probe checks, which run again with the inspection, and ``full_read_detector_version`` holds
+``READ_CHECKS_VERSION`` for the read checks, which need a full read. (The columns keep the names
+they had when one version covered both groups, and their values continue it.) A collection that
+reuses the fingerprint without reading the file updates the first but not the second, so the
+cache tells which files were last read under an older read version.
 
 The cache never stops a collection: an unreadable or broken database is treated as empty, and
 a failed write is reported to the caller as ``CacheError``. It lives on this computer only and
@@ -27,18 +29,11 @@ from contextlib import closing
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from videx_collector.detection import (
-    DETECTOR_VERSION,
-    Continuity,
-    Fragments,
-    Gaps,
-    Timeline,
-    ZeroBlocks,
-)
+from videx_collector.detection.read import Continuity, Fragments, Gaps, Timeline, ZeroBlocks
 from videx_collector.hashing import LocalSnapshot
 from videx_collector.inspection import INSPECTION_VERSION, Inspection
 from videx_contracts.common import Fingerprint, TechnicalMetadata
-from videx_contracts.detections import DetectionInput
+from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION, DetectionInput
 
 # A file modified less than this long before hashing began is hashed again next time.
 RACY_WINDOW_NS = 3_000_000_000
@@ -90,19 +85,19 @@ class CachedFile:
     snapshot: LocalSnapshot
     hashed_at_ns: int
     inspection: Inspection | None = None
-    # The checks made by a full read: None unless the file was last read under the current
-    # detector version. The timeline is also None when its checks gave nothing; the zero-block
-    # check always gives a result, so one here means a read under the current version.
+    # The read checks: None unless the file was last read under the current read version. The
+    # timeline is also None when its checks gave nothing; the zero-block check always gives a
+    # result, so one here means a read under the current version.
     zero_blocks: ZeroBlocks | None = None
     timeline: Timeline | None = None
-    # The detector version of the last full read (``full_read_detector_version``); None when
+    # The read version of the last full read (``full_read_detector_version``); None when
     # unknown. Stored as the current version whenever ``zero_blocks`` is set.
     full_read_version: int | None = None
 
     @property
     def full_read_current(self) -> bool:
-        """Whether the file was last read under the current detector version."""
-        return self.full_read_version == DETECTOR_VERSION
+        """Whether the file was last read under the current read version."""
+        return self.full_read_version == READ_CHECKS_VERSION
 
 
 def cache_key(path: Path, snapshot: LocalSnapshot) -> str:
@@ -158,12 +153,18 @@ class HashCache:
         if row is None:
             return None
         (size, mtime_ns, algorithm, full_hash, hashed_at_ns, version, technical, warnings) = row[:8]
-        detector, zero_blocks, zero_first_offset, detections, gap_scan, fragment_walk, counters = (
-            row[8:15]
-        )
-        current = detector == DETECTOR_VERSION  # The ffprobe checks with the inspection.
+        (
+            probe_version,
+            zero_blocks,
+            zero_first_offset,
+            detections,
+            gap_scan,
+            fragment_walk,
+            counters,
+        ) = row[8:15]
+        current = probe_version == PROBE_CHECKS_VERSION  # The probe checks with the inspection.
         full_read_version = row[15]
-        read = full_read_version == DETECTOR_VERSION  # The checks made by the last full read.
+        read = full_read_version == READ_CHECKS_VERSION  # The read checks of the last full read.
         if (size, mtime_ns) != (snapshot.size, snapshot.mtime_ns):
             return None
         if hashed_at_ns - mtime_ns < RACY_WINDOW_NS:
@@ -219,14 +220,14 @@ class HashCache:
                         None if inspection is None else INSPECTION_VERSION,
                         None if inspection is None else inspection.technical.model_dump_json(),
                         None if inspection is None else json.dumps(inspection.warnings),
-                        None if inspection is None else DETECTOR_VERSION,
+                        None if inspection is None else PROBE_CHECKS_VERSION,
                         None if zeros is None else zeros.blocks,
                         None if zeros is None else zeros.first_offset,
                         None
                         if found is None
                         else json.dumps([d.model_dump(mode="json") for d in found]),
                         *_timeline_columns(entry.timeline),
-                        DETECTOR_VERSION if zeros is not None else entry.full_read_version,
+                        READ_CHECKS_VERSION if zeros is not None else entry.full_read_version,
                     ),
                 )
         except (OSError, sqlite3.Error) as exc:

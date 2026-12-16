@@ -10,7 +10,7 @@ from pathlib import Path
 
 import blake3
 
-from videx_collector.detection import ZERO_BLOCK, ZeroBlocks, ZeroScan
+from videx_collector.detection.read import ZERO_BLOCK, ZeroBlocks, ZeroScan
 from videx_contracts.common import Fingerprint
 
 CHUNK_SIZE = 16 * 1024 * 1024
@@ -63,7 +63,7 @@ def hash_file(
     cancelled: Callable[[], bool] | None = None,
 ) -> HashResult:
     """Hash the whole file, verifying it did not change while being read, and check it for
-    zero-filled blocks on the way (videx_collector.detection)."""
+    zero-filled blocks on the way (videx_collector.detection.read)."""
     try:
         before = LocalSnapshot.of(path)
         hasher = blake3.blake3(max_threads=blake3.blake3.AUTO)
