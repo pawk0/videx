@@ -206,9 +206,10 @@ def test_an_upgraded_cache_keeps_the_version_of_each_files_last_read(tmp_path: P
         cache.store(
             path, CachedFile(hashed.fingerprint, hashed.snapshot, time.time_ns(), None, zeros)
         )
-    # As a cache from before the column: one version for every check.
+    # As a cache from before 0.19.0: one version, named as then, for every check.
     with closing(sqlite3.connect(database)) as conn, conn:
-        conn.execute("ALTER TABLE files DROP COLUMN full_read_detector_version")
+        conn.execute("ALTER TABLE files DROP COLUMN read_checks_version")
+        conn.execute("ALTER TABLE files RENAME COLUMN probe_checks_version TO detector_version")
         conn.execute("UPDATE files SET detector_version = ?", (PROBE_CHECKS_VERSION,))
     upgraded = HashCache(database)
     _ = upgraded.lookup(read)  # The first connection upgrades the cache.
@@ -220,6 +221,51 @@ def test_an_upgraded_cache_keeps_the_version_of_each_files_last_read(tmp_path: P
     assert found is not None and found.full_read_current
     found = upgraded.lookup(spared)
     assert found is not None and not found.full_read_current
+
+
+def test_a_cache_from_0_19_takes_the_versions_names_of_the_groups(tmp_path: Path) -> None:
+    database = tmp_path / "cache.sqlite3"
+    path = old_file(tmp_path / "a.mkv", data_block())
+    hashed = hash_file(path)
+    entry = CachedFile(
+        hashed.fingerprint,
+        hashed.snapshot,
+        time.time_ns(),
+        Inspection(TECHNICAL, [], SILENT),
+        hashed.zero_blocks,
+        Timeline(Gaps(), Fragments()),
+        READ_CHECKS_VERSION,
+    )
+    HashCache(database).store(path, entry)
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("ALTER TABLE files RENAME COLUMN probe_checks_version TO detector_version")
+        conn.execute(
+            "ALTER TABLE files RENAME COLUMN read_checks_version TO full_read_detector_version"
+        )
+    upgraded = HashCache(database)
+    assert upgraded.lookup(path) == entry  # Nothing is inspected or read again.
+    assert versions(upgraded) == [(PROBE_CHECKS_VERSION, READ_CHECKS_VERSION)]
+    with closing(sqlite3.connect(database)) as conn:
+        names = {row[1] for row in conn.execute("PRAGMA table_info(files)")}
+    assert not names & {"detector_version", "full_read_detector_version"}
+
+
+def test_old_columns_an_older_collector_added_again_are_left_alone(tmp_path: Path) -> None:
+    database = tmp_path / "cache.sqlite3"
+    path = old_file(tmp_path / "a.mkv", data_block())
+    hashed = hash_file(path)
+    entry = CachedFile(
+        hashed.fingerprint, hashed.snapshot, time.time_ns(), None, hashed.zero_blocks
+    )
+    HashCache(database).store(path, entry)
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("ALTER TABLE files ADD COLUMN detector_version INTEGER")
+        conn.execute("ALTER TABLE files ADD COLUMN full_read_detector_version INTEGER")
+        conn.execute("UPDATE files SET detector_version = 1, full_read_detector_version = 1")
+    upgraded = HashCache(database)
+    found = upgraded.lookup(path)
+    assert found is not None and found.full_read_current
+    assert versions(upgraded) == [(None, READ_CHECKS_VERSION)]
 
 
 # ---------------------------------------------------------------- preparing and saving
@@ -330,11 +376,10 @@ def test_read_outdated_reads_only_files_read_under_an_older_read_version(
 
 
 def versions(cache: HashCache) -> list[tuple[int | None, int | None]]:
-    """Each cache row's probe and read versions (``detector_version`` and
-    ``full_read_detector_version``)."""
+    """Each cache row's probe and read versions."""
     with closing(sqlite3.connect(cache.path)) as conn:
         return conn.execute(
-            "SELECT detector_version, full_read_detector_version FROM files"
+            "SELECT probe_checks_version, read_checks_version FROM files"
         ).fetchall()
 
 

@@ -10,12 +10,11 @@ Entries also remember the detected issues found then (``videx_collector.detectio
 read checks' findings, which are the zero-block result of the read and the timeline checked
 after it (timestamp gaps, fragment numbers and MPEG-TS continuity), and the probe checks'
 findings with the inspection. Each group carries the version it was found under and is reused
-only under the current one: the ``detector_version`` column holds ``PROBE_CHECKS_VERSION`` for
-the probe checks, which run again with the inspection, and ``full_read_detector_version`` holds
-``READ_CHECKS_VERSION`` for the read checks, which need a full read. (The columns keep the names
-they had when one version covered both groups, and their values continue it.) A collection that
-reuses the fingerprint without reading the file updates the first but not the second, so the
-cache tells which files were last read under an older read version.
+only under the current one: ``probe_checks_version`` (``PROBE_CHECKS_VERSION``) for the probe
+checks, which run again with the inspection, and ``read_checks_version``
+(``READ_CHECKS_VERSION``) for the read checks, which need a full read. A collection that reuses
+the fingerprint without reading the file updates the first but not the second, so the cache
+tells which files were last read under an older read version.
 
 The cache never stops a collection: an unreadable or broken database is treated as empty, and
 a failed write is reported to the caller as ``CacheError``. It lives on this computer only and
@@ -53,21 +52,28 @@ CREATE TABLE IF NOT EXISTS files (
 """
 # Columns added after the first release, so caches made before them are upgraded in place.
 _ADDED_COLUMNS = {
-    "detector_version": "INTEGER",
+    "probe_checks_version": "INTEGER",
     "zero_blocks": "INTEGER",
     "zero_first_offset": "INTEGER",
     "detections": "TEXT",
     "gaps": "TEXT",
     "fragments": "TEXT",
     "continuity": "TEXT",
-    "full_read_detector_version": "INTEGER",
+    "read_checks_version": "INTEGER",
 }
 
-# Before ``full_read_detector_version``, one version covered every check, and a zero-block
-# result was stored only from a read under it (or from the cache while still current): carry
-# that over, so an upgraded cache reads no file again.
-_FILL_FULL_READ_VERSION = (
-    "UPDATE files SET full_read_detector_version = detector_version WHERE zero_blocks IS NOT NULL"
+# The versions' names up to 0.19.0, from when one version covered every check; their values
+# continue as the groups' versions.
+_RENAMED_COLUMNS = {
+    "detector_version": "probe_checks_version",
+    "full_read_detector_version": "read_checks_version",
+}
+
+# Before the version of the last full read had a column (0.19.0), one version covered every
+# check, and a zero-block result was stored only from a read under it (or from the cache while
+# still current): carry that over, so an upgraded cache reads no file again.
+_FILL_READ_VERSION = (
+    "UPDATE files SET read_checks_version = probe_checks_version WHERE zero_blocks IS NOT NULL"
 )
 
 
@@ -90,7 +96,7 @@ class CachedFile:
     # result, so one here means a read under the current version.
     zero_blocks: ZeroBlocks | None = None
     timeline: Timeline | None = None
-    # The read version of the last full read (``full_read_detector_version``); None when
+    # The read version of the last full read (``read_checks_version``); None when
     # unknown. Stored as the current version whenever ``zero_blocks`` is set.
     full_read_version: int | None = None
 
@@ -98,6 +104,24 @@ class CachedFile:
     def full_read_current(self) -> bool:
         """Whether the file was last read under the current read version."""
         return self.full_read_version == READ_CHECKS_VERSION
+
+
+def _upgrade(conn: sqlite3.Connection) -> None:
+    """Create the table, or bring one made by an older collector up to date in place."""
+    _ = conn.execute(_SCHEMA)
+    present = {row[1] for row in conn.execute("PRAGMA table_info(files)")}
+    for old, new in _RENAMED_COLUMNS.items():
+        # Both are there only when an older collector used the cache after a newer one, and
+        # added its own columns again: those are left as they are.
+        if old in present and new not in present:
+            _ = conn.execute(f"ALTER TABLE files RENAME COLUMN {old} TO {new}")
+            present = (present - {old}) | {new}
+    had_read_version = "read_checks_version" in present
+    for name, kind in _ADDED_COLUMNS.items():
+        if name not in present:
+            _ = conn.execute(f"ALTER TABLE files ADD COLUMN {name} {kind}")
+    if not had_read_version:
+        _ = conn.execute(_FILL_READ_VERSION)
 
 
 def cache_key(path: Path, snapshot: LocalSnapshot) -> str:
@@ -122,13 +146,7 @@ class HashCache:
             if not self._ready:
                 try:
                     with conn:
-                        _ = conn.execute(_SCHEMA)
-                        present = {row[1] for row in conn.execute("PRAGMA table_info(files)")}
-                        for name, kind in _ADDED_COLUMNS.items():
-                            if name not in present:
-                                _ = conn.execute(f"ALTER TABLE files ADD COLUMN {name} {kind}")
-                        if "full_read_detector_version" not in present:
-                            _ = conn.execute(_FILL_FULL_READ_VERSION)
+                        _upgrade(conn)
                 except BaseException:
                     conn.close()
                     raise
@@ -142,9 +160,9 @@ class HashCache:
             with closing(self._connect()) as conn:
                 row = conn.execute(
                     "SELECT size, mtime_ns, hash_algorithm, full_hash, hashed_at_ns,"
-                    " inspection_version, technical, warnings, detector_version, zero_blocks,"
+                    " inspection_version, technical, warnings, probe_checks_version, zero_blocks,"
                     " zero_first_offset, detections, gaps, fragments, continuity,"
-                    " full_read_detector_version"
+                    " read_checks_version"
                     " FROM files WHERE key = ?",
                     (cache_key(path, snapshot),),
                 ).fetchone()
@@ -207,8 +225,8 @@ class HashCache:
                 _ = conn.execute(
                     "INSERT OR REPLACE INTO files (key, size, mtime_ns, hash_algorithm,"
                     " full_hash, hashed_at_ns, inspection_version, technical, warnings,"
-                    " detector_version, zero_blocks, zero_first_offset, detections, gaps,"
-                    " fragments, continuity, full_read_detector_version)"
+                    " probe_checks_version, zero_blocks, zero_first_offset, detections, gaps,"
+                    " fragments, continuity, read_checks_version)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         cache_key(path, entry.snapshot),
