@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session, aliased
 
 from videx_contracts.api import resources as r
 from videx_contracts.common import ASSESSMENTS
-from videx_contracts.detections import DETECTOR_VERSION
+from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
 from videx_server.db.models import (
     File,
     FileDetectionSet,
@@ -334,13 +334,22 @@ CHECKS_FILTERS: dict[str, str] = {
 
 
 def _checks_condition(checks: str) -> Any:
-    """Files matching a ``checks`` filter value."""
+    """Files matching a ``checks`` filter value. Both groups of checks must have run every
+    check for a set to be complete; a group that never ran is not older, only incomplete."""
     checked = exists().where(FileDetectionSet.file_id == File.id)
     if checks == "not_checked":
         return ~checked
-    if checks == "older":  # Checks added since did not run; re-reading the file runs them.
-        return checked.where(FileDetectionSet.detector_version < DETECTOR_VERSION)
-    return checked.where(FileDetectionSet.complete.is_(checks == "complete"))
+    if checks == "older":  # Checks changed since did not run; collecting the file runs them.
+        return checked.where(
+            or_(
+                FileDetectionSet.probe_version < PROBE_CHECKS_VERSION,
+                FileDetectionSet.read_version < READ_CHECKS_VERSION,
+            )
+        )
+    complete = and_(
+        FileDetectionSet.probe_complete.is_(True), FileDetectionSet.read_complete.is_(True)
+    )
+    return checked.where(complete if checks == "complete" else ~complete)
 
 
 @dataclass(frozen=True, slots=True)

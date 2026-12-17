@@ -45,7 +45,7 @@ from videx_contracts.common import (
     PrimaryVideo,
     TechnicalMetadata,
 )
-from videx_contracts.detections import DETECTOR_VERSION
+from videx_contracts.detections import READ_CHECKS_VERSION
 from videx_contracts.wire import to_wire
 from videx_server.api.v1 import routes
 from videx_server.app import build_services, create_app
@@ -483,7 +483,7 @@ def test_batch_reads_only_files_with_outdated_checks(
     _ = make_old(outdated, b"\x01" * 4096)
     _ = make_old(current, b"\x02" * 8192)
     with monkeypatch.context() as older:  # Collected by a collector with older checks.
-        older.setattr(cache_module, "DETECTOR_VERSION", DETECTOR_VERSION - 1)
+        older.setattr(cache_module, "READ_CHECKS_VERSION", READ_CHECKS_VERSION - 1)
         assert collect_one(client, outdated, cache=cache).state == "saved"
     assert collect_one(client, current, cache=cache).state == "saved"
     paths, sizes = [outdated, current], [4096, 8192]

@@ -2,7 +2,7 @@
 
 Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, and the `missing_fragments` and `continuity_breaks` codes by `0004`.
 
-Last updated: 2026-12-08
+Last updated: 2026-12-16
 
 This document translates [DESIGN.md](DESIGN.md) into tables, constraints, and transaction boundaries. The behavior in that document takes precedence. Agreed decisions are recorded in section 9. SQLAlchemy defines persistence models, Pydantic defines separate API contracts, and Alembic manages schema changes.
 
@@ -125,8 +125,12 @@ The service enforces a non-NULL derivation type when links exist; at most one pa
 | Column | Type | Meaning / constraint |
 |---|---|---|
 | `file_id` | integer PK, FK → files | Owner; a file has at most one set, and none until a collection records one |
-| `detector_version` | integer | Positive collector detector version of the set |
-| `complete` | integer | 1 when every check of that version ran, 0 when some could not |
+| `probe_version` | integer NULL | Positive version of the collector's probe checks last stored for the file; NULL while they never ran |
+| `probe_complete` | integer NULL | 1 when every probe check of that version ran, 0 when some could not; NULL exactly when `probe_version` is |
+| `read_version` | integer NULL | Positive version of the collector's read checks (those that need a full read) last stored for the file; NULL while they never ran |
+| `read_complete` | integer NULL | 1 when every read check of that version ran, 0 when some could not; NULL exactly when `read_version` is |
+
+At least one group's version is set. Each `file_detections` row belongs to the group of its code (`CODE_GROUPS` in `videx_contracts.detections`). Migration `0005` split the single `detector_version` and `complete` into the two groups, giving each existing set's values to both.
 
 ### `file_detections`
 
@@ -315,7 +319,7 @@ Initial resolution-table storage: versioned server configuration rather than cat
 8. **Identity-tag prefix scope — agreed 2026-11-21:** prefixes are unique catalog-wide among records with a full hash, including hash-only provisional records. Lookup by prefix does not require a video number, so a stale video number still resolves.
 9. **Session credential generation — agreed 2026-11-21:** derived from the configured API key by HMAC-SHA-256 over a fixed label rather than persisted state. API keys must be at least 32 characters and are compared in constant time. No application-level sign-in rate limiting in v1.
 10. **Deferred specifications — agreed 2026-11-21:** metadata extraction mapping, filename parsing, suggestion ranking, browser screens, and operational configuration are specified alongside their implementation, as listed in [API contracts section 12](API.md#12-follow-on-specifications).
-11. **Detected issues — agreed 2026-12-08:** defects the collector finds are stored as coded rows in `file_detections` under a `file_detection_sets` row per file, separate from the user's free-text `flaws`, which no automatic process writes. One set per file, tagged with the collector's detector version and whether every check ran, and replaced without review by the rules in DESIGN.md: a complete set gives way only to a complete set from a newer version. The user can only dismiss a detected issue. Codes are a fixed list shared by the collector and the server through the contracts package; the collector and server are released together.
+11. **Detected issues — agreed 2026-12-08:** defects the collector finds are stored as coded rows in `file_detections` under a `file_detection_sets` row per file, separate from the user's free-text `flaws`, which no automatic process writes. One set per file, tagged with the version of each group of the collector's checks that ran and whether every check of it ran, and replaced group by group without review by the rules in DESIGN.md: a complete run gives way only to a complete run from a newer version (two groups with their own versions since 2026-12-16, so that changing the checks found with media inspection does not make the collector read every file again). The user can only dismiss a detected issue. Codes are a fixed list shared by the collector and the server through the contracts package; the collector and server are released together.
 
 ## 10. Implementation acceptance cases
 
@@ -334,6 +338,6 @@ When implementing the schema and services, verify these behaviors with transacti
 - Concurrent relevant changes invalidate previews, including a newly added sibling; restoration still works after an assessment-only change.
 - Blocked deletion leaves all data unchanged; successful deletion never reuses the video number.
 - Browser sessions expire seven days after sign-in without extension by activity, stop working immediately on logout, and are invalidated by API-key changes across restarts. CSRF checks cover sign-in, logout, and other browser mutations.
-- A file's detected-issue set is replaced only as DESIGN.md allows: a complete set never by an incomplete set or by one from the same or an older detector version. A replacement keeps dismissals for codes in both sets and drops the rows of codes no longer reported. Detected issues never cause a review or block a save, and a refused save stores none of them.
+- A file's detected-issue set is replaced only as DESIGN.md allows, each group of checks on its own: a complete run never by an incomplete run or by one from the same or an older version, and a group a collection did not run not at all. A replacement keeps dismissals for codes in both runs and drops the rows of the group's codes no longer reported. Detected issues never cause a review or block a save, and a refused save stores none of them.
 - A collection without detected issues leaves the stored set unchanged. A code outside the list is refused by the CHECK constraint. Deleting a file removes its set and detected issues.
 - At 30 minutes, preview tokens cannot authorize new operations; changed relevant state invalidates even unexpired previews. Expiry pauses a rename batch before the next local rename, but does not block an authenticated completed-operation retry or successful local rename report.

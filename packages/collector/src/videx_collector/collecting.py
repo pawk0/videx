@@ -9,10 +9,11 @@ Collecting has a local part (``prepare``: hash and inspect) and a server part (`
 identify and save). The server part sends several prepared files per request, but each file
 keeps its own command, so its outcome and any retry are its own.
 
-Preparing also runs the checks for detected issues (``videx_collector.detection``): the
-zero-block check while hashing, the checks for skipped segments (the timeline) after it, and
-the others with the inspection. A file whose fingerprint came from the cache was not read, so
-its set is complete only if the cache remembers the zero-block check and the timeline.
+Preparing also runs the checks for detected issues (``videx_collector.detection``): the read
+checks, which are the zero-block check while hashing and the checks for skipped segments (the
+timeline) after it, and the probe checks with the inspection. A file whose fingerprint came
+from the cache was not read, so its read checks ran only if the cache remembers the
+zero-block check and the timeline from a read under the current read version.
 """
 
 import dataclasses
@@ -229,7 +230,7 @@ def prepare(
     """The local part of collecting: fingerprint (read, or from `cache`) and inspection.
 
     `verify` reads the file even if the cache knows it; `read_outdated` reads it only when its
-    last read was under an older detector version, so the checks that need a read run again.
+    last read was under an older read version, so the checks that need a read run again.
 
     `progress` gets (bytes, file size) as the file is read. With ffprobe the file is read
     twice, for hashing and for the timestamp-gap scan, and each pass fills half of it.

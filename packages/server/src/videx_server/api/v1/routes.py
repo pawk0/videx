@@ -18,7 +18,11 @@ from videx_contracts.common import (
     MAX_BATCH_ITEMS,
     format_timestamp,
 )
-from videx_contracts.detections import DETECTION_CODES, DETECTOR_VERSION
+from videx_contracts.detections import (
+    DETECTION_CODES,
+    PROBE_CHECKS_VERSION,
+    READ_CHECKS_VERSION,
+)
 from videx_contracts.wire import canonical_value
 from videx_server.api.v1.common import (
     RawBody,
@@ -43,6 +47,11 @@ from videx_server.version import server_version
 router = APIRouter(dependencies=[Depends(require_api_key)])
 
 IdPath = Annotated[int, Path(ge=1, le=2**63 - 1)]
+
+# What /server-info reports as ``detector_version``: collectors up to 0.19.0 had one version for
+# all checks (7 at most) and warn when the server's differs, which it now always does. They
+# cannot work with this server: its file records carry a version for each group of checks.
+LEGACY_DETECTOR_VERSION = 8
 Limit = Annotated[int, Query(ge=1, le=reads.MAX_LIMIT)]
 
 
@@ -79,8 +88,10 @@ def server_info(services: ServicesDep) -> JSONResponse:
             "preview_ttl_seconds": p.PREVIEW_TTL_SECONDS,
             "receipt_retention": "indefinite",
             "server_version": server_version(),
-            "detector_version": DETECTOR_VERSION,
+            "detector_version": LEGACY_DETECTOR_VERSION,
             "max_batch_items": MAX_BATCH_ITEMS,
+            "probe_checks_version": PROBE_CHECKS_VERSION,
+            "read_checks_version": READ_CHECKS_VERSION,
         }
     )
 

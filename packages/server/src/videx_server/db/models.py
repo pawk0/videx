@@ -196,19 +196,30 @@ class FileParent(Base):
 
 
 class FileDetectionSet(Base):
-    """The detected-issue set stored for a file: which checks found its issues."""
+    """The detected-issue set stored for a file: the last run of each group of the collector's
+    checks (``videx_contracts.detections``) that found its issues. A group's version and
+    completeness are null together while that group never ran; at least one group ran."""
 
     __tablename__ = "file_detection_sets"
     __table_args__ = (
-        CheckConstraint("detector_version >= 1", name="detector_version_positive"),
-        CheckConstraint("complete IN (0, 1)", name="complete_boolean"),
+        CheckConstraint("probe_version >= 1", name="probe_version_positive"),
+        CheckConstraint("probe_complete IN (0, 1)", name="probe_complete_boolean"),
+        CheckConstraint("(probe_version IS NULL) = (probe_complete IS NULL)", name="probe_run"),
+        CheckConstraint("read_version >= 1", name="read_version_positive"),
+        CheckConstraint("read_complete IN (0, 1)", name="read_complete_boolean"),
+        CheckConstraint("(read_version IS NULL) = (read_complete IS NULL)", name="read_run"),
+        CheckConstraint(
+            "probe_version IS NOT NULL OR read_version IS NOT NULL", name="some_group_ran"
+        ),
     )
 
     file_id: Mapped[int] = mapped_column(
         ForeignKey("files.id", ondelete="CASCADE"), primary_key=True
     )
-    detector_version: Mapped[int] = mapped_column(Integer)
-    complete: Mapped[bool] = mapped_column(Boolean)
+    probe_version: Mapped[int | None] = mapped_column(Integer)
+    probe_complete: Mapped[bool | None] = mapped_column(Boolean)
+    read_version: Mapped[int | None] = mapped_column(Integer)
+    read_complete: Mapped[bool | None] = mapped_column(Boolean)
 
     items: Mapped[list[FileDetection]] = relationship(
         lazy="selectin", viewonly=True, order_by="FileDetection.code"

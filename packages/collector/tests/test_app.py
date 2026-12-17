@@ -50,7 +50,7 @@ from videx_contracts.api.previews import (
 )
 from videx_contracts.api.resources import FileSummary, IdentificationResult, ServerInfo
 from videx_contracts.common import MAX_BATCH_ITEMS, UNKNOWN_TECHNICAL, Fingerprint
-from videx_contracts.detections import DETECTOR_VERSION
+from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
 
 pytestmark = pytest.mark.usefixtures("qapp")
 
@@ -87,18 +87,25 @@ def test_settings_dialog_shows_the_collector_version() -> None:
     assert dialog.version.text() == f"Videx Collector {version('videx-collector')}"
 
 
-OLDER_SERVER_INFO: dict[str, object] = {  # From a server up to 0.18.0.
+OLDEST_SERVER_INFO: dict[str, object] = {  # From a server up to 0.18.0.
     "api_version": "1",
     "server_time": "2026-11-14T12:00:00.000000Z",
     "hash_algorithms": ["blake3"],
     "preview_ttl_seconds": 1800,
     "receipt_retention": "indefinite",
 }
+OLDER_SERVER_INFO: dict[str, object] = {  # From 0.19.0, with one version for all checks.
+    **OLDEST_SERVER_INFO,
+    "server_version": "0.19.0",
+    "detector_version": 7,
+    "max_batch_items": 100,
+}
 SERVER_INFO: dict[str, object] = {
     **OLDER_SERVER_INFO,
-    "server_version": "0.19.0",
-    "detector_version": DETECTOR_VERSION,
-    "max_batch_items": 100,
+    "server_version": "0.20.0",
+    "detector_version": 8,
+    "probe_checks_version": PROBE_CHECKS_VERSION,
+    "read_checks_version": READ_CHECKS_VERSION,
 }
 
 
@@ -109,16 +116,34 @@ def server_info(base: dict[str, object], **changes: object) -> ServerInfo:
 def test_server_summary_names_the_version_and_any_checks_mismatch() -> None:
     info = server_info(SERVER_INFO)
     assert checks_mismatch(info) is None
-    assert server_summary(info).startswith("Videx Server 0.19.0. Server time 2026-11-14")
-    older = server_summary(server_info(OLDER_SERVER_INFO))
-    assert older.startswith("The server does not report its version")
-    newer = server_info(SERVER_INFO, detector_version=DETECTOR_VERSION + 1)
+    assert server_summary(info).startswith("Videx Server 0.20.0. Server time 2026-11-14")
+    newer = server_info(SERVER_INFO, probe_checks_version=PROBE_CHECKS_VERSION + 1)
     assert server_summary(newer).startswith(
-        f"The server expects detected-issue checks version {DETECTOR_VERSION + 1}, but this "
-        f"collector runs version {DETECTOR_VERSION}: upgrade the collector"
+        "The server expects newer detected-issue checks than this collector runs (probe "
+        f"checks: version {PROBE_CHECKS_VERSION + 1} on the server, {PROBE_CHECKS_VERSION} "
+        "here): upgrade the collector"
     )
-    behind = server_info(SERVER_INFO, detector_version=DETECTOR_VERSION - 1)
-    assert "upgrade the server" in (checks_mismatch(behind) or "")
+    behind = server_info(SERVER_INFO, read_checks_version=READ_CHECKS_VERSION - 1)
+    assert checks_mismatch(behind) == (
+        "This collector runs newer detected-issue checks than the server knows (read checks: "
+        f"version {READ_CHECKS_VERSION - 1} on the server, {READ_CHECKS_VERSION} here): upgrade "
+        "the server, or it may reject issues it does not know."
+    )
+    both = server_info(
+        SERVER_INFO,
+        probe_checks_version=PROBE_CHECKS_VERSION + 1,
+        read_checks_version=READ_CHECKS_VERSION - 1,
+    )
+    assert "upgrade the collector" in (checks_mismatch(both) or "")
+    assert "upgrade the server" in (checks_mismatch(both) or "")
+    # Servers from before the split refuse the sets this collector sends.
+    older = server_summary(server_info(OLDER_SERVER_INFO))
+    assert older.startswith(
+        "The server is older than this collector's detected-issue checks and refuses the files "
+        "it saves: upgrade the server. Videx Server 0.19.0."
+    )
+    oldest = server_summary(server_info(OLDEST_SERVER_INFO))
+    assert "upgrade the server. The server does not report its version" in oldest
 
 
 def answering(status: int, body: object) -> httpx.Client:
@@ -145,9 +170,10 @@ def error(code: str) -> dict[str, object]:
     ("http", "state"),
     [
         (lambda: answering(200, SERVER_INFO), "connected"),
-        (lambda: answering(200, OLDER_SERVER_INFO), "connected"),
+        (lambda: answering(200, OLDER_SERVER_INFO), "mismatched"),
+        (lambda: answering(200, OLDEST_SERVER_INFO), "mismatched"),
         (lambda: answering(200, {**SERVER_INFO, "added_later": [1]}), "connected"),
-        (lambda: answering(200, {**SERVER_INFO, "detector_version": 999}), "mismatched"),
+        (lambda: answering(200, {**SERVER_INFO, "read_checks_version": 999}), "mismatched"),
         (lambda: answering(401, error("invalid_credentials")), "rejected"),
         (lambda: answering(500, error("internal_error")), "failing"),
         (lambda: answering(200, {"unexpected": True}), "failing"),
@@ -189,7 +215,7 @@ def test_main_window_shows_whether_the_server_is_reachable(
     assert "Checking" in window.connection_label.text()
     wait_until(lambda: window.connection is not None)
     assert "Connected" in window.connection_label.text()
-    assert "Videx Server 0.19.0. Server time" in window.connection_label.toolTip()
+    assert "Videx Server 0.20.0. Server time" in window.connection_label.toolTip()
     assert asked == ["http://videx.test/api/v1/server-info"]
     client = window.client()
     assert client is not None and client.batch_limit == 7  # The server's limit, unasked.
@@ -832,7 +858,8 @@ def summary(file_id: int, video_id: int | None, assessment: str) -> FileSummary:
             "derivation_type": None,
             "technical": UNKNOWN_TECHNICAL.model_dump(mode="json"),
             "flaws": None,
-            "detector_version": None,
+            "probe_checks": None,
+            "read_checks": None,
             "detections_complete": None,
             "detections": [],
         },

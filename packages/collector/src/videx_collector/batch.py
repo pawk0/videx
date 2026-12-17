@@ -75,7 +75,7 @@ class CollectJob:
     cache: HashCache | None = None
     verify: bool = False  # Read every file, even those the cache knows.
     read_again: frozenset[int] = frozenset()  # Indexes of files to read even if known.
-    # Read the known files last read under an older detector version, to run the checks that
+    # Read the known files last read under an older read version, to run the checks that
     # need a full read.
     read_outdated: bool = False
 
@@ -89,7 +89,7 @@ class CollectJob:
 
     def reads(self) -> list[bool]:
         """Whether each file is read: the cache does not know it unchanged, it must be read
-        anyway, or (with ``read_outdated``) its last read was under an older detector version."""
+        anyway, or (with ``read_outdated``) its last read was under an older read version."""
         cache = self.cache
         if cache is None:
             return [True] * len(self.paths)

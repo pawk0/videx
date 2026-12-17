@@ -4,12 +4,13 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import create_engine
 
 from videx_server.db.engine import Database
-from videx_server.db.migrate import upgrade
+from videx_server.db.migrate import alembic_config, upgrade
 from videx_server.db.models import Base
 
 
@@ -74,7 +75,7 @@ def test_adding_timestamp_gaps_keeps_stored_detections(tmp_path: Path) -> None:
             connection.execute("INSERT INTO file_detections VALUES (1, 'timestamp_gaps', '{}', 0)")
     database = Database(path)
     try:
-        upgrade(database)
+        upgrade(database, "0003")
     finally:
         database.dispose()
     with closing(sqlite3.connect(path)) as connection, connection:
@@ -99,7 +100,7 @@ def test_adding_the_segment_checks_keeps_stored_detections(tmp_path: Path) -> No
                 connection.execute("INSERT INTO file_detections VALUES (1, ?, '{}', 0)", (code,))
     database = Database(path)
     try:
-        upgrade(database)
+        upgrade(database, "0004")
     finally:
         database.dispose()
     with closing(sqlite3.connect(path)) as connection, connection:
@@ -111,3 +112,61 @@ def test_adding_the_segment_checks_keeps_stored_detections(tmp_path: Path) -> No
         (1, "missing_fragments", "{}", 0),
         (1, "timestamp_gaps", "{}", 1),
     ]
+
+
+def _downgrade(database: Database, revision: str) -> None:
+    config = alembic_config()
+    with database.write_engine.connect() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, revision)
+        connection.commit()
+
+
+def test_splitting_the_checks_version_keeps_each_set_for_both_groups(tmp_path: Path) -> None:
+    path = tmp_path / "catalog.sqlite3"
+    database = Database(path)
+    try:
+        upgrade(database, "0004")
+    finally:
+        database.dispose()
+    with closing(sqlite3.connect(path)) as connection, connection:
+        for file_id in (1, 2):
+            connection.execute(
+                "INSERT INTO files (id, assessment, revision) VALUES (?, 'unreviewed', 1)",
+                (file_id,),
+            )
+        connection.execute("INSERT INTO file_detection_sets VALUES (1, 7, 1)")
+        connection.execute("INSERT INTO file_detection_sets VALUES (2, 6, 0)")
+        connection.execute("INSERT INTO file_detections VALUES (1, 'audio_missing', '{}', 1)")
+        connection.execute("INSERT INTO file_detections VALUES (2, 'timestamp_gaps', '{}', 0)")
+    database = Database(path)
+    try:
+        upgrade(database)
+    finally:
+        database.dispose()
+    with closing(sqlite3.connect(path)) as connection, connection:
+        sets = connection.execute("SELECT * FROM file_detection_sets ORDER BY file_id").fetchall()
+        rows = connection.execute("SELECT * FROM file_detections ORDER BY file_id").fetchall()
+        with pytest.raises(sqlite3.IntegrityError):  # No group ran.
+            connection.execute("INSERT INTO file_detection_sets (file_id) VALUES (3)")
+        with pytest.raises(sqlite3.IntegrityError):  # A version without its completeness.
+            connection.execute(
+                "INSERT INTO file_detection_sets (file_id, probe_version) VALUES (3, 1)"
+            )
+        # One group that ran is enough; the file has detections from earlier.
+        connection.execute(
+            "UPDATE file_detection_sets SET probe_version = NULL,"
+            " probe_complete = NULL WHERE file_id = 2"
+        )
+    assert sets == [(1, 7, 1, 7, 1), (2, 6, 0, 6, 0)]
+    assert rows == [(1, "audio_missing", "{}", 1), (2, "timestamp_gaps", "{}", 0)]
+    database = Database(path)
+    try:
+        _downgrade(database, "0004")
+    finally:
+        database.dispose()
+    with closing(sqlite3.connect(path)) as connection:
+        sets = connection.execute("SELECT * FROM file_detection_sets ORDER BY file_id").fetchall()
+        rows = connection.execute("SELECT * FROM file_detections ORDER BY file_id").fetchall()
+    assert sets == [(1, 7, 1), (2, 6, 0)]
+    assert rows == [(1, "audio_missing", "{}", 1), (2, "timestamp_gaps", "{}", 0)]

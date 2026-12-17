@@ -2,7 +2,7 @@
 
 Status: agreed API contracts for the initial version; implemented as Pydantic models in `packages/contracts` and routes in `packages/server`. Section 12 points to the follow-on specifications written alongside the code.
 
-Last updated: 2026-12-08
+Last updated: 2026-12-16
 
 This document translates [DESIGN.md](DESIGN.md) and [SCHEMA.md](SCHEMA.md) into the initial collector/server contract and the application commands used by the browser catalog. DESIGN.md takes precedence on behavior. Database models remain private to the server; request and response models are separate Pydantic contracts.
 
@@ -31,7 +31,8 @@ Shared metadata shapes:
 | `Component` | `id`, `component_video_id`, `position`, `notes: string|null` |
 | `RenameEvent` | `event_id`, `file_id`, `previous_filename`, `new_filename`, `completed_at` |
 | `Warning` | `code: string`, `message: string`, `field: string|null` |
-| `DetectionSet` | `detector_version: integer`, `complete: boolean`, `items: DetectionInput[]` |
+| `ChecksRun` | `version: integer`, `complete: boolean` |
+| `DetectionSet` | `probe: ChecksRun|null`, `read: ChecksRun|null`, `items: DetectionInput[]` |
 | `DetectionInput` | `code: string`, `details: object` |
 | `Detection` | `code: string`, `details: object`, `dismissed: boolean` |
 
@@ -39,7 +40,7 @@ All fields in response objects are present. Technical metadata is nullable at th
 
 Container/codec strings are inspection identifiers, not filename labels or encoder claims. Initial codec identifiers used by naming are `av1`, `h264`, `hevc`, and `vp9`; other nonblank identifiers are retained without inventing a supported tag. Extraction mappings and duration precedence belong in the later collector extraction specification.
 
-Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionSet`. `detector_version` is a positive integer and `complete` says whether every check of that version ran. `items` has at most 32 entries, sorted by `code` in code-point order, without repeated codes; an empty list means the checks found nothing. A `code` is one of `zero_filled_blocks`, `truncated`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`, `audio_missing`, `audio_video_length_mismatch`, and `mixed_interlacing`; any other is rejected like any invalid value. `details` is a flat object of at most 16 keys, each a lowercase letter followed by at most 63 lowercase letters, digits, or underscores, each value a JSON integer, a boolean, or a string of at most 200 characters; no nested values, nulls, or floats. The codes and their details are specified with the collector's checks (section 12); `videx_contracts.detections` holds the list and the sentence for each code, shared by the collector and the server.
+Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionSet`. The collector's checks form two groups, each with its own version: the probe checks (`truncated`, `audio_missing`, `audio_video_length_mismatch`, `mixed_interlacing`), which run with media inspection, and the read checks (`zero_filled_blocks`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`), which need the whole file read. `probe` and `read` each give the version of that group that ran, a positive integer, and whether every check of it ran (`complete`); null, or omitted, means the group did not run and the set makes no claim about its codes. At least one group ran, and every item's code belongs to a group that ran. `items` has at most 32 entries, sorted by `code` in code-point order, without repeated codes; an empty list means the checks that ran found nothing. Sets with the single `detector_version` and `complete` of collectors up to 0.19.0 are rejected like any invalid value. A `code` is one of `zero_filled_blocks`, `truncated`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`, `audio_missing`, `audio_video_length_mismatch`, and `mixed_interlacing`; any other is rejected like any invalid value. `details` is a flat object of at most 16 keys, each a lowercase letter followed by at most 63 lowercase letters, digits, or underscores, each value a JSON integer, a boolean, or a string of at most 200 characters; no nested values, nulls, or floats. The codes and their details are specified with the collector's checks (section 12); `videx_contracts.detections` holds the list and the sentence for each code, shared by the collector and the server.
 
 ## 2. Authentication and browser boundary
 
@@ -52,13 +53,15 @@ Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionS
   "hash_algorithms": ["blake3"],
   "preview_ttl_seconds": 1800,
   "receipt_retention": "indefinite",
-  "server_version": "0.19.0",
-  "detector_version": 7,
-  "max_batch_items": 100
+  "server_version": "0.20.0",
+  "detector_version": 8,
+  "max_batch_items": 100,
+  "probe_checks_version": 7,
+  "read_checks_version": 7
 }
 ```
 
-`server_version` is the installed server's release, for display. `detector_version` is the version of the collector's detected-issue checks this server expects (section 1); a collector whose own version differs warns that one of the two needs upgrading. `max_batch_items` is the most items a batch request may hold; a client sends no more than the smaller of this and its own limit. Servers up to 0.18.0 leave out these three fields; clients treat them as unknown.
+`server_version` is the installed server's release, for display. `probe_checks_version` and `read_checks_version` are the versions of the two groups of the collector's detected-issue checks this server expects (section 1); a collector whose own versions differ warns that one of the two needs upgrading, and one talking to a server that leaves them out (up to 0.19.0) warns that the server refuses what it saves. `detector_version` is always 8: collectors up to 0.19.0 had one version for all checks, never 8, so they warn that they need upgrading; they cannot read this server's file records. `max_batch_items` is the most items a batch request may hold; a client sends no more than the smaller of this and its own limit. Servers up to 0.18.0 leave out `server_version`, `detector_version`, and `max_batch_items`, and servers up to 0.19.0 the checks versions; clients treat them as unknown.
 
 Clients must ignore fields of this response they do not know, even where they reject unknown fields elsewhere: it is the first answer a client reads, so a newer server must not make an older client think it is broken.
 
@@ -137,7 +140,7 @@ Resource shapes:
 - `VideoSummary`: `id`, `revision`, `name`, `clip_classification`, `source_video_id`.
 - `Video`: all summary fields plus `notes`, `components: Component[]` in position order. File variants are retrieved through `/files?video_id=…`.
 - `VideoReference`: `kind: assigned_file|clip_source|component`, `owner_id`, `occurrence_id: integer|null` (only component references have an occurrence ID).
-- `FileSummary`: `id`, `revision`, `video_id`, `fingerprint: PartialFingerprint`, `is_provisional`, `assessment`, `derivation_type`, `technical`, `flaws`, `detector_version: integer|null`, `detections_complete: boolean|null`, `detections: Detection[]`. The two set fields are null together, when no set was ever recorded. `detections` is sorted by code and includes dismissed ones.
+- `FileSummary`: `id`, `revision`, `video_id`, `fingerprint: PartialFingerprint`, `is_provisional`, `assessment`, `derivation_type`, `technical`, `flaws`, `probe_checks: ChecksRun|null`, `read_checks: ChecksRun|null`, `detections_complete: boolean|null`, `detections: Detection[]`. `probe_checks` and `read_checks` are the last run stored for each group of checks, null while that group never ran; `detections_complete` says whether both groups ran every check. The three are null together when no set was ever recorded. `detections` is sorted by code and includes dismissed ones.
 - `File`: all summary fields plus `notes`, `parent_file_ids: integer[]`, `filenames: string[]`, `origins: OriginAssociation[]`. Rename history and children are separate reads. Parent details/origins remain explicitly those of the parent.
 
 A batch identification answers each item exactly as `POST /identifications` would, from one read of the catalog; the server looks up the exact matches of the whole batch together. An invalid item rejects the whole request with 422.
@@ -239,8 +242,8 @@ Collection saves each selected local file as its own command. A later failure do
     "bitrate_bps": null
   },
   "detections": {
-    "detector_version": 1,
-    "complete": true,
+    "probe": {"version": 7, "complete": true},
+    "read": {"version": 7, "complete": true},
     "items": [
       {"code": "zero_filled_blocks", "details": {"blocks": 48, "first_offset": 734003200}}
     ]
@@ -256,7 +259,7 @@ Without a token, the server finds or inserts the complete fingerprint, adds the 
 
 Unknown extracted values never clear known values. For `primary_video`, compatible non-null values may fill missing fields only when none of its supplied known values conflicts. Any conflict in that group requires review of the entire group; do not assemble metadata from conflicting stream selections. Differences in other known metadata or origin details also require review. Return `409 collection_review_required` with conflict descriptions and save nothing, including no filename or origin additions.
 
-`detections` is an optional `DetectionSet`, null by default: null means the collector makes no claim, and the stored set stays. A supplied set is applied in the same transaction by the replacement rule in DESIGN.md ([Detected issues](DESIGN.md#detected-issues)), which looks only at `detector_version` and `complete`. A file with no set takes it. A complete stored set is replaced only by a complete set with a higher version; an incomplete stored set is replaced by any complete set, or by an incomplete set with a higher version. Any other incoming set is ignored, without an error or warning. A replacement keeps `dismissed` for codes in both sets. Detected issues never produce conflicts or `collection_review_required`, and a save refused for any reason stores none of them. A changed set increments the file revision. Collection previews include the resulting set in the proposed file, and reviewed commits and merges that include a collection apply it by the same rule.
+`detections` is an optional `DetectionSet`, null by default: null means the collector makes no claim, and the stored set stays. A supplied set is applied in the same transaction by the replacement rule in DESIGN.md ([Detected issues](DESIGN.md#detected-issues)), group by group, looking only at each group's `version` and `complete`. A group the set does not report keeps its stored run and codes. A group that never ran takes the incoming run. A complete stored run is replaced only by a complete run with a higher version; an incomplete stored run is replaced by any complete run, or by an incomplete run with a higher version. A replaced group's codes are replaced with the incoming ones of that group; any other incoming run is ignored with its codes, without an error or warning. A replacement keeps `dismissed` for codes in both runs. Detected issues never produce conflicts or `collection_review_required`, and a save refused for any reason stores none of them. A changed set increments the file revision. Collection previews include the resulting set in the proposed file, and reviewed commits and merges that include a collection apply it by the same rule.
 
 `POST /collection-batches` takes `{items}`: 1–100 `/collections` bodies, each with its own distinct `operation_id`, and an optional `preview_token` like a single save. It is transport only: the batch has no operation ID or receipt of its own and returns no `Idempotency-Replayed` header. The server processes the items in order in one `BEGIN IMMEDIATE` transaction, each exactly as `POST /collections` would but in its own savepoint and under its own receipt (`collection.save.v1`, the same kind and digest as a single save). An item refused with an error (for example `collection_review_required`, `merge_required`, or an expired or stale preview) is rolled back to its savepoint, saves nothing, and does not stop the others; the items that succeed commit together. An unexpected server failure rolls back the whole transaction, and the server then saves the items again one transaction each, so the failure is reported only for the items it affects and the others are still saved. If the write transaction cannot start because the database is busy, the whole request returns `503 server_busy` and nothing is saved. The 200 response is `{items}`, one entry per item in order:
 
@@ -518,7 +521,7 @@ Implementation should validate these behaviors with shared request/response fixt
 10. Platform-invalid/occupied destinations and local snapshot changes produce no successful event. The server never receives paths or retained filesystem snapshots.
 11. Edits on one file cannot affect another file's origin labels/notes. Correction into an existing association unions only confirmed names and retains the earlier association date.
 12. Browser mutations reject missing/invalid CSRF, sessions expire without renewal, logout revokes immediately, and API-key rotation invalidates sessions across restarts. Collector authentication remains independent of browser sessions.
-13. A complete detected-issue set is never replaced by an incomplete set or by one with the same or a lower detector version; a newer complete set replaces it and keeps dismissals for codes in both. Detected issues never cause `collection_review_required`, and a refused save stores none of them.
+13. Each group of a detected-issue set is replaced on its own: a complete run is never replaced by an incomplete run or by one with the same or a lower version; a newer complete run replaces it, with its group's codes, and keeps dismissals for codes in both. A group a collection did not run keeps its codes. Detected issues never cause `collection_review_required`, and a refused save stores none of them.
 14. A collection without `detections` leaves the stored set unchanged. A code outside the list is rejected with 422, and nothing of that save is stored.
 
 ## 12. Follow-on specifications
@@ -528,7 +531,7 @@ The routes, payloads, token format, retry behavior, and confirmation boundaries 
 The following are deliberately left to specifications written alongside the relevant implementation work, not prerequisites for starting it:
 
 - Collector metadata extraction: inspection-tool field mapping, duration precedence, and unusual rotation handling. Written in the `videx_collector.inspection` module docstring (ffprobe).
-- Detected-issue checks: the initial codes and their `details` keys, thresholds such as the zero-filled block size, the ffprobe fields each check reads, and the current detector version (`DETECTOR_VERSION` in `videx_contracts.detections`). Written in the `videx_collector.detection` module docstring, next to the checks.
+- Detected-issue checks: the initial codes and their `details` keys, thresholds such as the zero-filled block size, the ffprobe fields each check reads, and the current version of each group of checks (`PROBE_CHECKS_VERSION` and `READ_CHECKS_VERSION` in `videx_contracts.detections`). Written in the docstrings of `videx_collector.detection.probe` and `videx_collector.detection.read`, next to the checks of each group, with an overview in `videx_collector.detection`.
 - Filename parsing: recognizing existing identity, resolution, codec, `[vertical]`, and `[clip]` tags and isolating the original descriptive name. Implemented in `videx_contracts.tags` (identity tags) and `videx_server.naming.engine` (descriptive tags).
 - Suggestion ranking and thresholds, refined using real filenames and metadata. The current ranking (normalized-name similarity weighted by word rarity, sequence-number conflicts, graded duration, resolution and codec, provisional hash and size) is described and implemented in `videx_server.services.matching`; labelled name cases are in `fixtures/filenames/matching.json`.
 - Browser screens and filters. First version: videos and clips without a source; one file list whose filters combine (video, assessment, provisional or complete fingerprint, detected issue, filename search), with the overview's attention counts linking to its filters.

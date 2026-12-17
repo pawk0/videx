@@ -22,7 +22,7 @@ from videx_contracts.common import (
     TechnicalMetadata,
     Timestamp,
 )
-from videx_contracts.detections import Detection
+from videx_contracts.detections import ChecksRun, Detection
 
 
 class ServerInfo(Contract):
@@ -38,8 +38,13 @@ class ServerInfo(Contract):
     receipt_retention: Literal["indefinite"]
     # Added after 0.18.0; None when an older server leaves them out.
     server_version: str | None = None
-    detector_version: PositiveInt | None = None
     max_batch_items: PositiveInt | None = None
+    # Added after 0.19.0, with the checks split in two groups; None from an older server.
+    probe_checks_version: PositiveInt | None = None
+    read_checks_version: PositiveInt | None = None
+    # The one version of the checks before the split. Servers since report 8, which no
+    # collector up to 0.19.0 runs, so those ask to be upgraded; newer collectors ignore it.
+    detector_version: PositiveInt | None = None
 
 
 class Page[T](Contract):
@@ -79,9 +84,12 @@ class FileSummary(Contract):
     derivation_type: DerivationType | None
     technical: TechnicalMetadata
     flaws: str | None
-    # The stored detected-issue set (docs/DESIGN.md "Detected issues"): both None when no set
-    # was ever recorded. Detections are sorted by code and include dismissed ones.
-    detector_version: PositiveInt | None
+    # The stored detected-issue set (docs/DESIGN.md "Detected issues"): the last run of each
+    # group of checks (None while that group never ran), and whether both groups ran every
+    # check; all three None when no set was ever recorded. Detections are sorted by code and
+    # include dismissed ones.
+    probe_checks: ChecksRun | None
+    read_checks: ChecksRun | None
     detections_complete: bool | None
     detections: list[Detection]
 

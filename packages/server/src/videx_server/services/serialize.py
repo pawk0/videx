@@ -19,7 +19,7 @@ from videx_contracts.common import (
     ScanType,
     TechnicalMetadata,
 )
-from videx_contracts.detections import Detection, DetectionCode
+from videx_contracts.detections import ChecksRun, Detection, DetectionCode
 from videx_server.db import models as m
 from videx_server.services import queries as q
 
@@ -44,6 +44,18 @@ def technical_of(file: m.File) -> TechnicalMetadata:
         ),
         bitrate_bps=file.bitrate_bps,
     )
+
+
+def checks_run(version: int | None, complete: bool | None) -> ChecksRun | None:
+    """A group's stored run of checks, from its two columns; None while the group never ran."""
+    if version is None or complete is None:
+        return None
+    return ChecksRun(version=version, complete=complete)
+
+
+def detections_complete(probe: ChecksRun | None, read: ChecksRun | None) -> bool:
+    """Whether both groups of checks ran, every check of them."""
+    return all(run is not None and run.complete for run in (probe, read))
 
 
 def detections_of(file: m.File) -> list[Detection]:
@@ -88,6 +100,9 @@ def video_detail(session: Session, video: m.Video) -> r.Video:
 
 
 def file_summary(file: m.File) -> r.FileSummary:
+    stored = file.detection_set
+    probe = None if stored is None else checks_run(stored.probe_version, stored.probe_complete)
+    read = None if stored is None else checks_run(stored.read_version, stored.read_complete)
     return r.FileSummary.model_construct(
         id=file.id,
         revision=file.revision,
@@ -98,10 +113,9 @@ def file_summary(file: m.File) -> r.FileSummary:
         derivation_type=cast(DerivationType | None, file.derivation_type),
         technical=technical_of(file),
         flaws=file.flaws,
-        detector_version=None
-        if file.detection_set is None
-        else file.detection_set.detector_version,
-        detections_complete=None if file.detection_set is None else file.detection_set.complete,
+        probe_checks=probe,
+        read_checks=read,
+        detections_complete=None if stored is None else detections_complete(probe, read),
         detections=detections_of(file),
     )
 

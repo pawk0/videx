@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 from server_helpers import Api, error_code
 from videx_contracts.api.resources import ServerInfo
 from videx_contracts.common import MAX_BATCH_ITEMS
-from videx_contracts.detections import DETECTOR_VERSION
+from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
 from videx_server.version import server_version
 
 
@@ -24,7 +24,10 @@ def test_server_info_requires_api_key(client: TestClient, api: Api) -> None:
     assert info["server_time"] == "2026-11-14T12:00:00.000000Z"
     assert info["preview_ttl_seconds"] == 1800
     assert info["server_version"] == server_version()
-    assert info["detector_version"] == DETECTOR_VERSION
+    assert info["probe_checks_version"] == PROBE_CHECKS_VERSION
+    assert info["read_checks_version"] == READ_CHECKS_VERSION
+    # For collectors up to 0.19.0, which then ask to be upgraded.
+    assert info["detector_version"] == 8
     assert info["max_batch_items"] == MAX_BATCH_ITEMS
     assert (
         ServerInfo.model_validate(info, strict=False).model_dump(mode="json") == info

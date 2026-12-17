@@ -272,7 +272,8 @@ def with_origin(item: dict[str, Any], url: str = "https://example.com/release") 
 def test_collection_batch_reads_known_files_in_a_fixed_number_of_queries(
     api: Api, services: Services
 ) -> None:
-    detections = {"detector_version": 1, "complete": True, "items": [{"code": "audio_missing"}]}
+    run = {"version": 1, "complete": True}
+    detections = {"probe": run, "read": run, "items": [{"code": "audio_missing"}]}
     known = [
         with_origin(
             save(
