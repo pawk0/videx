@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, origin_list, picker, queue_fields with context %}
+{% from "macros.html" import hidden, origin_list, origin_warnings, picker, queue_fields with context %}
 {% set pv = file.technical.primary_video %}
 {% block title %}File #{{ file.id }}{% endblock %}
 {% block content %}
@@ -18,6 +18,7 @@
   <p class="muted">{{ file.technical.duration_us | duration }}{% if pv.width %} · {{ pv.width }}×{{ pv.height }}{% endif %} · {{ file.fingerprint.byte_size | size }}</p>
 </div>
 {% endif %}
+{% if flagged %}<div class="origin-warnings">{{ origin_warnings(flagged) }}</div>{% endif %}
 
 {% if position %}
 <nav class="queue panel" aria-label="Unidentified files, one by one">
@@ -192,6 +193,7 @@
 </details>
 
 <h2>Origins</h2>
+{{ origin_warnings(flagged) }}
 {{ origin_list(file.id, file.revision, file.origins, user, all_filenames=file.filenames) }}
 <details class="panel">
   <summary>Attach origin</summary>

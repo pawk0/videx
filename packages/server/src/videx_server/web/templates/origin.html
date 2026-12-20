@@ -1,9 +1,22 @@
 {% extends "base.html" %}
+{% from "macros.html" import hidden with context %}
 {% block title %}Origin {{ origin.kind }}{% endblock %}
 {% block content %}
 <h1><span class="muted">{{ origin.kind }}</span> <span class="wrap">{{ origin.value }}</span></h1>
 {% if origin.kind == "url" %}<p><a href="{{ origin.value }}" rel="noreferrer noopener" target="_blank">Open link ↗</a></p>{% endif %}
 <p class="muted">Labels, notes, and names belong to each file's association; edit them on the file page.</p>
+
+<section class="panel" id="warning">
+  <h2>Warning</h2>
+  {% if warning %}<p class="warn notes">⚠ {{ warning.warning }}</p><p class="muted small">Set {{ warning.updated_at | ts }}.</p>{% else %}<p class="muted">None.</p>{% endif %}
+  <form method="post" action="/origins/{{ origin.id }}/warning" class="grid">
+    {{ hidden(user) }}
+    <input type="hidden" name="expected" value="{{ warning.warning if warning else '' }}">
+    <label class="full">{{ "Change the warning" if warning else "Warn about this origin" }} <textarea name="warning" rows="2" placeholder="Such as: poor encodes, a watermark in the corner, audio out of sync">{{ warning.warning if warning else "" }}</textarea></label>
+    <p class="full muted small">Something this origin's files tend to have. It is shown with every file from it, on the file page and when comparing a video's files, and decides nothing. Leave it empty to remove the warning.</p>
+    <button type="submit">Save warning</button>
+  </form>
+</section>
 
 <h2>Files from this origin</h2>
 <table>

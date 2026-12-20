@@ -36,6 +36,7 @@ from videx_server.db.models import (
     FileOrigin,
     FileOriginFilename,
     Origin,
+    OriginWarning,
     Video,
 )
 from videx_server.errors import not_found
@@ -626,6 +627,7 @@ class OriginRow:
     file_count: int
     assessments: dict[str, int]
     last_added: datetime | None
+    warning: str | None
 
 
 def browse_origins(
@@ -635,7 +637,10 @@ def browse_origins(
     text: str | None = None,
     kind: str | None = None,
     assessment: str | None = None,
+    warned: bool = False,
 ) -> BrowsePage[OriginRow]:
+    """Origins matching every filter given; ``text`` searches values, labels, and warnings,
+    and ``warned`` keeps only origins with a warning."""
     stmt = select(Origin)
     if text:
         stmt = stmt.where(
@@ -645,8 +650,14 @@ def browse_origins(
                     FileOrigin.origin_id == Origin.id,
                     FileOrigin.label.contains(text, autoescape=True),
                 ),
+                exists().where(
+                    OriginWarning.origin_id == Origin.id,
+                    OriginWarning.warning.contains(text, autoescape=True),
+                ),
             )
         )
+    if warned:
+        stmt = stmt.where(exists().where(OriginWarning.origin_id == Origin.id))
     if kind:
         stmt = stmt.where(Origin.kind == kind)
     if assessment:
@@ -666,7 +677,15 @@ def _origin_rows(session: Session, origins: list[Origin]) -> list[OriginRow]:
     counts: dict[int, dict[str, int]] = {i: {} for i in ids}
     labels: dict[int, list[str]] = {i: [] for i in ids}
     added: dict[int, datetime | None] = dict.fromkeys(ids)
+    warnings: dict[int, str] = {}
     if ids:
+        warnings = dict(
+            session.execute(
+                select(OriginWarning.origin_id, OriginWarning.warning).where(
+                    OriginWarning.origin_id.in_(ids)
+                )
+            ).all()
+        )
         grouped = (
             select(FileOrigin.origin_id, File.assessment, func.count(File.id))
             .join(File, File.id == FileOrigin.file_id)
@@ -693,6 +712,7 @@ def _origin_rows(session: Session, origins: list[Origin]) -> list[OriginRow]:
             file_count=sum(counts[o.id].values()),
             assessments={a: counts[o.id][a] for a in ASSESSMENTS if a in counts[o.id]},
             last_added=added[o.id],
+            warning=warnings.get(o.id),
         )
         for o in origins
     ]
@@ -711,10 +731,14 @@ class OriginUse:
     names_here: list[str]
 
 
-def origin_detail(session: Session, origin_id: int) -> tuple[Origin, list[OriginUse]]:
+def origin_detail(
+    session: Session, origin_id: int
+) -> tuple[Origin, OriginWarning | None, list[OriginUse]]:
+    """An origin, its warning if it has one, and the files from it, latest first."""
     origin = session.get(Origin, origin_id)
     if origin is None:
         raise not_found("origin", origin_id)
+    warning = session.get(OriginWarning, origin_id)
     stmt = (
         select(FileOrigin, File)
         .join(File, File.id == FileOrigin.file_id)
@@ -744,7 +768,7 @@ def origin_detail(session: Session, origin_id: int) -> tuple[Origin, list[Origin
         )
         for association, file in rows
     ]
-    return origin, uses
+    return origin, warning, uses
 
 
 @dataclass(frozen=True, slots=True)

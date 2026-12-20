@@ -194,6 +194,15 @@ Recording and retry behavior follows [Atomicity and connection failures](#atomic
 
 A shared video assignment never establishes an origin for a file.
 
+### Origin warnings
+
+Some origins have a recurring problem: a site known for poor encodes, a release group that burns a watermark into the picture, a source whose audio is often out of sync. An origin can carry one warning, a short text that belongs to the origin itself rather than to any file's association with it, so it is shown with every file from that origin, past and future. It is set, changed, or cleared on the origin's page; a blank warning is no warning.
+
+- **Where it shows.** On a file's page, above the identification panel and again with its origins, so it is seen while reviewing the file; in the files table of a video's page; and in the Compare panel, in an "Origin warnings" row that appears only when a compared file has a warned origin. Each warning names its origin, a website by its name and a link or magnet by the file's label for it when there is one, and links to the origin's page. The Origins list shows each warning, finds origins by their warning's text, and can list only origins with a warning.
+- **It decides nothing.** Like the [Compare panel's checks](#comparing-local-copies), a warning changes no assessment and is not copied into a file's flaws; what a file actually has is still recorded in its flaws.
+- **Exact origins only.** A warning applies to the one locator it is set on. A warning on the website name `Example` does not apply to files whose origin is a link on that site, since origins of different kinds are never inferred to be the same.
+- **Edits.** Saving checks that the warning is still the one the page showed; when it was changed meanwhile, the save is refused, and reloading the page shows the current warning. Origins have no revision, so this check stands in for one.
+
 ### File ancestry
 
 A file's parent links record the exact input files used to produce it. Record one derivation type on the output file, not on each parent link. This describes work done outside Videx, not an encoding or editing feature of the application.
@@ -509,6 +518,7 @@ Choosing between versions of a video often means watching them side by side. Vid
 - **Codec check.** Likewise, the Compare panel flags an unreviewed file whose video codec matches none of the files it is compared with, naming the codec each of them uses. A different codec means a separate encode rather than a remux, so bitrate and size (the ▲ marks) say little about relative quality; judge by eye. Codecs are compared case-insensitively, files without a known codec are not judged, and the flag decides nothing.
 - **Scan check.** The same goes for scan type: an unreviewed file that is interlaced where every file it is compared with is progressive, or the other way round, is flagged with what each of them is. One copy may have been deinterlaced or come from a different source, so motion is worth watching side by side. Files with an unknown scan type are not judged, and the flag decides nothing.
 - **Detected issues.** Each listed file shows its [detected issues](#detected-issues) that are not dismissed, so a truncated or silent copy stands out before anyone watches it. They decide nothing either.
+- **Origin warnings.** Each listed file shows the [warnings](#origin-warnings) set on its origins, accepted files included, since a warning says something about the file on its own rather than against the others. They decide nothing either.
 
 Paths are not stored, so each request from the catalog looks for the two local copies again:
 

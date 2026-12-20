@@ -259,6 +259,21 @@ class Origin(Base):
     value: Mapped[str] = mapped_column(Text)
 
 
+class OriginWarning(Base):
+    """A warning that applies to every file from an origin, such as a site known for poor
+    encodes or watermarks (docs/DESIGN.md "Origin warnings"). Kept apart from ``origins`` so
+    the locator row stays immutable."""
+
+    __tablename__ = "origin_warnings"
+    __table_args__ = (CheckConstraint("length(trim(warning)) > 0", name="warning_nonblank"),)
+
+    origin_id: Mapped[int] = mapped_column(
+        ForeignKey("origins.id", ondelete="CASCADE"), primary_key=True
+    )
+    warning: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(UtcMicros)
+
+
 class FileOrigin(Base):
     __tablename__ = "file_origins"
     __table_args__ = (Index("ix_file_origins_origin_id", "origin_id"),)

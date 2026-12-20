@@ -6,6 +6,9 @@
 {% macro issue_list(f) -%}
 {% for d in f.detections | display_order if not d.dismissed %}<div class="warn small" title="Detected by the collector in this file's bytes">⚠ {{ d | issue }}</div>{% endfor %}
 {%- endmacro %}
+{% macro origin_warnings(flagged) -%}
+{% for o in flagged %}<div class="warn small" title="A warning set on this origin; it is shown with every file from it">⚠ <a href="/origins/{{ o.origin_id }}" class="wrap">{{ o.name }}</a>: {{ o.warning }}</div>{% endfor %}
+{%- endmacro %}
 {% macro queue_fields(queue) -%}
 {% if queue %}{% for k, v in queue.items() if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}{% endif %}
 {%- endmacro %}

@@ -5,7 +5,7 @@
 <h1>Origins</h1>
 <p class="muted">Where files came from. Search a link, magnet, site name, or label to see whether a release was already checked, and what was decided about it.</p>
 <form method="get" action="/origins" class="filters">
-  <input type="search" name="q" value="{{ q or '' }}" placeholder="Search links, names, labels" aria-label="Search origins">
+  <input type="search" name="q" value="{{ q or '' }}" placeholder="Search links, names, labels, warnings" aria-label="Search origins">
   <select name="kind" aria-label="Kind">
     <option value="">Any kind</option>
     {% for k in ORIGIN_KINDS %}<option value="{{ k }}" {% if k == kind %}selected{% endif %}>{{ k }}</option>{% endfor %}
@@ -14,6 +14,7 @@
     <option value="">Any files</option>
     {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == assessment %}selected{% endif %}>Has {{ a | replace("_", " ") }} files</option>{% endfor %}
   </select>
+  <label class="check"><input type="checkbox" name="warned" value="1"{% if warned %} checked{% endif %}> With a warning</label>
   {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
   {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
   {{ per_page_select(listing) }}
@@ -27,7 +28,7 @@
   {% for o in page.items %}
   <tr>
     <td>{{ o.kind }}</td>
-    <td class="wrap"><a href="/origins/{{ o.id }}">{{ o.value }}</a></td>
+    <td class="wrap"><a href="/origins/{{ o.id }}">{{ o.value }}</a>{% if o.warning %}<div class="warn small">⚠ {{ o.warning }}</div>{% endif %}</td>
     <td class="wrap">{{ o.labels | join(", ") }}</td>
     <td>{{ o.file_count }}</td>
     <td>{{ assessment_summary(o.assessments) }}</td>
