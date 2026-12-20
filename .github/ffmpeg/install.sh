@@ -56,7 +56,8 @@ fi
 package=micromamba-$micromamba_version-$micromamba_build.tar.bz2
 curl -fsSL --retry 3 -o "$work/$package" "https://conda.anaconda.org/conda-forge/$platform/$package"
 echo "$package_sha256  $work/$package" | sha256sum --check --quiet
-tar -xjf "$work/$package" -C "$work" "$member"
+# From inside the work folder: GNU tar (Git Bash) reads D:/a/b as a remote host D and path a/b.
+(cd "$work" && tar -xjf "$package" "$member")
 micromamba=$work/$member
 echo "$sha256  $micromamba" | sha256sum --check --quiet
 chmod +x "$micromamba"
