@@ -24,13 +24,25 @@ case $which in
   *) echo "unknown release '$which'; use newest, oldest or latest" >&2; exit 2 ;;
 esac
 
-# micromamba installs the package and its libraries; one static binary, checked against these
-# sums (from the release's .sha256 files). Raise the version and both sums together.
-micromamba_version=2.10.0-0
+# micromamba installs the package and its libraries: one static binary, taken from conda-forge's
+# own micromamba package, which conda-forge never replaces once published. (The same binary is
+# also attached to the mamba-org/micromamba-releases GitHub release, but that release's assets can
+# be re-uploaded: in December 2026 its linux-64 one was swapped for a binary that differs from
+# conda-forge's build, and the pin below stopped matching.) Two checks: the package against its
+# sha256 in conda-forge's repodata.json, and the binary inside against the sum the release's
+# .sha256 file gave before the swap.
+# Raise the version and all four sums together.
+micromamba_version=2.10.0
+micromamba_build=0
 case $(uname -s) in
-  Linux) platform=linux-64 sha256=701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd ;;
+  Linux)
+    platform=linux-64 member=bin/micromamba
+    package_sha256=9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b
+    sha256=701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd ;;
   MINGW* | MSYS* | CYGWIN*)
-    platform=win-64 sha256=f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a ;;
+    platform=win-64 member=Library/bin/micromamba.exe
+    package_sha256=6283f25f8142606d86e81a43c7103b5d4f1d5c2027e3f9d7326eff23b33930d8
+    sha256=f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a ;;
   *) echo "no FFmpeg install for $(uname -s); see .github/ffmpeg/install.sh" >&2; exit 1 ;;
 esac
 
@@ -41,10 +53,11 @@ if [ "$platform" = win-64 ]; then
   prefix=$(cygpath --mixed "$prefix")
   work=$(cygpath --mixed "$work")
 fi
-micromamba=$work/micromamba
-[ "$platform" = win-64 ] && micromamba=$micromamba.exe
-release=https://github.com/mamba-org/micromamba-releases/releases/download/$micromamba_version
-curl -fsSL --retry 3 -o "$micromamba" "$release/micromamba-$platform"
+package=micromamba-$micromamba_version-$micromamba_build.tar.bz2
+curl -fsSL --retry 3 -o "$work/$package" "https://conda.anaconda.org/conda-forge/$platform/$package"
+echo "$package_sha256  $work/$package" | sha256sum --check --quiet
+tar -xjf "$work/$package" -C "$work" "$member"
+micromamba=$work/$member
 echo "$sha256  $micromamba" | sha256sum --check --quiet
 chmod +x "$micromamba"
 
