@@ -1,6 +1,8 @@
-"""Origin associations on files (docs/API.md section 5 "Origin associations").
+"""Origin associations on files (docs/API.md section 5 "Origin associations"), and the
+warnings set on origins themselves (docs/DESIGN.md "Origin warnings").
 
-Locators are shared and immutable; label, notes, and date belong to each association.
+Locators are shared and immutable; label, notes, and date belong to each association. A
+warning belongs to the locator, so it is shown with every file from that origin.
 """
 
 from datetime import datetime
@@ -9,6 +11,7 @@ from pydantic import JsonValue
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from videx_contracts.api import commands as c
 from videx_contracts.api.commands import (
     FileOriginAttach,
     OriginCorrect,
@@ -17,15 +20,16 @@ from videx_contracts.api.commands import (
     OriginRemove,
     OriginResult,
 )
-from videx_contracts.common import OriginInput
+from videx_contracts.common import Contract, Id, OriginInput, Text
 from videx_server.db.models import (
     File,
     FileFilename,
     FileOrigin,
     FileOriginFilename,
     Origin,
+    OriginWarning,
 )
-from videx_server.errors import ApiError, invalid_state, not_found
+from videx_server.errors import ApiError, conflict, invalid_state, not_found
 from videx_server.services import queries as q
 from videx_server.services.context import bump
 
@@ -250,3 +254,51 @@ def change_filenames(
     if changed:
         bump(session, record)
     return _result(record, origin_id)
+
+
+# ---------------------------------------------------------------- origin warnings
+
+
+class OriginWarningEdit(c.Mutation):
+    """Set, change, or clear (``None`` or blank) the warning on one origin.
+
+    ``expected`` is the warning as the page showed it, so a change made meanwhile from another
+    page is not overwritten unseen. Origins carry no revision of their own."""
+
+    warning: Text | None
+    expected: Text | None
+
+
+class OriginWarningResult(Contract):
+    origin_id: Id
+    warning: str | None
+
+
+def _cleaned(text: str | None) -> str | None:
+    """Surrounding whitespace dropped; a blank warning is no warning."""
+    return (text or "").strip() or None
+
+
+def set_warning(
+    session: Session, origin_id: int, command: OriginWarningEdit, now: datetime
+) -> OriginWarningResult:
+    if session.get(Origin, origin_id) is None:
+        raise not_found("origin", origin_id)
+    current = session.get(OriginWarning, origin_id)
+    shown = None if current is None else current.warning
+    if _cleaned(command.expected) != shown:
+        raise conflict(
+            "origin_warning_conflict",
+            "The origin's warning changed after it was loaded.",
+            {"origin_id": origin_id, "current": shown},
+        )
+    wanted = _cleaned(command.warning)
+    if wanted is None:
+        if current is not None:
+            session.delete(current)
+    elif current is None:
+        session.add(OriginWarning(origin_id=origin_id, warning=wanted, updated_at=now))
+    elif current.warning != wanted:
+        current.warning, current.updated_at = wanted, now
+    session.flush()
+    return OriginWarningResult(origin_id=origin_id, warning=wanted)

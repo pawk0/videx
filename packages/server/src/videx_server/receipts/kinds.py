@@ -30,3 +30,5 @@ WEB_ASSIGN_NEW_VIDEO = "web.file.assign_new_video.v1"
 WEB_FILES_BULK = "web.files.bulk.v1"
 WEB_KEEP_ONE = "web.video.keep_one.v1"
 WEB_ASSIGN_DECIDE = "web.file.assign_decide.v1"
+# Browser-only: the warning shown with every file from an origin (services/origins.py).
+WEB_ORIGIN_WARNING = "web.origin.warning.v1"

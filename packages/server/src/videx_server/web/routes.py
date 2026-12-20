@@ -817,6 +817,8 @@ async def video_page(request: Request, video_id: int) -> Response:
             "names": names,
             "source": source,
             "files": video_files,
+            # Warnings set on the files' origins (docs/DESIGN.md "Origin warnings").
+            "flagged": q.origin_warnings_of_files(session, (f.id for f in video_files)),
             "compare": _comparison(session, video_files),
             "references": refs.items,
             "ref_names": ref_names,
@@ -1274,6 +1276,7 @@ async def file_page(request: Request, file_id: int) -> Response:
             "siblings": [s.file_summary(f) for f in siblings],
             "sibling_names": q.first_filenames(session, (f.id for f in siblings)),
             "events": [s.rename_event(e) for e in q.rename_events_of(session, file_id)],
+            "flagged": q.origin_warnings_of_files(session, [file_id])[file_id],
         }
 
     context = await read(request, load)
@@ -1687,6 +1690,7 @@ async def origins_page(request: Request) -> Response:
     assessment = params.get("assessment") or None
     if assessment not in (None, *ASSESSMENTS):
         assessment = None
+    warned = params.get("warned") == "1"
     listing = browse.Listing.parse(
         browse.ORIGIN_SORTS,
         params.get("sort"),
@@ -1697,10 +1701,15 @@ async def origins_page(request: Request) -> Response:
     result = await read(
         request,
         lambda session: browse.browse_origins(
-            session, listing, text=text, kind=kind, assessment=assessment
+            session, listing, text=text, kind=kind, assessment=assessment, warned=warned
         ),
     )
-    filters: dict[str, object] = {"q": text, "kind": kind, "assessment": assessment}
+    filters: dict[str, object] = {
+        "q": text,
+        "kind": kind,
+        "assessment": assessment,
+        "warned": "1" if warned else None,
+    }
     return render(
         request,
         "origins.html",
@@ -1712,6 +1721,7 @@ async def origins_page(request: Request) -> Response:
             "q": text,
             "kind": kind,
             "assessment": assessment,
+            "warned": warned,
         },
     )
 
@@ -1719,8 +1729,35 @@ async def origins_page(request: Request) -> Response:
 @router.get("/origins/{origin_id}")
 async def origin_page(request: Request, origin_id: int) -> Response:
     user = await run_in_threadpool(require_user, request)
-    origin, uses = await read(request, lambda session: browse.origin_detail(session, origin_id))
-    return render(request, "origin.html", user, {"origin": origin, "uses": uses})
+    origin, warning, uses = await read(
+        request, lambda session: browse.origin_detail(session, origin_id)
+    )
+    return render(
+        request, "origin.html", user, {"origin": origin, "warning": warning, "uses": uses}
+    )
+
+
+@router.post("/origins/{origin_id}/warning")
+async def origin_warning(request: Request, origin_id: int) -> Response:
+    """Set, change, or clear the warning shown with every file from this origin."""
+    _, form = await checked_form(request)
+    command = build(
+        origins.OriginWarningEdit,
+        {
+            "operation_id": _op(form),
+            "warning": form.text("warning"),
+            "expected": form.text("expected"),
+        },
+    )
+    services = services_of(request)
+    await mutate(
+        request,
+        kinds.WEB_ORIGIN_WARNING,
+        {"origin_id": origin_id},
+        command,
+        lambda session: origins.set_warning(session, origin_id, command, services.now()),
+    )
+    return see_other(f"/origins/{origin_id}")
 
 
 # ---------------------------------------------------------------- confirmed actions

@@ -161,6 +161,16 @@ Agreed representation: share the exact origin locator, but keep descriptive info
 
 Locator rows are immutable while referenced. Correcting an origin switches the relevant association to a new or existing locator, with explicit conflict resolution if that file already has it. Other files are unaffected.
 
+### `origin_warnings`
+
+| Column | Type | Meaning / constraint |
+|---|---|---|
+| `origin_id` | integer PK, FK → origins | Warned locator; CASCADE |
+| `warning` | text | Nonblank after trimming (CHECK); stored without surrounding whitespace |
+| `updated_at` | timestamp | Server time the warning was last set or changed |
+
+At most one warning per origin, shown with every file associated with it ([Origin warnings](DESIGN.md#origin-warnings)). Unlike labels and notes it belongs to the locator, not an association, and it is kept in a table of its own so the locator row stays immutable and adding it (`0006`) needed no table rebuild. Clearing a warning deletes its row. It is edited only from the browser catalog, under the `web.origin.warning.v1` receipt kind; the command carries the warning the page showed, and a save is refused with `origin_warning_conflict` when the stored one differs.
+
 ### `file_origins`
 
 | Column | Type | Meaning / constraint |

@@ -1,6 +1,7 @@
 """Small query helpers shared by services."""
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -12,6 +13,7 @@ from videx_server.db.models import (
     FileOriginFilename,
     FileParent,
     Origin,
+    OriginWarning,
     RenameEvent,
     Video,
     VideoComponent,
@@ -109,6 +111,51 @@ def first_filenames(session: Session, file_ids: Iterable[int]) -> dict[int, str]
             .group_by(FileFilename.file_id)
         ):
             out[file_id] = name
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class FlaggedOrigin:
+    """An origin of a file that carries a warning, with that file's label for it."""
+
+    origin_id: int
+    kind: str
+    value: str
+    label: str | None
+    warning: str
+
+    @property
+    def name(self) -> str:
+        """How to name the origin briefly: a website by its name, a link by its label."""
+        return self.value if self.kind == "website" else self.label or self.value
+
+
+def origin_warnings_of_files(
+    session: Session, file_ids: Iterable[int]
+) -> dict[int, list[FlaggedOrigin]]:
+    """The warned origins of each file, in one query, oldest association first.
+
+    Every requested ID is a key; a file without warned origins maps to ``[]``.
+    """
+    ids = sorted(set(file_ids))
+    out: dict[int, list[FlaggedOrigin]] = {i: [] for i in ids}
+    if ids:
+        rows = session.execute(
+            select(
+                FileOrigin.file_id,
+                Origin.id,
+                Origin.kind,
+                Origin.value,
+                FileOrigin.label,
+                OriginWarning.warning,
+            )
+            .join(Origin, Origin.id == FileOrigin.origin_id)
+            .join(OriginWarning, OriginWarning.origin_id == Origin.id)
+            .where(FileOrigin.file_id.in_(ids))
+            .order_by(FileOrigin.file_id, FileOrigin.added_at, Origin.id)
+        )
+        for file_id, origin_id, kind, value, label, warning in rows:
+            out[file_id].append(FlaggedOrigin(origin_id, kind, value, label, warning))
     return out
 
 
