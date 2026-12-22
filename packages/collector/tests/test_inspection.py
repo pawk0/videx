@@ -13,6 +13,8 @@ from videx_collector.inspection import (
     FRAME_SAMPLE_PACKETS,
     FfprobeRun,
     Inspection,
+    InspectionError,
+    UnreadableFile,
     container_name,
     display_dimensions,
     distinct_frames,
@@ -199,6 +201,14 @@ def test_frame_probe_targets_the_primary_stream() -> None:
     assert frame_probe_stream({"streams": []}) is None
 
 
+@pytest.fixture
+def media(tmp_path: Path) -> Path:
+    """A file for ``FakeFfprobe`` to report on: the checks read its container's sizes."""
+    path = tmp_path / "a.mkv"
+    path.write_bytes(b"media")
+    return path
+
+
 class FakeFfprobe:
     def __init__(
         self,
@@ -311,13 +321,13 @@ def test_a_file_that_cannot_seek_is_sampled_at_the_start(
 
 
 def test_ffprobe_writes_its_report_through_its_own_output(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, media: Path
 ) -> None:
     # Printed to standard output the default way, the end of the report waits for the C
     # runtime's flush at exit, which Windows sometimes loses on a busy computer.
     probe = FakeFfprobe([stream(index=0, duration="12")], {"frames": frames(0, 0)})
     monkeypatch.setattr(inspection, "_ffprobe_process", probe)
-    assert inspect(Path("a.mkv"), ffprobe="ffprobe").detections is not None
+    assert inspect(media, ffprobe="ffprobe").detections is not None
     assert len(probe.calls) == 3  # Streams and format, sampled frames, the last packets.
     for call in probe.calls:
         assert call[call.index("-o") + 1] == "pipe:1"
@@ -367,6 +377,44 @@ def test_a_finished_ffprobe_gives_its_exit_code_and_output() -> None:
     )
 
 
+def test_only_damaged_content_makes_a_file_unreadable(
+    monkeypatch: pytest.MonkeyPatch, media: Path
+) -> None:
+    def failing(stderr: bytes, returncode: int = 1) -> None:
+        def run(args: list[str], timeout: float) -> FfprobeRun:
+            del args, timeout
+            return FfprobeRun(returncode, b"{\n\n}", stderr)
+
+        monkeypatch.setattr(inspection, "_ffprobe_process", run)
+
+    failing(b"a.mkv: Invalid data found when processing input\n")
+    with pytest.raises(UnreadableFile) as damaged:
+        inspect(media, ffprobe="ffprobe")
+    assert [d.code for d in damaged.value.detections] == ["unreadable"]
+    # A file that could not be reached, or an ffprobe that does not start, blames no file.
+    for stderr, returncode in ((b"a.mkv: Input/output error\n", 1), (b"", 0xC0000135)):
+        failing(stderr, returncode)
+        with pytest.raises(InspectionError) as raised:
+            inspect(media, ffprobe="ffprobe")
+        assert not isinstance(raised.value, UnreadableFile)
+
+
+def test_checks_that_could_not_finish_give_a_warning(
+    monkeypatch: pytest.MonkeyPatch, media: Path
+) -> None:
+    probe = FakeFfprobe([stream(index=0, duration="12")], {"frames": frames(0, 0)})
+
+    def no_tail(args: list[str], timeout: float) -> FfprobeRun:
+        if any(a.startswith("packet=") for a in args):
+            raise subprocess.TimeoutExpired(args, timeout)
+        return probe(args)
+
+    monkeypatch.setattr(inspection, "_ffprobe_process", no_tail)
+    result = inspect(media, ffprobe="ffprobe")
+    assert result.detections is None
+    assert any("could not finish" in w for w in result.warnings)
+
+
 def test_inspect_samples_frames_when_field_order_is_known(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -381,12 +429,12 @@ def test_inspect_samples_frames_when_field_order_is_known(
 
 
 def test_inspect_distrusts_a_field_order_the_frames_contradict(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, media: Path
 ) -> None:
     # A Matroska FlagInterlaced or QuickTime fiel atom saying progressive over interlaced video.
     probe = FakeFfprobe([stream(index=0)], {"frames": frames(1, 1, 1)})
     monkeypatch.setattr(inspection, "_ffprobe_process", probe)
-    result = inspect(Path("a.mkv"), ffprobe="ffprobe")
+    result = inspect(media, ffprobe="ffprobe")
     assert result.technical.primary_video.scan_type is None
     assert any("declared progressive" in w for w in result.warnings)
     # Not mixed interlacing: that is for a stream that declares no field order.
@@ -395,14 +443,14 @@ def test_inspect_distrusts_a_field_order_the_frames_contradict(
 
 
 def test_mixed_frames_are_an_issue_only_without_a_declared_field_order(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, media: Path
 ) -> None:
     def codes(field_order: str | None) -> list[str]:
         probe = FakeFfprobe(
             [{**stream(index=0), "field_order": field_order}], {"frames": frames(1, 0, 1)}
         )
         monkeypatch.setattr(inspection, "_ffprobe_process", probe)
-        result = inspect(Path("a.mp4"), ffprobe="ffprobe")
+        result = inspect(media, ffprobe="ffprobe")
         assert result.detections is not None
         return [d.code for d in result.detections]
 

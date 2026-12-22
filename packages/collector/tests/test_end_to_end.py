@@ -25,6 +25,7 @@ from videx_collector.batch import (
 from videx_collector.cache import HashCache
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.collecting import collect_one, resolve_review
+from videx_collector.detection.read import Fragments, Gaps, Timeline
 from videx_collector.hashing import HashResult, LocalSnapshot
 from videx_collector.inspection import Inspection
 from videx_collector.lifecycle import SavedFile
@@ -73,7 +74,8 @@ def fake_inspection(codec: str = "hevc") -> Inspection:
                 video_codec=codec, width=1920, height=1080, scan_type="progressive"
             ),
             bitrate_bps=None,
-        )
+        ),
+        detections=(),  # The probe checks finished and found nothing.
     )
 
 
@@ -478,6 +480,11 @@ def test_batch_reads_only_files_with_outdated_checks(
     tmp_path: Path, client: VidexClient, inspected: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     del inspected
+
+    def scanned(*_args: object) -> Timeline:
+        return Timeline(Gaps(), Fragments())
+
+    monkeypatch.setattr(collecting, "scan_timeline", scanned)
     cache = HashCache(tmp_path / "cache.sqlite3")
     outdated, current = tmp_path / "Outdated.mkv", tmp_path / "Current.mkv"
     _ = make_old(outdated, b"\x01" * 4096)

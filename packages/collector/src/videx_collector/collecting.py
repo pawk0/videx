@@ -46,6 +46,7 @@ from videx_collector.inspection import (
     Inspection,
     InspectionError,
     ScanCancelled,
+    UnreadableFile,
     find_ffprobe,
     inspect,
     scan_timeline,
@@ -60,7 +61,7 @@ from videx_contracts.api.previews import (
     Resolution,
 )
 from videx_contracts.api.resources import IdentificationRequest, IdentificationResult
-from videx_contracts.detections import DetectionSet, describe, display_order
+from videx_contracts.detections import DetectionInput, DetectionSet, describe, display_order
 
 VIDEO_EXTENSIONS = frozenset(
     {
@@ -111,7 +112,7 @@ class CollectedFile(Lifecycle[CollectState]):
     from_cache: bool = False  # The fingerprint came from the local cache, not a fresh read.
     detections: DetectionSet | None = None  # What the checks found; sent with the save.
     # From the cache, and a check that needs a full read has not run under this detector
-    # version: reading the file again would complete its detected issues.
+    # version, or did not finish: reading the file again would complete its detected issues.
     needs_read: bool = False
     read_again: bool = False  # Read the file even if the cache knows it ("Read again").
 
@@ -270,12 +271,12 @@ def prepare(
             )
 
     inspected = None if (cached is None or verify) else cached.inspection
+    if inspected is not None and inspected.detections is None:
+        inspected = None  # Its checks could not finish then: try them again.
     reused_inspection = inspected is not None
+    unreadable: tuple[DetectionInput, ...] = ()
     if inspected is None:
-        try:
-            inspected = inspect(path, ffprobe)
-        except InspectionError as exc:
-            item.warnings.append(f"Inspection failed: {exc}. Saved without technical metadata.")
+        inspected, unreadable = _inspect(item, ffprobe)
     timeline = None if cached is None or verify else cached.timeline
     if not item.from_cache and inspected is not None:
         try:
@@ -308,8 +309,20 @@ def prepare(
             cache.store(path, entry)
         except CacheError as exc:
             item.warnings.append(f"The local hash cache could not be updated: {exc}")
-    _add_detections(item, timeline)
+    _add_detections(item, timeline, unreadable)
     return item
+
+
+def _inspect(
+    item: CollectedFile, ffprobe: str | None
+) -> tuple[Inspection | None, tuple[DetectionInput, ...]]:
+    """The file's inspection, or None with a warning when it failed, and then the issues that
+    say why when the file's content is the reason."""
+    try:
+        return inspect(item.path, ffprobe), ()
+    except InspectionError as exc:
+        item.warnings.append(f"Inspection failed: {exc}. Saved without technical metadata.")
+        return None, exc.detections if isinstance(exc, UnreadableFile) else ()
 
 
 def _with_stream_size(inspection: Inspection, timeline: Timeline | None) -> Inspection:
@@ -320,12 +333,18 @@ def _with_stream_size(inspection: Inspection, timeline: Timeline | None) -> Insp
     return dataclasses.replace(inspection, technical=technical)
 
 
-def _add_detections(item: CollectedFile, timeline: Timeline | None) -> None:
+def _add_detections(
+    item: CollectedFile, timeline: Timeline | None, unreadable: tuple[DetectionInput, ...]
+) -> None:
     """The set to send, with a warning for each issue found, and one when the cache spared a
-    read that checks still needed."""
+    read that checks still needed: they never ran, or did not finish. The timeline of an
+    ``unreadable`` file cannot be checked, so it needs no read for that."""
     assert item.hashed is not None and item.inspection is not None
-    item.detections = detection_set(item.hashed.zero_blocks, item.inspection.detections, timeline)
-    if item.from_cache and (item.hashed.zero_blocks is None or timeline is None):
+    item.detections = detection_set(
+        item.hashed.zero_blocks, item.inspection.detections, timeline, unreadable
+    )
+    unchecked = not unreadable and (timeline is None or timeline.failed)
+    if item.from_cache and (item.hashed.zero_blocks is None or unchecked):
         item.needs_read = True
         item.warnings.append(NEEDS_READ_WARNING)
     if item.detections is not None:
@@ -379,6 +398,7 @@ def _scan_timeline(
         reading.scanning(item.hashed.snapshot.size),
         cancelled,
         inspected.primary_index,
+        inspected.technical.duration_us,
     )
     if not timeline.complete:
         item.warnings.append(
@@ -390,7 +410,7 @@ def _scan_timeline(
 
 NEEDS_READ_WARNING = (
     "Not read again (known to the hash cache), so the detected-issue checks that need a full "
-    'read did not run; choose "Read again" from its menu to run them.'
+    'read did not run or finish; choose "Read again" from its menu to run them.'
 )
 
 

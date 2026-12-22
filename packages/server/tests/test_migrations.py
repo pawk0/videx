@@ -170,3 +170,32 @@ def test_splitting_the_checks_version_keeps_each_set_for_both_groups(tmp_path: P
         rows = connection.execute("SELECT * FROM file_detections ORDER BY file_id").fetchall()
     assert sets == [(1, 7, 1), (2, 6, 0)]
     assert rows == [(1, "audio_missing", "{}", 1), (2, "timestamp_gaps", "{}", 0)]
+
+
+def test_adding_unreadable_keeps_stored_detections(tmp_path: Path) -> None:
+    path = tmp_path / "catalog.sqlite3"
+
+    def migrate(revision: str, *, down: bool = False) -> None:
+        database = Database(path)
+        try:
+            (_downgrade if down else upgrade)(database, revision)
+        finally:
+            database.dispose()
+
+    def rows() -> list[tuple[object, ...]]:
+        with closing(sqlite3.connect(path)) as connection:
+            return connection.execute("SELECT * FROM file_detections ORDER BY code").fetchall()
+
+    stored = (1, "truncated", '{"a":1}', 1)
+    migrate("0007")
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("INSERT INTO file_detection_sets VALUES (1, 8, 0, 9, 1)")
+        connection.execute("INSERT INTO file_detections VALUES (?, ?, ?, ?)", stored)
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute("INSERT INTO file_detections VALUES (1, 'unreadable', '{}', 0)")
+    migrate("0008")
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("INSERT INTO file_detections VALUES (1, 'unreadable', '{}', 0)")
+    assert rows() == [stored, (1, "unreadable", "{}", 0)]
+    migrate("0007", down=True)
+    assert rows() == [stored]

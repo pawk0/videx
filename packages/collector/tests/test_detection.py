@@ -27,7 +27,7 @@ from videx_collector.detection.read import (
     ZeroBlocks,
 )
 from videx_collector.hashing import hash_file
-from videx_collector.inspection import Inspection, ScanCancelled
+from videx_collector.inspection import Inspection, ScanCancelled, UnreadableFile
 from videx_contracts.common import UNKNOWN_TECHNICAL, PrimaryVideo, TechnicalMetadata
 from videx_contracts.detections import (
     CHECKS_VERSIONS,
@@ -407,9 +407,64 @@ def test_a_gap_scan_that_cannot_run_leaves_the_set_incomplete(
     item = prepare(path, cache=cache)
     assert item.detections is not None and not item.detections.complete
     assert any("could not be checked" in w for w in item.warnings)
-    # The cache remembers that the scan did not run.
+    # The cache remembers that the scan did not run, so the file can be read again.
     again = prepare(path, cache=cache)
     assert again.from_cache and again.detections == item.detections
+    assert again.needs_read and collecting.NEEDS_READ_WARNING in again.warnings
+
+    # Fragments without start times or numbers: no read can check them, so none is asked for.
+    def uncheckable(*_args: object) -> Timeline:
+        return Timeline(None, Fragments(fragmented=True))
+
+    monkeypatch.setattr(collecting, "scan_timeline", uncheckable)
+    assert not prepare(path, cache=cache, verify=True).from_cache
+    again = prepare(path, cache=cache)
+    assert again.from_cache and not again.needs_read
+    assert again.detections is not None and not again.detections.complete
+
+
+@pytest.mark.usefixtures("silent_inspection")
+def test_probe_checks_that_could_not_finish_run_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unfinished(path: Path, ffprobe: str | None = None) -> Inspection:
+        del path, ffprobe
+        return Inspection(TECHNICAL, [], None)
+
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mkv", data_block())
+    with monkeypatch.context() as failing:
+        failing.setattr(collecting, "inspect", unfinished)
+        item = prepare(path, cache=cache)
+    assert item.detections is not None and item.detections.probe is None
+    again = prepare(path, cache=cache)
+    assert again.from_cache and again.detections is not None
+    assert again.detections.probe == PROBED and again.detections.complete
+    # Finished now, so the cache is enough.
+    monkeypatch.setattr(collecting, "inspect", unfinished)
+    assert prepare(path, cache=cache).detections == again.detections
+
+
+def test_an_unreadable_file_is_reported_in_an_incomplete_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issue = DetectionInput(code="unreadable")
+
+    def unreadable(path: Path, ffprobe: str | None = None) -> Inspection:
+        del path, ffprobe
+        raise UnreadableFile("ffprobe could not read this file", (issue,))
+
+    monkeypatch.setattr(collecting, "inspect", unreadable)
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mp4", data_block() + bytes(MIB))
+    for from_cache in (False, True):
+        item = prepare(path, cache=cache)
+        assert item.from_cache is from_cache and item.detections is not None
+        # Incomplete, so a later run that can read the file replaces it.
+        assert item.detections.probe == ChecksRun(version=PROBE_CHECKS_VERSION, complete=False)
+        assert codes(item.detections.items) == ["unreadable", "zero_filled_blocks"]
+        assert any(w.startswith("Inspection failed: ") for w in item.warnings)
+        assert not item.needs_read  # Reading it again would find no more.
 
 
 @pytest.mark.usefixtures("silent_inspection")
@@ -425,8 +480,10 @@ def test_prepare_reports_gaps_and_splits_progress_between_the_reads(
         progress: Any,
         cancelled: Any,
         primary_index: int | None,
+        declared_us: int | None,
     ) -> Timeline:
         del path, container, ffprobe, cancelled, primary_index
+        assert declared_us == TECHNICAL.duration_us
         progress(0)
         progress(size)
         return Timeline(found, Fragments())

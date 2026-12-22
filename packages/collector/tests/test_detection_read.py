@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from videx_collector import inspection
 from videx_collector.detection.read import (
     ZERO_BLOCK,
     Continuity,
@@ -14,6 +15,7 @@ from videx_collector.detection.read import (
     Fragments,
     Gaps,
     GapScan,
+    Reach,
     Timeline,
     ZeroBlocks,
     ZeroScan,
@@ -239,6 +241,10 @@ def test_fragment_numbers_complete_the_timeline_only_where_timestamps_cannot() -
     # The timestamp scan failed on a file it could have checked.
     assert not Timeline(None, Fragments()).complete
     assert not Timeline(None, Fragments(fragmented=True, timed=True, numbered=True)).complete
+    # Only a check that another read could finish has failed.
+    assert Timeline(None, None).failed and Timeline(None, Fragments()).failed
+    assert not Timeline(Gaps(), Fragments()).failed
+    assert not Timeline(None, Fragments(fragmented=True)).failed
     # No tfdt: complete when the numbering can be counted.
     assert Timeline(None, Fragments(fragmented=True, numbered=True)).complete
     assert not Timeline(None, Fragments(fragmented=True)).complete
@@ -255,6 +261,30 @@ def test_the_timestamp_scan_does_not_run_without_tfdt(tmp_path: Path) -> None:
     )
     with pytest.raises(ScanCancelled):
         scan_timeline(path, "mp4", cancelled=lambda: True)
+
+
+# ---------------------------------------------------------------- a scan that stops early
+
+
+def test_a_scan_that_leaves_much_of_the_file_unread_stopped_early() -> None:
+    reach = Reach()
+    reach.feed(0, 1000, 10 * SECOND)
+    reach.feed(50 * MIB, 1000, 160 * SECOND)
+    reach.feed(None, 1000, None)
+    # 150 s of 300, and half the file unread.
+    assert reach.stopped_early(100 * MIB, 300 * SECOND)
+    # A cut-off file is read to its end, but for a last packet that is not whole.
+    assert not reach.stopped_early(50 * MIB + 5000, 300 * SECOND)
+    # All of the duration: what is left holds no packets, such as an index.
+    assert not reach.stopped_early(100 * MIB, 151 * SECOND)
+    assert not reach.stopped_early(100 * MIB, None)
+    # A last packet as large as those before it can be missing part.
+    reach.feed(50 * MIB, 4 * MIB, 160 * SECOND)
+    assert not reach.stopped_early(60 * MIB, 300 * SECOND)
+    # Without packet positions there is nothing to go by.
+    unplaced = Reach()
+    unplaced.feed(None, 1000, 0)
+    assert not unplaced.stopped_early(100 * MIB, 300 * SECOND)
 
 
 # ---------------------------------------------------------------- MPEG-TS continuity
@@ -388,6 +418,55 @@ def test_continuity_breaks_on_real_files(tmp_path: Path) -> None:
     # A remux to another container drops the counters.
     remuxed = joined(folder, [0, 1, 3, 4, 5], "gap.mkv")
     assert scan_timeline(remuxed, "matroska").continuity == Continuity()
+
+
+def damaged_ts(tmp_path: Path) -> tuple[Path, Path]:
+    """A 60 s MPEG-TS file, and a copy with 1 MiB in the middle zeroed."""
+    whole = tmp_path / "whole.ts"
+    args = [
+        "ffmpeg", "-nostdin", "-v", "error",
+        "-f", "lavfi", "-i", "testsrc2=duration=60:size=320x240:rate=10",
+        "-f", "lavfi", "-i", "sine=duration=60",
+        "-c:v", "libx264", "-preset", "ultrafast", "-qp", "5", "-g", "20", "-c:a", "aac",
+        str(whole),
+    ]  # fmt: skip
+    subprocess.run(args, check=True)
+    data = bytearray(whole.read_bytes())
+    assert len(data) > 5 * MIB
+    middle = len(data) // 2
+    data[middle : middle + MIB] = bytes(MIB)
+    damaged = tmp_path / "damaged.ts"
+    damaged.write_bytes(data)
+    return whole, damaged
+
+
+def scanned_as_inspected(path: Path) -> Timeline:
+    found = inspect(path)
+    technical = found.technical
+    return scan_timeline(
+        path,
+        technical.container,
+        primary_index=found.primary_index,
+        declared_us=technical.duration_us,
+    )
+
+
+@pytest.mark.ffmpeg
+def test_the_scan_goes_on_past_damage_in_mpegts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    whole, damaged = damaged_ts(tmp_path)
+    intact, found = scanned_as_inspected(whole), scanned_as_inspected(damaged)
+    assert intact.complete and intact.detections() == []
+    assert found.complete and "timestamp_gaps" in codes(found.detections())
+    assert intact.video_bytes is not None and found.video_bytes is not None
+    # All but about the zeroed MiB.
+    assert 0 < intact.video_bytes - found.video_bytes < 1.5 * MIB
+    # With ffprobe's own limit the scan ends at the damage, exit code 0. That is no result.
+    monkeypatch.setattr(inspection, "MPEGTS_INPUT", ())
+    stopped = scanned_as_inspected(damaged)
+    assert stopped.gaps is None and stopped.video_bytes is None
+    assert stopped.failed and not stopped.complete
 
 
 @pytest.mark.ffmpeg
