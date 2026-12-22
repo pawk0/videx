@@ -1732,11 +1732,20 @@ async def origins_page(request: Request) -> Response:
 @router.get("/origins/{origin_id}")
 async def origin_page(request: Request, origin_id: int) -> Response:
     user = await run_in_threadpool(require_user, request)
+    params = request.query_params
+    sort = params.get("sort")
+    if sort in browse.ORIGIN_FILE_SORTS:
+        listing = browse.Listing(sort=sort, descending=params.get("dir") == "desc")
+    else:  # The latest files first.
+        listing = browse.Listing(sort="added", descending=True)
     origin, warning, uses = await read(
-        request, lambda session: browse.origin_detail(session, origin_id)
+        request, lambda session: browse.origin_detail(session, origin_id, listing)
     )
     return render(
-        request, "origin.html", user, {"origin": origin, "warning": warning, "uses": uses}
+        request,
+        "origin.html",
+        user,
+        {"origin": origin, "warning": warning, "uses": uses, "listing": listing},
     )
 
 

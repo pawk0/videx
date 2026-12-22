@@ -33,6 +33,7 @@ from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
 from videx_server.db.models import (
     File,
     FileDetectionSet,
+    FileFilename,
     FileOrigin,
     FileOriginFilename,
     Origin,
@@ -232,6 +233,31 @@ ORIGIN_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "value": func.lower(Origin.value),
     "files": _ORIGIN_FILE_COUNT,
     "added": _ORIGIN_LAST_ADDED,
+}
+
+# The files on an origin's page. A column listing several names sorts by the first.
+ORIGIN_FILE_SORTS: dict[str, SQLColumnExpression[Any]] = {
+    "file": File.id,
+    "filename": func.lower(
+        select(func.min(FileFilename.filename))
+        .where(FileFilename.file_id == File.id)
+        .correlate(File)
+        .scalar_subquery()
+    ),
+    "video": File.video_id,
+    "assessment": File.assessment,
+    "label": func.lower(FileOrigin.label),
+    "names": func.lower(
+        select(func.min(FileOriginFilename.filename))
+        .where(
+            FileOriginFilename.file_id == FileOrigin.file_id,
+            FileOriginFilename.origin_id == FileOrigin.origin_id,
+        )
+        .correlate(FileOrigin)
+        .scalar_subquery()
+    ),
+    "notes": func.lower(FileOrigin.notes),
+    "added": FileOrigin.added_at,
 }
 
 
@@ -732,9 +758,10 @@ class OriginUse:
 
 
 def origin_detail(
-    session: Session, origin_id: int
+    session: Session, origin_id: int, listing: Listing
 ) -> tuple[Origin, OriginWarning | None, list[OriginUse]]:
-    """An origin, its warning if it has one, and the files from it, latest first."""
+    """An origin, its warning if it has one, and all the files from it, sorted by one of
+    ``ORIGIN_FILE_SORTS``; the page number and size are not used."""
     origin = session.get(Origin, origin_id)
     if origin is None:
         raise not_found("origin", origin_id)
@@ -743,9 +770,9 @@ def origin_detail(
         select(FileOrigin, File)
         .join(File, File.id == FileOrigin.file_id)
         .where(FileOrigin.origin_id == origin_id)
-        .order_by(FileOrigin.added_at.desc(), File.id.desc())
     )
-    rows = [(association, file) for association, file in session.execute(stmt)]
+    ordered = _ordered(stmt, listing, ORIGIN_FILE_SORTS[listing.sort], File.id)
+    rows = [(association, file) for association, file in session.execute(ordered)]
     files = [file for _, file in rows]
     first_names = q.first_filenames(session, (f.id for f in files))
     video_names = q.video_names(session, (f.video_id for f in files))
