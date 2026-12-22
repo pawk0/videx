@@ -1,8 +1,8 @@
 # Videx — high-level design
 
-Status: agreed high-level design; implementation details remain to be worked out.
+Status: agreed high-level design. Details it leaves open are specified alongside the code, as listed in [API contracts section 12](API.md#12-follow-on-specifications).
 
-Last updated: 2026-12-16
+Last updated: 2026-12-22
 
 ## Purpose
 
@@ -102,7 +102,7 @@ All application-level backup features are deferred, including a dedicated backup
 
 - Personal use, without public contributions or moderation.
 - Video information is entered manually, either ahead of time or while identifying a file.
-- Only explicitly selected files or folders are examined. Subfolders are included only when the user enables that option. No background folder watching or automatic library discovery. The one exception is a comparison request, which lists the collector's configured library folders on demand without reading any file (see [Comparing local copies](#comparing-local-copies)).
+- Only explicitly selected files or folders are examined. Subfolders are included only when the user enables that option. No background folder watching or automatic library discovery. The one exception is a request from the catalog to compare or play files, which lists the collector's configured library folders on demand without reading any file (see [Comparing local copies](#comparing-local-copies) and [Playing a local copy](#playing-a-local-copy)).
 - No persistent file paths, disk inventory, or flag recording whether a local copy still exists, in the catalog or on the collector's computer. The collector's library-folder setting names where to search; it is not a record of files.
 - Deleting a file from disk does not remove its catalog record.
 - Encoding and downloading happen outside Videx. Videx records their results and relationships.
@@ -560,4 +560,4 @@ The catalog should support:
 - Finding files with a given detected issue, or with any, that is not dismissed.
 - Finding clips with unknown sources and inspecting known source videos.
 
-Exact screens, filters, and additional views remain to be designed.
+The first version's screens and filters are summarized in [API contracts section 12](API.md#12-follow-on-specifications); additional views remain to be designed.

@@ -2,7 +2,7 @@
 
 Status: intended deployment setup; the server ships as a Docker image (see [Docker](#docker)).
 
-Last updated: 2026-11-23
+Last updated: 2026-12-06
 
 These notes describe how Videx is expected to be installed and operated. Application behavior and requirements are defined in [DESIGN.md](DESIGN.md).
 

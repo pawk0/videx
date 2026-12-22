@@ -2,7 +2,7 @@
 
 Status: agreed API contracts for the initial version; implemented as Pydantic models in `packages/contracts` and routes in `packages/server`. Section 12 points to the follow-on specifications written alongside the code.
 
-Last updated: 2026-12-16
+Last updated: 2026-12-22
 
 This document translates [DESIGN.md](DESIGN.md) and [SCHEMA.md](SCHEMA.md) into the initial collector/server contract and the application commands used by the browser catalog. DESIGN.md takes precedence on behavior. Database models remain private to the server; request and response models are separate Pydantic contracts.
 
@@ -24,15 +24,15 @@ Shared metadata shapes:
 
 | Object | Fields |
 |---|---|
-| `PrimaryVideo` | `video_codec: string|null`, `width: integer|null`, `height: integer|null`, `scan_type: progressive|interlaced|null` |
-| `TechnicalMetadata` | `duration_us: integer|null`, `container: string|null`, `primary_video: PrimaryVideo`, `bitrate_bps: integer|null`, `video_stream_bytes: integer|null` |
-| `OriginInput` | `kind: website|url|magnet`, `value: string`, optional `label: string|null`, `notes: string|null` |
+| `PrimaryVideo` | `video_codec: string\|null`, `width: integer\|null`, `height: integer\|null`, `scan_type: progressive\|interlaced\|null` |
+| `TechnicalMetadata` | `duration_us: integer\|null`, `container: string\|null`, `primary_video: PrimaryVideo`, `bitrate_bps: integer\|null`, `video_stream_bytes: integer\|null` |
+| `OriginInput` | `kind: website\|url\|magnet`, `value: string`, optional `label: string\|null`, `notes: string\|null` |
 | `OriginAssociation` | `origin_id`, `kind`, `value`, `label`, `notes`, `added_at`, `filenames: string[]` |
-| `Component` | `id`, `component_video_id`, `position`, `notes: string|null` |
+| `Component` | `id`, `component_video_id`, `position`, `notes: string\|null` |
 | `RenameEvent` | `event_id`, `file_id`, `previous_filename`, `new_filename`, `completed_at` |
-| `Warning` | `code: string`, `message: string`, `field: string|null` |
+| `Warning` | `code: string`, `message: string`, `field: string\|null` |
 | `ChecksRun` | `version: integer`, `complete: boolean` |
-| `DetectionSet` | `probe: ChecksRun|null`, `read: ChecksRun|null`, `items: DetectionInput[]` |
+| `DetectionSet` | `probe: ChecksRun\|null`, `read: ChecksRun\|null`, `items: DetectionInput[]` |
 | `DetectionInput` | `code: string`, `details: object` |
 | `Detection` | `code: string`, `details: object`, `dismissed: boolean` |
 
@@ -40,7 +40,7 @@ All fields in response objects are present. Technical metadata is nullable at th
 
 Container/codec strings are inspection identifiers, not filename labels or encoder claims. Initial codec identifiers used by naming are `av1`, `h264`, `hevc`, and `vp9`; other nonblank identifiers are retained without inventing a supported tag. Extraction mappings and duration precedence belong in the later collector extraction specification.
 
-Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionSet`. The collector's checks form two groups, each with its own version: the probe checks (`unreadable`, `truncated`, `audio_missing`, `audio_video_length_mismatch`, `mixed_interlacing`), which run with media inspection, and the read checks (`zero_filled_blocks`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`), which need the whole file read. `probe` and `read` each give the version of that group that ran, a positive integer, and whether every check of it ran (`complete`); null, or omitted, means the group did not run and the set makes no claim about its codes. At least one group ran, and every item's code belongs to a group that ran. `items` has at most 32 entries, sorted by `code` in code-point order, without repeated codes; an empty list means the checks that ran found nothing. Sets with the single `detector_version` and `complete` of collectors up to 0.19.0 are rejected like any invalid value. A `code` is one of `zero_filled_blocks`, `truncated`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`, `audio_missing`, `audio_video_length_mismatch`, and `mixed_interlacing`; any other is rejected like any invalid value. `details` is a flat object of at most 16 keys, each a lowercase letter followed by at most 63 lowercase letters, digits, or underscores, each value a JSON integer, a boolean, or a string of at most 200 characters; no nested values, nulls, or floats. The codes and their details are specified with the collector's checks (section 12); `videx_contracts.detections` holds the list and the sentence for each code, shared by the collector and the server.
+Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionSet`. The collector's checks form two groups, each with its own version: the probe checks (`unreadable`, `truncated`, `audio_missing`, `audio_video_length_mismatch`, `mixed_interlacing`), which run with media inspection, and the read checks (`zero_filled_blocks`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`), which need the whole file read. `probe` and `read` each give the version of that group that ran, a positive integer, and whether every check of it ran (`complete`); null, or omitted, means the group did not run and the set makes no claim about its codes. At least one group ran, and every item's code belongs to a group that ran. `items` has at most 32 entries, sorted by `code` in code-point order, without repeated codes; an empty list means the checks that ran found nothing. Sets with the single `detector_version` and `complete` of collectors up to 0.19.0 are rejected like any invalid value. A `code` is one of `unreadable`, `zero_filled_blocks`, `truncated`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`, `audio_missing`, `audio_video_length_mismatch`, and `mixed_interlacing`; any other is rejected like any invalid value. `details` is a flat object of at most 16 keys, each a lowercase letter followed by at most 63 lowercase letters, digits, or underscores, each value a JSON integer, a boolean, or a string of at most 200 characters; no nested values, nulls, or floats. The codes and their details are specified with the collector's checks (section 12); `videx_contracts.detections` holds the list and the sentence for each code, shared by the collector and the server.
 
 ## 2. Authentication and browser boundary
 
@@ -53,15 +53,15 @@ Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionS
   "hash_algorithms": ["blake3"],
   "preview_ttl_seconds": 1800,
   "receipt_retention": "indefinite",
-  "server_version": "0.20.0",
+  "server_version": "0.23.0",
   "detector_version": 8,
   "max_batch_items": 100,
-  "probe_checks_version": 7,
-  "read_checks_version": 7
+  "probe_checks_version": 8,
+  "read_checks_version": 9
 }
 ```
 
-`server_version` is the installed server's release, for display. `probe_checks_version` and `read_checks_version` are the versions of the two groups of the collector's detected-issue checks this server expects (section 1); a collector whose own versions differ warns that one of the two needs upgrading, and one talking to a server that leaves them out (up to 0.19.0) warns that the server refuses what it saves. `detector_version` is always 8: collectors up to 0.19.0 had one version for all checks, never 8, so they warn that they need upgrading; they cannot read this server's file records. `max_batch_items` is the most items a batch request may hold; a client sends no more than the smaller of this and its own limit. Servers up to 0.18.0 leave out `server_version`, `detector_version`, and `max_batch_items`, and servers up to 0.19.0 the checks versions; clients treat them as unknown.
+`server_version` is the installed server's release, for display. `probe_checks_version` and `read_checks_version` are the versions of the two groups of the collector's detected-issue checks this server expects (section 1; the current values are in `videx_contracts.detections`); a collector whose own versions differ warns that one of the two needs upgrading, and one talking to a server that leaves them out (up to 0.19.0) warns that the server refuses what it saves. `detector_version` is always 8: collectors up to 0.19.0 had one version for all checks, never 8, so they warn that they need upgrading; they cannot read this server's file records. `max_batch_items` is the most items a batch request may hold; a client sends no more than the smaller of this and its own limit. Servers up to 0.18.0 leave out `server_version`, `detector_version`, and `max_batch_items`, and servers up to 0.19.0 the checks versions; clients treat them as unknown.
 
 Clients must ignore fields of this response they do not know, even where they reject unknown fields elsewhere: it is the first answer a client reads, so a newer server must not make an older client think it is broken.
 
@@ -243,8 +243,8 @@ Collection saves each selected local file as its own command. A later failure do
     "video_stream_bytes": 912345
   },
   "detections": {
-    "probe": {"version": 7, "complete": true},
-    "read": {"version": 8, "complete": true},
+    "probe": {"version": 8, "complete": true},
+    "read": {"version": 9, "complete": true},
     "items": [
       {"code": "zero_filled_blocks", "details": {"blocks": 48, "first_offset": 734003200}}
     ]
@@ -271,7 +271,7 @@ An invalid item, a repeated `operation_id`, or a list outside 1–100 rejects th
 
 Review uses `POST /collection-previews` with:
 
-- `collection`: the same fingerprint/filename/technical/origins object, excluding `operation_id` and `preview_token`.
+- `collection`: the same fingerprint/filename/technical/origins/detections object, excluding `operation_id` and `preview_token`. Include `detections` here when the save will send it: a commit whose collection differs from the reviewed one is refused with `400 preview_action_mismatch`.
 - `complete_file_id: integer|null`, default null; set only when the user explicitly identifies a provisional record as this file.
 - `resolutions`: conflict choices, default `[]`, in the format below.
 
@@ -335,7 +335,7 @@ Expiry is exact: a new operation is invalid when server time is at or after `exp
 | `keep_encode_supersede_source`: `{file_id}` | Proposal includes the child/parent status changes. Same result shape; kind `file.keep_encode.v1`. |
 | `correct_fingerprint`: `{file_id, fingerprint: Fingerprint, same_bytes_confirmed: true}` | Proposal includes old/new fingerprint and file revision. Result `{file_id, revision}`; kind `file.fingerprint.correct.v1`. |
 | `complete_fingerprint`: `{file_id, fingerprint: Fingerprint, same_file_confirmed: true}` | Proposal includes provisional/current and complete fingerprint. Result `{file_id, revision}`; kind `file.fingerprint.complete.v1`. |
-| `merge_provisional`: `{provisional_file_id, survivor_file_id, same_file_confirmed: true, collection: <collection object>|null}` | Proposal is the full merged review model below. Result `{removed_file_id, survivor_file_id, revision, changed_related_files: [{file_id, revision}]}`; kind `file.merge.v1`. Optional collection defaults to null. |
+| `merge_provisional`: `{provisional_file_id, survivor_file_id, same_file_confirmed: true, collection: <collection object>\|null}` | Proposal is the full merged review model below. Result `{removed_file_id, survivor_file_id, revision, changed_related_files: [{file_id, revision}]}`; kind `file.merge.v1`. Optional collection defaults to null. |
 | `merge_video`: `{duplicate_video_id, survivor_video_id, same_video_confirmed: true}` | Proposal includes both videos' current values (`before.survivor`, `before.duplicate`), the survivor's resulting values (`result`), `moved_file_ids`, `redirected_clip_ids`, `redirected_components: [{video_id, occurrence_id, position}]`, and `blockers`. Takes no resolutions. Result `{removed_video_id, survivor_video_id, revision, changed_files: [{file_id, revision}], changed_related_videos: [{video_id, revision}]}`; kind `video.merge.v1`. |
 
 The explicit identity assertions record the user's intent in the proposed command; they do not constitute fingerprint evidence. A ready token still requires the normal confirmation step.
@@ -458,7 +458,7 @@ A batch is a collection of per-file previews, never one transaction or reusable 
 | Keep encode / supersede source | Child derivation and direct-parent relation, both assessments/revisions |
 | Fingerprint correction | Current fingerprint/revision, exact proposed complete fingerprint, uniqueness |
 | Merge | Both aggregates, incoming/outgoing relationships, conflict choices, and resulting graph/parent limits |
-| Normal rename check | Exact identity, assignment, assessment, clip classification, naming metadata/configuration, prefix uniqueness |
+| Normal rename check | Exact identity, assignment, clip classification, naming metadata/configuration, prefix uniqueness; assessment is irrelevant |
 | Restoration check | Exact identity and historical target validity; assessment alone is irrelevant |
 | Successful rename report | Receipt first; otherwise signed completed-work binding and target existence, without preview freshness checks |
 | Detection dismissal | Owner revision and that the file currently has the code |
