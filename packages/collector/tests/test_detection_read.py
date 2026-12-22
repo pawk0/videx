@@ -53,6 +53,28 @@ def test_zero_scan_skips_blocks_cut_by_a_chunk_boundary() -> None:
     assert ZeroBlocks().detection() is None
 
 
+def test_zero_blocks_inside_padding_do_not_count() -> None:
+    scan = ZeroScan()
+    scan.feed(0, data_block() + bytes(4 * MIB) + data_block() + bytes(MIB))
+    assert scan.end == 7 * MIB
+    assert scan.result() == ZeroBlocks(5, MIB)
+    # Only blocks wholly inside an area are left out.
+    assert scan.result([(100, 4 * MIB - 1)]) == ZeroBlocks(3, 3 * MIB)
+    assert scan.result([(100, 5 * MIB), (6 * MIB, 7 * MIB)]) == ZeroBlocks()
+    assert ZeroScan().end == 0
+
+
+def test_hashing_leaves_out_the_padding_of_the_container(tmp_path: Path) -> None:
+    path = tmp_path / "reserved.mp4"
+    reserved = HEAD + box(b"free", bytes(4 * MIB))
+    path.write_bytes(reserved + box(b"mdat", b"\x01" * MIB))
+    assert hash_file(path).zero_blocks == ZeroBlocks()
+    # Zeros in the media of the same file still count.
+    path.write_bytes(reserved + box(b"mdat", b"\x01" * MIB + bytes(3 * MIB)))
+    found = hash_file(path).zero_blocks
+    assert found is not None and (found.blocks, found.first_offset) == (2, 6 * MIB)
+
+
 def test_hashing_finds_zero_filled_blocks(tmp_path: Path) -> None:
     path = tmp_path / "unfinished.mkv"
     path.write_bytes(data_block(20) + bytes(3 * MIB) + data_block(1) + bytes(MIB // 2))
@@ -418,6 +440,17 @@ def test_continuity_breaks_on_real_files(tmp_path: Path) -> None:
     # A remux to another container drops the counters.
     remuxed = joined(folder, [0, 1, 3, 4, 5], "gap.mkv")
     assert scan_timeline(remuxed, "matroska").continuity == Continuity()
+
+
+@pytest.mark.ffmpeg
+def test_room_reserved_for_an_index_is_not_an_unfinished_download(tmp_path: Path) -> None:
+    source = joined(segmented(tmp_path), [0, 1, 2, 3, 4, 5], "source.mp4")
+    for name, option in (("a.mp4", "-moov_size"), ("a.mkv", "-reserve_index_space")):
+        path = tmp_path / name
+        args = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-c", "copy"]
+        subprocess.run([*args, option, str(4 * MIB), str(path)], check=True)
+        assert path.read_bytes().count(bytes(2 * MIB)) == 1  # The room is there, and empty.
+        assert hash_file(path).zero_blocks == ZeroBlocks(), name
 
 
 def damaged_ts(tmp_path: Path) -> tuple[Path, Path]:

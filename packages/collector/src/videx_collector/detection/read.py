@@ -13,7 +13,9 @@ Checks and their details:
 
 - ``zero_filled_blocks`` (during hashing): 1 MiB blocks at 1 MiB-aligned offsets that are
   entirely zero bytes, as a download client leaves where it reserved space for data that never
-  arrived. Details: ``blocks`` (how many), ``first_offset`` (bytes).
+  arrived. Blocks inside padding the container declares (``videx_collector.detection.
+  structure``) are meant to be empty and do not count; the container is only looked at when a
+  file has such blocks. Details: ``blocks`` (how many), ``first_offset`` (bytes).
 - ``timestamp_gaps`` (a full ffprobe packet scan, run only when the file is read): a jump in the
   timestamps of an audio or video stream, as left where a downloader skipped HLS or DASH
   segments that failed. The file still declares its full duration, so ``truncated`` cannot see
@@ -80,6 +82,7 @@ out of time still reports the breaks it logged before stopping.
 import os
 import re
 import statistics
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -114,11 +117,16 @@ class ZeroBlocks:
 
 
 class ZeroScan:
-    """Counts the all-zero aligned blocks of a file fed to it in order, chunk by chunk."""
+    """Finds the all-zero aligned blocks of a file fed to it in order, chunk by chunk."""
 
     def __init__(self) -> None:
-        self.blocks = 0
-        self.first_offset: int | None = None
+        # (start, end) offsets of the stretches of such blocks.
+        self._runs: list[tuple[int, int]] = []
+
+    @property
+    def end(self) -> int:
+        """Where the last all-zero block found ends; 0 when there is none."""
+        return self._runs[-1][1] if self._runs else 0
 
     def feed(self, offset: int, chunk: bytes) -> None:
         """``chunk`` starts ``offset`` bytes into the file. A block cut by a chunk boundary is
@@ -127,12 +135,24 @@ class ZeroScan:
         # comparing a memoryview or a slice is far slower.
         for start in range(-offset % ZERO_BLOCK, len(chunk) - ZERO_BLOCK + 1, ZERO_BLOCK):
             if chunk.startswith(_ZEROS, start):
-                self.blocks += 1
-                if self.first_offset is None:
-                    self.first_offset = offset + start
+                at = offset + start
+                if self.end == at and self._runs:
+                    self._runs[-1] = (self._runs[-1][0], at + ZERO_BLOCK)
+                else:
+                    self._runs.append((at, at + ZERO_BLOCK))
 
-    def result(self) -> ZeroBlocks:
-        return ZeroBlocks(self.blocks, self.first_offset)
+    def result(self, padding: Iterable[tuple[int, int]] = ()) -> ZeroBlocks:
+        """The blocks found, but for those wholly inside one of the ``padding`` areas, given as
+        (start, end) offsets."""
+        areas = list(padding)
+        blocks, first = 0, None
+        for start, end in self._runs:
+            for at in range(start, end, ZERO_BLOCK):
+                if any(a <= at and at + ZERO_BLOCK <= b for a, b in areas):
+                    continue
+                blocks += 1
+                first = at if first is None else first
+        return ZeroBlocks(blocks, first)
 
 
 # ---------------------------------------------------------------- timestamp gaps

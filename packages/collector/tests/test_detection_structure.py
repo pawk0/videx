@@ -1,10 +1,10 @@
-"""The sizes a container declares, compared with the file (videx_collector.detection.structure)."""
+"""What a container's headers say of its layout (videx_collector.detection.structure)."""
 
 from pathlib import Path
 
 import pytest
 
-from videx_collector.detection.structure import missing_bytes
+from videx_collector.detection.structure import missing_bytes, padding
 
 
 def box(kind: bytes, payload: bytes = b"") -> bytes:
@@ -63,3 +63,36 @@ def test_other_or_damaged_files_say_nothing(tmp_path: Path) -> None:
         assert missing(tmp_path, data) == 0
     # A size that no file has still fits the details of a detected issue.
     assert missing(tmp_path, FTYP + b"\x00\x00\x00\x01mdat" + b"\xff" * 8) == 2**63 - 1
+
+
+def areas(tmp_path: Path, data: bytes, until: int | None = None) -> list[tuple[int, int]]:
+    path = tmp_path / "file"
+    path.write_bytes(data)
+    return padding(path, len(data) if until is None else until)
+
+
+def test_padding_in_an_mp4(tmp_path: Path) -> None:
+    data = FTYP + box(b"free", bytes(500)) + MOOV + box(b"skip", bytes(20)) + box(b"mdat", b"x")
+    first = len(FTYP) + 8
+    second = first + 500 + len(MOOV) + 8
+    assert areas(tmp_path, data) == [(first, first + 500), (second, second + 20)]
+    assert areas(tmp_path, data, until=second - 8) == [(first, first + 500)]
+    # Nothing is known past a damaged header, nor of a box that runs past the end.
+    assert areas(tmp_path, FTYP + b"\x00\x00\x00\x02junk" + box(b"free", bytes(9))) == []
+    assert areas(tmp_path, FTYP + box(b"free", bytes(500))[:-1]) == []
+    assert areas(tmp_path, b"RIFF" + bytes(40)) == []
+
+
+def test_padding_in_a_matroska_file(tmp_path: Path) -> None:
+    void = b"\xec\x41\xf4" + bytes(500)
+    cluster = b"\x1f\x43\xb6\x75\x84" + bytes(4)
+    head = EBML + SEGMENT + b"\x01" + b"\xff" * 7  # Of unknown size, as in a live recording.
+    first = len(head) + 3
+    second = first + 500 + len(cluster) + 3
+    whole = head + void + cluster + void
+    assert areas(tmp_path, whole) == [(first, first + 500), (second, second + 500)]
+    assert areas(tmp_path, whole, until=first + 10) == [(first, first + 500)]
+    # Where a cluster of unknown size ends is not known either.
+    endless = b"\x1f\x43\xb6\x75\xff" + bytes(4)
+    assert areas(tmp_path, head + void + endless + void) == [(first, first + 500)]
+    assert areas(tmp_path, EBML) == []

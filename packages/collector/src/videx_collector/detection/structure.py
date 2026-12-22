@@ -1,5 +1,6 @@
-"""The sizes a file's own container declares, compared with the file (part of the probe checks,
-``videx_collector.detection.probe``), and the ISO BMFF box headers the read checks also walk.
+"""What the headers of a file's own container say of its layout: the sizes they declare, compared
+with the file (part of the probe checks, ``videx_collector.detection.probe``), and, for the read
+checks, the areas set aside as padding and the ISO BMFF boxes.
 
 ``missing_bytes`` needs no ffprobe, so it also works on a file ffprobe cannot open, such as an
 MP4 cut off before the index at its end. It reads only headers:
@@ -11,6 +12,9 @@ MP4 cut off before the index at its end. It reads only headers:
   live recording leaves its size unknown, which says nothing.
 
 A file cut exactly between two boxes, and any other container, is not seen here.
+
+``padding`` finds the areas a muxer left empty on purpose, such as room for an index: ``free``
+and ``skip`` boxes at the top level, and Matroska ``Void`` elements beside the clusters.
 """
 
 import os
@@ -24,8 +28,10 @@ from videx_contracts.common import INT64_MAX
 MEDIA_BOXES = frozenset({b"mdat", b"moov", b"moof"})
 # The types an ISO BMFF file starts with; older QuickTime files have no ``ftyp``.
 FIRST_BOXES = MEDIA_BOXES | {b"ftyp", b"styp", b"free", b"skip", b"wide", b"pnot"}
+PADDING_BOXES = frozenset({b"free", b"skip"})
 EBML_ID = b"\x1a\x45\xdf\xa3"
 SEGMENT_ID = b"\x18\x53\x80\x67"
+VOID_ID = b"\xec"
 # Elements looked at before giving up on finding the Segment: it follows the EBML header, with
 # at most some padding between.
 MAX_LEADING_ELEMENTS = 8
@@ -91,25 +97,79 @@ def _boxes_end(handle: BinaryIO, end: int) -> int:
     return pos + last.size if last is not None and last.kind in MEDIA_BOXES else end
 
 
-def _segment_end(handle: BinaryIO, end: int) -> int:
-    """Where the Matroska Segment ends, or ``end`` when it is not found or declares no size."""
+class Element(NamedTuple):
+    id: bytes
+    offset: int
+    header: int
+    size: int | None  # Of the content, without the header; None when unknown.
+
+
+def _element_at(handle: BinaryIO, pos: int) -> Element | None:
+    """The EBML element whose header is at ``pos``; None at the end or when it is damaged."""
+    _ = handle.seek(pos)
+    head = handle.read(12)
+    id_length = _vint_length(head)
+    size_length = _vint_length(head[id_length:])
+    header = id_length + size_length
+    if not id_length or id_length > 4 or not size_length or header > len(head):
+        return None
+    mask = (1 << 7 * size_length) - 1
+    size = int.from_bytes(head[id_length:header], "big") & mask
+    return Element(head[:id_length], pos, header, None if size == mask else size)
+
+
+def _segment(handle: BinaryIO) -> Element | None:
     pos = 0
     for _ in range(MAX_LEADING_ELEMENTS):
-        _ = handle.seek(pos)
-        head = handle.read(12)
-        id_length = _vint_length(head)
-        size_length = _vint_length(head[id_length:])
-        if not id_length or id_length > 4 or not size_length or id_length + size_length > len(head):
-            return end
-        header = id_length + size_length
-        mask = (1 << 7 * size_length) - 1
-        size = int.from_bytes(head[id_length:header], "big") & mask
-        if size == mask:  # All ones: unknown.
-            return end
-        pos += header + size
-        if head[:id_length] == SEGMENT_ID:
-            return pos
-    return end
+        element = _element_at(handle, pos)
+        if element is None or element.id == SEGMENT_ID:
+            return element
+        if element.size is None:
+            return None
+        pos += element.header + element.size
+    return None
+
+
+def _segment_end(handle: BinaryIO, end: int) -> int:
+    """Where the Matroska Segment ends, or ``end`` when it is not found or declares no size."""
+    segment = _segment(handle)
+    if segment is None or segment.size is None:
+        return end
+    return segment.offset + segment.header + segment.size
+
+
+def padding(path: Path, until: int) -> list[tuple[int, int]]:
+    """The (start, end) offsets of the content of the padding areas that start before
+    ``until``, in file order; those after a damaged header are not found. Raises ``OSError``
+    when the file cannot be read."""
+    with path.open("rb") as handle:
+        end = handle.seek(0, os.SEEK_END)
+        _ = handle.seek(0)
+        head = handle.read(8)
+        if head[:4] == EBML_ID:
+            return list(_voids(handle, min(until, end)))
+        if head[4:] not in FIRST_BOXES:
+            return []
+        found: list[tuple[int, int]] = []
+        for box in boxes(handle, 0, end):
+            if box.offset >= until:
+                break
+            if box.kind in PADDING_BOXES:
+                found.append((box.offset + box.header, box.offset + box.size))
+        return found
+
+
+def _voids(handle: BinaryIO, until: int) -> Iterator[tuple[int, int]]:
+    segment = _segment(handle)
+    if segment is None:
+        return
+    pos = segment.offset + segment.header
+    while pos < until and (element := _element_at(handle, pos)) is not None:
+        if element.size is None:  # A live recording's cluster: where it ends is not known.
+            return
+        pos += element.header + element.size
+        if element.id == VOID_ID:
+            yield element.offset + element.header, pos
 
 
 def _vint_length(data: bytes) -> int:

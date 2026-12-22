@@ -10,11 +10,16 @@ Checks and their details:
   (``videx_collector.inspection``), such as an MP4 without its index. No details.
 - ``truncated``: the file is shorter than its container declares
   (``videx_collector.detection.structure``), or the primary video stream's last packet ends more
-  than ``LENGTH_TOLERANCE_US`` before the duration the file declares (``format.duration``, else
-  the stream's), which a cut-off file keeps from its header. Details: ``missing_bytes`` for the
-  first; ``declared_us`` and ``ends_at_us`` for the second, or, when the part of the file read
-  holds no packet of any stream, ``ends_before_us`` (where that part starts) instead of the
-  latter.
+  than ``LENGTH_TOLERANCE_US`` before the length declared for it, which a cut-off file keeps from
+  its header, and no packet of any stream starts that close to the end of the file's duration: a
+  cut ends them all. (Where a packet ends proves nothing: a subtitle stored before the cut can
+  stay on screen until after it.) The declared length is where the stream itself says it ends
+  (the Matroska ``DURATION`` tag, else its ``start_time`` and ``duration``), at most the file's
+  duration (``format.duration``, else the stream's), or that duration when the stream does not
+  say.
+  Details: ``missing_bytes`` for the first; ``declared_us`` and ``ends_at_us`` for the second,
+  or, when the part of the file read holds no packet of any stream, ``ends_before_us`` (where
+  that part starts) instead of the latter.
 - ``audio_missing``: no stream of type ``audio``. No details.
 - ``audio_video_length_mismatch``: the last audio packet (of any audio stream) and the primary
   video stream's last packet end more than ``LENGTH_TOLERANCE_US`` apart. Details:
@@ -30,7 +35,9 @@ the declared end (``-read_intervals START%END``, from the keyframe before it to 
 file). ``END`` is ``TAIL_READ_END_S`` (``videx_collector.inspection``), later than any packet:
 ffprobe reads the end fields of an interval without an end, unset, and where memory is not
 zeroed, as on Windows, the read then stops after an arbitrary number of packets. A packet ends
-at its ``pts`` (else ``dts``) plus its duration; ends are measured from ``format.start_time``.
+at its ``pts`` (else ``dts``) plus its duration; ends are measured from ``format.start_time``,
+except in Matroska, whose duration counts from zero (unless it is shorter than the start time,
+as some muxers write it).
 Without a declared duration, the length checks have nothing to compare and find nothing.
 
 The probe checks run together or not at all: when the tail packets cannot be read, the
@@ -39,7 +46,7 @@ ffprobe cannot open, which has only ``unreadable`` and the container's size to g
 incomplete, so any later run that reads the file replaces it.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import cast
 
@@ -77,9 +84,8 @@ def tail_start_us(declared_us: int) -> int:
     return max(0, declared_us - TAIL_US)
 
 
-def stream_ends(packets: Sequence[object], start_us: int) -> dict[int, int]:
-    """Each stream's latest packet end among ``packets``, measured from ``start_us``."""
-    ends: dict[int, int] = {}
+def _packet_times(packets: Sequence[object], start_us: int) -> Iterator[tuple[int, int, int]]:
+    """The stream index, start and end of each packet with a time, measured from ``start_us``."""
     for raw in packets:
         packet = _obj(raw)
         index = packet.get("stream_index")
@@ -90,9 +96,49 @@ def stream_ends(packets: Sequence[object], start_us: int) -> dict[int, int]:
             at = _micros(packet.get("dts_time"))
         if at is None:
             continue
-        end = at + (_micros(packet.get("duration_time")) or 0) - start_us
+        at -= start_us
+        yield index, at, at + (_micros(packet.get("duration_time")) or 0)
+
+
+def stream_ends(packets: Sequence[object], start_us: int) -> dict[int, int]:
+    """Each stream's latest packet end among ``packets``, measured from ``start_us``."""
+    ends: dict[int, int] = {}
+    for index, _, end in _packet_times(packets, start_us):
         ends[index] = max(end, ends.get(index, end))
     return ends
+
+
+def _origin_us(fmt: JsonObject, declared_us: int) -> int:
+    """The timestamp the file's declared duration counts from."""
+    start = _micros(fmt.get("start_time")) or 0
+    name = fmt.get("format_name")
+    if isinstance(name, str) and "matroska" in name and declared_us >= start:
+        return 0
+    return start
+
+
+def _clock_us(value: object) -> int | None:
+    """A Matroska ``DURATION`` tag, such as ``00:01:30.040000000``, in microseconds."""
+    if not isinstance(value, str) or value.count(":") != 2:
+        return None
+    hours, minutes, seconds = value.strip().split(":")
+    micros = _micros(seconds)
+    if not hours.isdecimal() or not minutes.isdecimal() or micros is None:
+        return None
+    return (int(hours) * 60 + int(minutes)) * 60_000_000 + micros
+
+
+def _stream_length_us(stream: JsonObject, declared_us: int, origin_us: int) -> int:
+    """Where the stream itself says it ends, counted like the file's duration; that duration
+    when it does not say."""
+    tags = _obj(stream.get("tags"))
+    # mkvmerge adds the language to the name of a tag.
+    length = next((t for k in tags if k.startswith("DURATION") and (t := _clock_us(tags[k]))), None)
+    if length is None:
+        length = _micros(stream.get("duration"))
+        if length:
+            length += max(0, (_micros(stream.get("start_time")) or 0) - origin_us)
+    return min(length, declared_us) if length and length > 0 else declared_us
 
 
 def probe_detections(
@@ -115,15 +161,20 @@ def probe_detections(
         found.append(DetectionInput(code="audio_missing"))
     cut: Details = {}
     if packets is not None and primary_index is not None and declared_us is not None:
-        start = _micros(_obj(root.get("format")).get("start_time")) or 0
-        ends = stream_ends(packets, start)
+        origin = _origin_us(_obj(root.get("format")), declared_us)
+        ends = stream_ends(packets, origin)
+        video = next((s for s in streams if s.get("index") == primary_index), {})
+        length = _stream_length_us(video, declared_us, origin)
+        # A cut ends every stream: one that goes on to the end of the duration rules it out.
+        last = max((at for _, at, _ in _packet_times(packets, origin)), default=0)
+        cut_off = last < declared_us - LENGTH_TOLERANCE_US
         tail = tail_start_us(declared_us)
         video_end = ends.get(primary_index)
         audio_end = max((e for i, e in ends.items() if i in audio), default=None)
-        if video_end is not None and declared_us - video_end > LENGTH_TOLERANCE_US:
-            cut = {"declared_us": declared_us, "ends_at_us": video_end}
-        elif not ends and declared_us - tail > LENGTH_TOLERANCE_US:
-            cut = {"declared_us": declared_us, "ends_before_us": tail}
+        if video_end is not None and cut_off and length - video_end > LENGTH_TOLERANCE_US:
+            cut = {"declared_us": length, "ends_at_us": video_end}
+        elif not ends and length - tail > LENGTH_TOLERANCE_US:
+            cut = {"declared_us": length, "ends_before_us": tail}
         mismatch = _length_mismatch(video_end, audio_end, tail) if audio else None
         if mismatch is not None:
             found.append(DetectionInput(code="audio_video_length_mismatch", details=mismatch))
