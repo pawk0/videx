@@ -21,7 +21,7 @@ from server_helpers import (
 )
 from videx_server.app import build_services, create_app
 from videx_server.services.context import Services
-from videx_server.web.routes import local_path, see_other
+from videx_server.web.requests import local_path, see_other
 
 
 def csrf_from(html: str) -> str:

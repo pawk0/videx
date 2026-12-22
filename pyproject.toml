@@ -109,9 +109,9 @@ redundant-cast = "error"
 protected-access = "error"
 
 # Starlette's Request type exposes implicit Any through its generic state parameter; browser
-# routes take Request directly, so only that diagnostic is relaxed, only for that module.
+# routes take Request directly, so only that diagnostic is relaxed, only for that package.
 [[tool.pyrefly.sub-config]]
-matches = "packages/server/src/videx_server/web/routes.py"
+matches = "packages/server/src/videx_server/web/**/*.py"
 
 [tool.pyrefly.sub-config.errors]
 partially-unknown-type = false
