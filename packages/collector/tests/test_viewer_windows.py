@@ -254,30 +254,32 @@ def test_without_a_window_system_nothing_is_followed() -> None:
 def test_the_collector_places_its_viewer_and_keeps_the_position(tmp_path: Path) -> None:
     window = make_window(tmp_path)
     system = FakeWindows()
-    window.viewer_windows.system = system
-    window.viewer_windows.remembered = Placement(RIGHT_MAXIMIZED, "maximized")
+    window.copies.windows.system = system
+    window.copies.windows.remembered = Placement(RIGHT_MAXIMIZED, "maximized")
     script = "import sys, time; open(sys.argv[1], 'w').close(); time.sleep(30)"
     started = tmp_path / "started"
-    window.save_compare_settings(
-        CompareSettings(sys.executable, f'-c "{script}" "{started}" {{left}} {{right}}', [])
+    window.settings.compare = CompareSettings(
+        sys.executable, f'-c "{script}" "{started}" {{left}} {{right}}', []
     )
     a, b = tmp_path / "a.mkv", tmp_path / "b.mkv"
     _ = a.write_bytes(b"x"), b.write_bytes(b"x")
     try:
-        assert window.compare_paths(a, b)
+        assert window.copies.compare_paths(a, b)
         wait_until(started.exists)
-        pid = window.viewers[0].process.pid
+        pid = window.copies.viewers[0].process.pid
         system.windows[pid] = normal(0, 0, 800, 600)
         wait_until(lambda: system.calls == [("move", pid, 1920, 0), ("maximize", pid, 0, 0)])
         system.windows[pid] = normal(2300, 200, 3100, 800)  # Restored and moved.
-        wait_until(lambda: window.settings.value("compare/window") == "2300,200,3100,800")
+        wait_until(lambda: window.settings.store.value("compare/window") == "2300,200,3100,800")
         system.windows[pid] = Placement(RIGHT_SCREEN, "fullscreen")
-        wait_until(lambda: window.settings.value("compare/window") == "1920,0,4480,1400,fullscreen")
-        window.settings.sync()
-        restarted = make_window(tmp_path).viewer_windows.remembered
+        wait_until(
+            lambda: window.settings.store.value("compare/window") == "1920,0,4480,1400,fullscreen"
+        )
+        window.settings.store.sync()
+        restarted = make_window(tmp_path).copies.windows.remembered
         assert restarted == Placement(RIGHT_SCREEN, "fullscreen")
     finally:
-        for viewer in window.viewers:
+        for viewer in window.copies.viewers:
             viewer.process.kill()
             _ = viewer.process.wait()
         _ = window.close()

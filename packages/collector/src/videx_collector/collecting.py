@@ -143,6 +143,15 @@ class CollectedFile(Lifecycle[CollectState]):
             return None
         return SavedFile(self.path, self.result.file_id, self.hashed)
 
+    @property
+    def catalog_file_id(self) -> int | None:
+        """The catalog file this is: the saved record, or an exact match found earlier."""
+        if self.result is not None:
+            return self.result.file_id
+        if self.identification is not None and self.identification.exact_match is not None:
+            return self.identification.exact_match.id
+        return None
+
     def copy(self) -> CollectedFile:
         """An independent copy for background work; the lists it changes are not shared."""
         return dataclasses.replace(

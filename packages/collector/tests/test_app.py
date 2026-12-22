@@ -24,7 +24,9 @@ from videx_collector.hashing import HashResult, LocalSnapshot
 from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import RenameItem
 from videx_collector.trashing import RejectedCheck
-from videx_collector.ui import main_window, tasks
+from videx_collector.ui import connection, main_window, tasks
+from videx_collector.ui.connection import check_connection
+from videx_collector.ui.desktop import TRASH_NAME, VIDEO_FILE_FILTER
 from videx_collector.ui.dialogs import (
     RenameDialog,
     ReviewDialog,
@@ -32,16 +34,10 @@ from videx_collector.ui.dialogs import (
     field_label,
     format_value,
 )
-from videx_collector.ui.main_window import (
-    VIDEO_FILE_FILTER,
-    MainWindow,
-    check_connection,
-    first_few,
-    format_bytes,
-    format_duration,
-    identification_cell,
-)
+from videx_collector.ui.main_window import MainWindow
+from videx_collector.ui.rows import identification_cell
 from videx_collector.ui.server import checks_mismatch, server_summary
+from videx_collector.ui.text import first_few, format_bytes, format_duration
 from videx_contracts.api.previews import (
     CollectionResult,
     Conflict,
@@ -205,25 +201,25 @@ def test_main_window_shows_whether_the_server_is_reachable(
         http = httpx.Client(transport=httpx.MockTransport(handle))
         return VidexClient(url, key, http=http, batch_limit=batch_limit)
 
-    monkeypatch.setattr(main_window, "VidexClient", fake_client)
+    monkeypatch.setattr(connection, "VidexClient", fake_client)
     window = make_window(tmp_path)
-    assert window.connection_label.text() == ""  # Not configured: nothing to check.
+    assert window.server_status.text() == ""  # Not configured: nothing to check.
     assert asked == []
-    window.settings.setValue("server_url", "http://videx.test")
+    window.settings.server_url = "http://videx.test"
     _ = window.keys.save("k" * 40)
-    window.check_server()
-    assert "Checking" in window.connection_label.text()
-    wait_until(lambda: window.connection is not None)
-    assert "Connected" in window.connection_label.text()
-    assert "Videx Server 0.20.0. Server time" in window.connection_label.toolTip()
+    window.server_status.check()
+    assert "Checking" in window.server_status.text()
+    wait_until(lambda: window.server_status.connection is not None)
+    assert "Connected" in window.server_status.text()
+    assert "Videx Server 0.20.0. Server time" in window.server_status.toolTip()
     assert asked == ["http://videx.test/api/v1/server-info"]
     client = window.client()
     assert client is not None and client.batch_limit == 7  # The server's limit, unasked.
 
     answers[0] = 401
-    window.check_server()
-    wait_until(lambda: window.checking is None)
-    assert "API key rejected" in window.connection_label.text()
+    window.server_status.check()
+    wait_until(lambda: window.server_status.checking is None)
+    assert "API key rejected" in window.server_status.text()
 
 
 def test_background_task_results_reach_the_ui_after_garbage_collection() -> None:
@@ -469,7 +465,7 @@ def test_confirmed_duplicates_go_to_the_trash_and_one_copy_stays(
     wait_until(lambda: not window.running)
     assert trashed == [second]
     assert [i.path for i in window.items] == [first, other]
-    assert window.status.text() == f"Moved 1 duplicate file(s) to the {main_window.TRASH_NAME}."
+    assert window.status.text() == f"Moved 1 duplicate file(s) to the {TRASH_NAME}."
 
     window.duplicates_button.click()
     assert window.status.text() == "No duplicates among the collected files."
@@ -568,7 +564,9 @@ def test_reread_option_reaches_the_collect_job(tmp_path: Path) -> None:
     (tmp_path / "a.mkv").write_bytes(b"1")
     window.add_paths([tmp_path / "a.mkv"])
     window.reread.setChecked(True)
-    _, job = window.batch.collect_job(window.ffprobe, [], window.cache, window.reread.isChecked())
+    _, job = window.batch.collect_job(
+        window.settings.ffprobe, [], window.cache, window.reread.isChecked()
+    )
     assert job.cache is cache and job.verify
 
 

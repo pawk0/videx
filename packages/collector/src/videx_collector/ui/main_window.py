@@ -1,36 +1,25 @@
 """Main collector window: select files, collect, review, rename, trash rejected files and
 duplicate copies."""
 
-import json
-import os
-import subprocess
-import sys
 import threading
-import time
 import webbrowser
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
-from typing import Literal, cast, override
+from typing import override
 
-import httpx
 from pydantic import ValidationError
 from PySide6.QtCore import (
-    QByteArray,
-    QFile,
     QPoint,
     QSettings,
     QStringListModel,
     Qt,
     QThreadPool,
     QTimer,
-    QUrl,
 )
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
-    QColor,
-    QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
     QGuiApplication,
@@ -53,13 +42,11 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from videx_collector.batch import (
-    Added,
     Batch,
     BatchProgress,
     Collected,
@@ -70,26 +57,14 @@ from videx_collector.batch import (
     retry,
 )
 from videx_collector.cache import HashCache
-from videx_collector.client import ApiError, UncertainOutcome, VidexClient
+from videx_collector.client import VidexClient
 from videx_collector.collecting import (
-    VIDEO_EXTENSIONS,
     CollectedFile,
-    CollectState,
     needs_read_note,
 )
-from videx_collector.comparing import (
-    DEFAULT_PROGRAM,
-    CompareSettings,
-    Viewer,
-    compare_argv,
-    launch,
-)
 from videx_collector.credentials import KeyStore
-from videx_collector.links import CompareRequest, PlayRequest, parse_link
-from videx_collector.locating import Candidate, Located, locate
 from videx_collector.renaming import RenameItem
 from videx_collector.trashing import (
-    Duplicate,
     RejectedCheck,
     Trash,
     Trashed,
@@ -98,295 +73,35 @@ from videx_collector.trashing import (
     trash_duplicates,
 )
 from videx_collector.ui import tasks
+from videx_collector.ui.connection import ServerStatus
+from videx_collector.ui.desktop import (
+    TRASH_NAME,
+    VIDEO_FILE_FILTER,
+    reveal_in_file_manager,
+    system_trash,
+)
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
-from videx_collector.ui.server import checks_mismatch, server_summary
-from videx_collector.ui.text import notes_line, notes_lines
-from videx_collector.viewer_windows import Placement, ViewerWindows, window_system
+from videx_collector.ui.local_copies import LocalCopies
+from videx_collector.ui.rows import COLUMNS, STATE_LABELS, row_cells
+from videx_collector.ui.settings import Settings
+from videx_collector.ui.text import (
+    adding_message,
+    duplicate_line,
+    first_few,
+    format_bytes,
+    format_duration,
+    list_size,
+)
 from videx_contracts.api.previews import CollectionOrigin, Resolution
-from videx_contracts.api.resources import ServerInfo
 from videx_contracts.common import OriginInput
 
-STATE_LABELS: dict[CollectState, str] = {
-    "queued": "Queued",
-    "saved": "Saved",
-    "review": "Needs review",
-    "merge_required": "Merge in catalog",
-    "uncertain": "Unconfirmed — retry",
-    "failed": "Failed",
-}
-# Sort order for the Status column: what needs attention first.
-STATE_ORDER: dict[CollectState, int] = {
-    "failed": 0,
-    "uncertain": 1,
-    "review": 2,
-    "merge_required": 3,
-    "queued": 4,
-    "saved": 5,
-}
-# Light backgrounds with a fixed dark text color, so cells stay readable in dark themes too.
-STATE_COLORS: dict[CollectState, str] = {
-    "saved": "#d6efd8",
-    "review": "#fdf0c2",
-    "merge_required": "#fdf0c2",
-    "uncertain": "#ffdcb8",
-    "failed": "#f7cfcf",
-}
-STATE_TEXT_COLOR = "#1b1b1b"
-COLUMNS = ["File", "Status", "Catalog", "Identification", "Details"]
 ORIGIN_KIND_LABELS = {"website": "Website name", "url": "Web URL", "magnet": "Magnet link"}
-VIDEO_FILE_FILTER = (
-    "Video files (" + " ".join(f"*{ext}" for ext in sorted(VIDEO_EXTENSIONS)) + ");;All files (*)"
-)
 RECENT_ORIGINS_LIMIT = 20
 ITEM_INDEX_ROLE = Qt.ItemDataRole.UserRole
 STOP_WAIT_MS = 35_000  # Longer than the HTTP timeout, so an in-flight save can finish.
-TRASH_NAME = "Recycle Bin" if sys.platform == "win32" else "Trash"
 CONFIRM_LIST_LIMIT = 15
-VIEWER_CHECK_MS = 3000  # A viewer that fails to open a file usually exits within this time.
-VIEWER_PLACE_MS = 50  # How often to look for a new viewer's window, so it moves at once.
-VIEWER_FOLLOW_MS = 500  # How often to note where a viewer's window is.
 # Results that arrive together (a whole group of saves) are drawn together, at most this often.
 ROW_REDRAW_MS = 100
-# How often the main window asks the server whether it is reachable, and how long it waits.
-SERVER_CHECK_MS = 60_000
-SERVER_CHECK_TIMEOUT = httpx.Timeout(5.0)
-
-
-type ConnectionState = Literal["connected", "mismatched", "rejected", "failing", "unreachable"]
-# The mark and words beside the server's address, by what the last check found.
-CONNECTION_LABELS: dict[ConnectionState, tuple[str, str]] = {
-    "connected": ("#2e9d44", "Connected"),
-    "mismatched": ("#d08a00", "Connected, checks differ"),
-    "rejected": ("#d08a00", "Reachable, API key rejected"),
-    "failing": ("#d08a00", "Reachable, but answering with errors"),
-    "unreachable": ("#d0453a", "Not reachable"),
-}
-
-
-@dataclass(frozen=True)
-class Connection:
-    """What one check of the server found; ``detail`` goes in the tooltip."""
-
-    state: ConnectionState
-    detail: str
-    info: ServerInfo | None = None  # What the server said, when it answered.
-
-
-def check_connection(client: VidexClient) -> Connection:
-    """Ask for ``/server-info``: it needs the API key, so success also proves the key works."""
-    try:
-        info = client.server_info()
-    except ApiError as exc:
-        if exc.status == 401:
-            return Connection("rejected", "The server does not accept the API key in Settings.")
-        return Connection("failing", f"The server answered {exc.status}: {exc.message}")
-    except UncertainOutcome as exc:
-        return Connection("unreachable", str(exc))
-    except ValidationError:
-        return Connection("failing", "The server's answer was not what this collector expects.")
-    state: ConnectionState = "connected" if checks_mismatch(info) is None else "mismatched"
-    return Connection(state, server_summary(info), info)
-
-
-@dataclass(frozen=True, slots=True)
-class Wording:
-    """How dialogs and messages put what a catalog lookup is for."""
-
-    verb: str
-    past: str
-    noun: str
-    roles: tuple[str, ...]  # Follows each file's label in questions, one per file.
-
-
-type Purpose = Literal["compare", "play"]
-WORDING: dict[Purpose, Wording] = {
-    "compare": Wording(
-        "Compare", "compared", "Comparison", (", shown on the left", ", shown on the right")
-    ),
-    "play": Wording("Play", "played", "Playing", ("",)),
-}
-MATCH_NOTES = {
-    "tag": "its identity tag and size",
-    "filename": "a filename the catalog knows and its size",
-}
-
-
-def system_trash(path: Path) -> bool:
-    # PySide6 6.12 returns a bool, though its stubs declare (bool, path in trash).
-    result: object = QFile.moveToTrash(str(path))
-    if isinstance(result, tuple):
-        return bool(cast(tuple[object, ...], result)[0])
-    return bool(result)
-
-
-# What an identity tag's status means, short for the cell and in full for its tooltip
-# (docs/API.md section 4); "absent" and "consistent" need no note.
-TAG_NOTES: dict[str, tuple[str, str]] = {
-    "conflicting": (
-        "Videx tag out of date",
-        (
-            "The [vx-…] tag in the filename does not match this file's catalog record. "
-            "Renaming replaces it."
-        ),
-    ),
-    "ambiguous": (
-        "Videx tag unclear",
-        (
-            "The filename has several [vx-…] tags, or its tag matches several catalog files. "
-            "Renaming waits until the filename is fixed."
-        ),
-    ),
-    "malformed": (
-        "Videx tag unreadable",
-        (
-            "The filename has a [vx-…] tag that cannot be read. "
-            "Renaming waits until the filename is fixed."
-        ),
-    ),
-    "unresolved": (
-        "Videx tag unknown",
-        "The [vx-…] tag in the filename matches no file in the catalog.",
-    ),
-}
-
-
-def identification_cell(item: CollectedFile) -> tuple[str, str]:
-    """The Identification column's text and tooltip; empty before the catalog was asked."""
-    ident = item.identification
-    if ident is None:
-        return "", ""
-    parts: list[str] = []
-    tips: list[str] = []
-    if (match := ident.exact_match) is not None:
-        parts.append(
-            f"v{match.video_id} · {match.assessment}"
-            if match.video_id
-            else f"unidentified · {match.assessment}"
-        )
-        tips.append(
-            f"The catalog has this exact file as #{match.id}"
-            + (f", assigned to video v{match.video_id}." if match.video_id else ", unassigned.")
-        )
-    elif item.result is not None and item.result.created:
-        # Asked before the save: a new file is unassigned and unreviewed.
-        parts.append("unidentified · unreviewed")
-        tips.append(
-            f"New in the catalog as #{item.result.file_id}, not assigned to a video yet. "
-            "Use Open in catalog to see possible matches and assign it."
-        )
-    elif item.result is not None:
-        parts.append("in the catalog")
-        tips.append("Saved; use Refresh status to see its video and assessment.")
-    else:
-        parts.append("not in the catalog")
-        tips.append("The catalog has no file with these exact bytes.")
-    if (note := TAG_NOTES.get(ident.identity_hint.status)) is not None:
-        parts.append(note[0])
-        tips.append(note[1])
-    return " · ".join(parts), "\n\n".join(tips)
-
-
-def identification_sort_key(item: CollectedFile, text: str) -> tuple[int, int, str]:
-    """Rows assigned to a video by video id as a number, so v9 comes before v10; then the
-    other answers by their text; rows not asked yet last."""
-    ident = item.identification
-    if ident is not None and ident.exact_match is not None and ident.exact_match.video_id:
-        return 0, ident.exact_match.video_id, text.casefold()
-    return (1 if text else 2), 0, text.casefold()
-
-
-def format_bytes(value: float) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
-        if value < 1000:
-            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
-        value /= 1000
-    return f"{value:.2f} TB"
-
-
-def format_duration(seconds: float) -> str:
-    seconds = max(0, round(seconds))
-    if seconds < 60:
-        return f"{seconds} s"
-    minutes, seconds = divmod(seconds, 60)
-    if minutes < 60:
-        return f"{minutes} min {seconds:02d} s"
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours} h {minutes:02d} min"
-
-
-def first_few(messages: list[str], limit: int = 3) -> str:
-    """The first ``limit`` messages, and how many more there are."""
-    text = "; ".join(messages[:limit])
-    if len(messages) > limit:
-        text += f" (and {len(messages) - limit} more)"
-    return text
-
-
-def list_size(count: int) -> str:
-    return "the list is empty" if count == 0 else f"{count} file(s) in the list"
-
-
-def adding_message(added: Added, listed: int) -> str:
-    """What adding files did, including what was left out and why."""
-    selection = added.selection
-    parts = [f"Added {added.added} file(s); {list_size(listed)}."]
-    if added.already_listed:
-        parts.append(f"{added.already_listed} already listed.")
-    if selection.left_out:
-        parts.append(f"Left out {selection.left_out} file(s) that are not videos.")
-    if selection.missing:
-        parts.append(f"{selection.missing} selected item(s) no longer exist.")
-    for folder, subfolders in selection.unsearched[:2]:
-        parts.append(
-            f"{folder.name} has no videos directly inside; tick Include subfolders to look in "
-            f"its {subfolders} subfolder(s)."
-        )
-    return " ".join(parts)
-
-
-def catalog_file_id(item: CollectedFile) -> int | None:
-    """The catalog file this row refers to: the saved record, or an exact match found earlier."""
-    if item.result is not None:
-        return item.result.file_id
-    if item.identification is not None and item.identification.exact_match is not None:
-        return item.identification.exact_match.id
-    return None
-
-
-def explorer_path(path: Path) -> str:
-    # absolute(), not resolve(): Explorer should select the path the user sees, not a link target.
-    return os.path.normpath(path.absolute())
-
-
-def reveal_in_file_manager(path: Path) -> None:
-    if sys.platform == "win32":
-        # Explorer parses its own command line: only the path may be quoted. A list argument
-        # would quote "/select,<path>" as a whole when it has spaces, and Explorer would then
-        # ignore it and open Documents instead.
-        subprocess.Popen(f'explorer /select,"{explorer_path(path)}"')
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", "-R", str(path)])  # noqa: S607 — macOS system tool on PATH
-    else:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
-
-
-def open_with_default_app(path: Path) -> bool:
-    """Open ``path`` in the program the system uses for its file type; False when it cannot."""
-    return QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.absolute())))
-
-
-class SortItem(QTableWidgetItem):
-    """A cell that sorts by an explicit key instead of its display text."""
-
-    def __init__(self, text: str, key: tuple[int, str] | tuple[int, int, str]) -> None:
-        super().__init__(text)
-        self.key = key
-
-    @override
-    def __lt__(self, other: QTableWidgetItem) -> bool:
-        if isinstance(other, SortItem):
-            return self.key < other.key
-        return super().__lt__(other)
 
 
 class MainWindow(QMainWindow):
@@ -405,22 +120,13 @@ class MainWindow(QMainWindow):
         self.cache = cache
         self.setWindowTitle("Videx Collector")
         self.setAcceptDrops(True)
-        self.settings = settings or QSettings("Videx", "Collector")
+        self.settings = Settings(settings or QSettings("Videx", "Collector"))
         self.keys = keys or KeyStore()
         self.batch = Batch()
         self.running = False
         self.cancel_event = threading.Event()
-        # Set to stop the search for a catalog link's files; None when none is running.
-        self.lookup: threading.Event | None = None
         self.current_file = ""
-        self.viewers: list[Viewer] = []
-        self.viewer_windows = ViewerWindows(
-            window_system(),
-            Placement.parse(self._setting_str("compare/window")),
-            lambda placement: self.settings.setValue("compare/window", placement.text()),
-        )
-        self.viewer_timer = QTimer(self)
-        self.viewer_timer.timeout.connect(self._follow_viewers)
+        self.copies = LocalCopies(self, self.settings, self.batch, cache, self.client)
         # Items whose rows are out of date; ``_redraw_changed`` draws them in one pass.
         self.changed: list[CollectedFile] = []
         self.redraw_timer = QTimer(self)
@@ -429,14 +135,7 @@ class MainWindow(QMainWindow):
         self.redraw_timer.timeout.connect(self._redraw_changed)
 
         self.server_label = QLabel()
-        self.connection_label = QLabel()
-        self.connection_label.setTextFormat(Qt.TextFormat.RichText)
-        # The settings the running check uses; None while none is running.
-        self.checking: tuple[str, str] | None = None
-        self.connection: Connection | None = None
-        self.server_timer = QTimer(self)
-        self.server_timer.setInterval(SERVER_CHECK_MS)
-        self.server_timer.timeout.connect(self.check_server)
+        self.server_status = ServerStatus(self.settings, self.keys)
         settings_button = QPushButton("Settings…")
         settings_button.clicked.connect(self.open_settings)
         self.add_files_button = QPushButton("Add files…")
@@ -444,20 +143,22 @@ class MainWindow(QMainWindow):
         self.add_folder_button = QPushButton("Add folder…")
         self.add_folder_button.clicked.connect(self.add_folder)
         self.subfolders = QCheckBox("Include subfolders")
-        self.subfolders.setChecked(self._setting_bool("include_subfolders", False))
+        self.subfolders.setChecked(self.settings.include_subfolders)
         self.subfolders.toggled.connect(self._save_subfolders)
         self.clear_button = QPushButton("Clear")
         self.clear_button.clicked.connect(self.clear)
         self.origin_kind = QComboBox()
         for kind, label in ORIGIN_KIND_LABELS.items():
             self.origin_kind.addItem(label, kind)
-        saved_kind = self.origin_kind.findData(self._setting_str("origin/kind"))
+        saved_kind = self.origin_kind.findData(self.settings.origin_kind)
         if saved_kind >= 0:
             self.origin_kind.setCurrentIndex(saved_kind)
         self.origin_kind.currentIndexChanged.connect(self._save_origin_kind)
         self.origin_value = QLineEdit()
         self.origin_value.setPlaceholderText("Origin (optional): website name, URL, or magnet link")
-        self.recent_origins = QStringListModel(self._recent_origins(), self)
+        self.recent_origins = QStringListModel(
+            self.settings.recent_origins[:RECENT_ORIGINS_LIMIT], self
+        )
         completer = QCompleter(self.recent_origins, self)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
@@ -488,7 +189,7 @@ class MainWindow(QMainWindow):
             "this collector, so the checks that need a full read run again. Other known files "
             "are not read again."
         )
-        self.read_outdated.setChecked(self._setting_bool("collect/read_outdated", True))
+        self.read_outdated.setChecked(self.settings.read_outdated)
         self.read_outdated.toggled.connect(self._save_read_outdated)
         self.read_outdated.setVisible(cache is not None)
         # Re-reading every file covers the outdated ones too.
@@ -546,8 +247,8 @@ class MainWindow(QMainWindow):
         self.remove_action.triggered.connect(self.remove_selected)
         self.table.addAction(self.remove_action)
         self.auto_size_columns = True
-        header_state = self.settings.value("window/table_header")
-        if isinstance(header_state, QByteArray) and header.restoreState(header_state):
+        header_state = self.settings.table_header
+        if header_state is not None and header.restoreState(header_state):
             self.auto_size_columns = False
         # Shown over the empty list, so a new window says how to start.
         self.placeholder = QLabel(
@@ -567,17 +268,10 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         self.status = QLabel()
         self.status.setWordWrap(True)
-        # Comparing and playing report here, so collection progress does not overwrite them.
-        self.viewer_status = QLabel()
-        self.viewer_status.setWordWrap(True)
-        self.viewer_status.setVisible(False)
-        self.stop_lookup_button = QPushButton("Stop looking")
-        self.stop_lookup_button.setVisible(False)
-        self.stop_lookup_button.clicked.connect(self.stop_lookup)
 
         top = QHBoxLayout()
         top.addWidget(self.server_label)
-        top.addWidget(self.connection_label, 1)
+        top.addWidget(self.server_status, 1)
         top.addWidget(settings_button)
         selection = QHBoxLayout()
         for widget in (
@@ -618,19 +312,19 @@ class MainWindow(QMainWindow):
         layout.addLayout(actions)
         layout.addWidget(self.progress)
         layout.addWidget(self.status)
-        viewer_row = QHBoxLayout()
-        viewer_row.addWidget(self.viewer_status, 1)
-        viewer_row.addWidget(self.stop_lookup_button)
-        layout.addLayout(viewer_row)
+        # Comparing and playing report here, so collection progress does not overwrite them.
+        copies_row = QHBoxLayout()
+        copies_row.addWidget(self.copies.status, 1)
+        copies_row.addWidget(self.copies.stop_button)
+        layout.addLayout(copies_row)
         root = QWidget()
         root.setLayout(layout)
         self.setCentralWidget(root)
-        geometry = self.settings.value("window/geometry")
-        if not (isinstance(geometry, QByteArray) and self.restoreGeometry(geometry)):
+        geometry = self.settings.window_geometry
+        if geometry is None or not self.restoreGeometry(geometry):
             self.resize(1100, 620)
         self._update_server_label()
-        self.check_server()
-        self.server_timer.start()
+        self.server_status.start()
 
     @property
     def items(self) -> list[CollectedFile]:
@@ -638,73 +332,20 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ configuration
 
-    def _setting_str(self, key: str) -> str:
-        value = self.settings.value(key, "")
-        return value if isinstance(value, str) else ""
-
-    def _setting_bool(self, key: str, default: bool) -> bool:
-        value = self.settings.value(key, default)
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, str):  # INI files store booleans as text.
-            return value.lower() == "true"
-        return default
-
     def _save_subfolders(self, checked: bool) -> None:
-        self.settings.setValue("include_subfolders", checked)
+        self.settings.include_subfolders = checked
 
     def _save_read_outdated(self, checked: bool) -> None:
-        self.settings.setValue("collect/read_outdated", checked)
+        self.settings.read_outdated = checked
 
     def _save_origin_kind(self, _index: int) -> None:
-        self.settings.setValue("origin/kind", self.origin_kind.currentData())
-
-    @property
-    def server_url(self) -> str:
-        return self._setting_str("server_url")
-
-    @property
-    def ffprobe(self) -> str | None:
-        return self._setting_str("ffprobe") or None
-
-    @property
-    def compare_settings(self) -> CompareSettings:
-        try:
-            values: object = json.loads(self._setting_str("compare/folders") or "[]")
-        except ValueError:
-            values = None
-        folders = (
-            [v for v in cast(list[object], values) if isinstance(v, str)]
-            if isinstance(values, list)
-            else []
-        )
-        return CompareSettings(
-            self._setting_str("compare/program"), self._setting_str("compare/arguments"), folders
-        )
-
-    def save_compare_settings(self, compare: CompareSettings) -> None:
-        self.settings.setValue("compare/program", compare.program)
-        self.settings.setValue("compare/arguments", compare.arguments)
-        self.settings.setValue("compare/folders", json.dumps(compare.folders))
-
-    @property
-    def last_folder(self) -> str:
-        return self._setting_str("last_folder")
-
-    def _recent_origins(self) -> list[str]:
-        try:
-            values: object = json.loads(self._setting_str("origin/recent") or "[]")
-        except ValueError:
-            return []
-        if not isinstance(values, list):
-            return []
-        return [v for v in cast(list[object], values) if isinstance(v, str)][:RECENT_ORIGINS_LIMIT]
+        self.settings.origin_kind = str(self.origin_kind.currentData())
 
     def remember_origin(self, value: str) -> None:
         recent = [value, *(v for v in self.recent_origins.stringList() if v != value)]
         recent = recent[:RECENT_ORIGINS_LIMIT]
         self.recent_origins.setStringList(recent)
-        self.settings.setValue("origin/recent", json.dumps(recent))
+        self.settings.recent_origins = recent
 
     def _update_server_label(self) -> None:
         key = (
@@ -712,82 +353,33 @@ class MainWindow(QMainWindow):
             if self.keys.persistent and self.keys.load()
             else ("key for this session only" if self.keys.load() else "no API key")
         )
-        self.server_label.setText(f"Server: {self.server_url or 'not configured'} · {key}")
-
-    def _server_settings(self) -> tuple[str, str] | None:
-        key = self.keys.load()
-        return (self.server_url, key) if self.server_url and key else None
-
-    def check_server(self) -> None:
-        """Ask the server, in the background, whether it can be reached with these settings."""
-        wanted = self._server_settings()
-        if wanted is None:
-            self.connection = None
-            self.connection_label.setText("")
-            self.connection_label.setToolTip("")
-            return
-        if self.connection is None:
-            self.connection_label.setText("· Checking the server…")
-            self.connection_label.setToolTip("")
-        if self.checking is not None:
-            return  # The running check asks again if the settings changed meanwhile.
-        try:
-            client = VidexClient(*wanted, timeout=SERVER_CHECK_TIMEOUT)
-        except ValueError as exc:
-            self._show_connection(Connection("unreachable", str(exc)))
-            return
-        self.checking = wanted
-
-        def work(_: tasks.Report) -> Connection:
-            with client:
-                return check_connection(client)
-
-        def finished(found: Connection) -> None:
-            checked, self.checking = self.checking, None
-            if checked != self._server_settings():  # Settings changed meanwhile: ask again.
-                self.connection = None
-                self.check_server()
-                return
-            self._show_connection(found)
-
-        def failed(error: str) -> None:
-            self.checking = None
-            self._show_connection(Connection("failing", error))
-
-        _ = tasks.start(work, finished, failed)
-
-    def _show_connection(self, found: Connection) -> None:
-        self.connection = found
-        color, words = CONNECTION_LABELS[found.state]
-        self.connection_label.setText(f'· <span style="color:{color}">●</span> {words}')
-        self.connection_label.setToolTip(
-            f"{found.detail}\nChecked at {time.strftime('%H:%M:%S')}; checked again every "
-            f"{SERVER_CHECK_MS // 1000} s and after Settings are saved."
-        )
+        self.server_label.setText(f"Server: {self.settings.server_url or 'not configured'} · {key}")
 
     def open_settings(self) -> None:
         dialog = SettingsDialog(
-            self, self.server_url, self.ffprobe or "", self.keys, self.compare_settings
+            self,
+            self.settings.server_url,
+            self.settings.ffprobe or "",
+            self.keys,
+            self.settings.compare,
         )
         if dialog.exec():
-            self.settings.setValue("server_url", dialog.url.text().strip())
-            self.settings.setValue("ffprobe", dialog.ffprobe.text().strip())
-            self.save_compare_settings(dialog.compare_settings())
+            self.settings.server_url = dialog.url.text().strip()
+            self.settings.ffprobe = dialog.ffprobe.text().strip()
+            self.settings.compare = dialog.compare_settings()
         self._update_server_label()
-        self.connection = None  # Show "Checking" until the new settings have been tried.
-        self.check_server()
+        self.server_status.check_new_settings()
 
     def client(self) -> VidexClient | None:
-        key = self.keys.load()
-        if not self.server_url or not key:
+        """A client for the server in the settings, or None after saying what is missing."""
+        url, key = self.settings.server_url, self.keys.load()
+        if not url or not key:
             QMessageBox.information(
                 self, "Videx", "Set the server URL and API key in Settings first."
             )
             return None
         try:
-            info = self.connection.info if self.connection is not None else None
-            limit = info.max_batch_items if info is not None else None
-            return VidexClient(self.server_url, key, batch_limit=limit)
+            return VidexClient(url, key, batch_limit=self.server_status.batch_limit)
         except ValueError as exc:
             QMessageBox.warning(self, "Videx", str(exc))
             return None
@@ -811,15 +403,10 @@ class MainWindow(QMainWindow):
         if not self.running and not self._may_forget(self.items, "Closing", "Close"):
             event.ignore()
             return
-        self._drop_lookup()
-        self.server_timer.stop()
-        self.viewer_timer.stop()
-        self.viewer_windows.stop()
-        for viewer in self.viewers:
-            viewer.close()  # The viewers stay open; only their captured output is dropped.
-        self.viewers = []
-        self.settings.setValue("window/geometry", self.saveGeometry())
-        self.settings.setValue("window/table_header", self.table.horizontalHeader().saveState())
+        self.copies.close()
+        self.server_status.stop()
+        self.settings.window_geometry = self.saveGeometry()
+        self.settings.table_header = self.table.horizontalHeader().saveState()
         super().closeEvent(event)
 
     # ------------------------------------------------------------ selection
@@ -837,16 +424,16 @@ class MainWindow(QMainWindow):
 
     def add_files(self) -> None:
         names, _ = QFileDialog.getOpenFileNames(
-            self, "Select video files", self.last_folder, VIDEO_FILE_FILTER
+            self, "Select video files", self.settings.last_folder, VIDEO_FILE_FILTER
         )
         if names:
-            self.settings.setValue("last_folder", str(Path(names[0]).parent))
+            self.settings.last_folder = str(Path(names[0]).parent)
         self.add_paths([Path(n) for n in names])
 
     def add_folder(self) -> None:
-        name = QFileDialog.getExistingDirectory(self, "Select a folder", self.last_folder)
+        name = QFileDialog.getExistingDirectory(self, "Select a folder", self.settings.last_folder)
         if name:
-            self.settings.setValue("last_folder", name)
+            self.settings.last_folder = name
             self.add_paths([Path(name)])
 
     def add_paths(self, paths: list[Path]) -> None:
@@ -936,41 +523,8 @@ class MainWindow(QMainWindow):
 
     def _fill_row(self, row: int, index: int, item: CollectedFile) -> None:
         """Put ``item`` (``self.items[index]``) in table row ``row``; sorting must be off."""
-        file_id = catalog_file_id(item)
-        catalog = "" if file_id is None else f"#{file_id}"
-        catalog_key = sys.maxsize if file_id is None else file_id
-        if item.result is not None:
-            catalog_tip = f"Saved as catalog file {catalog}. Double-click to open it."
-        elif file_id is not None:
-            catalog_tip = (
-                f"The same bytes are catalog file {catalog}, but this encounter is not "
-                "saved yet. Double-click to open it."
-            )
-        else:
-            catalog_tip = ""
-        hint, hint_tip = identification_cell(item)
-        notes = [item.message, *item.warnings]
-        details = notes_line(notes)
-        cells = [
-            SortItem(item.path.name, (0, item.path.name.casefold())),
-            SortItem(STATE_LABELS[item.state], (STATE_ORDER[item.state], "")),
-            SortItem(catalog, (catalog_key, "")),
-            SortItem(hint, identification_sort_key(item, hint)),
-            SortItem(details, (0 if details else 1, details.casefold())),
-        ]
+        cells = row_cells(item)
         cells[0].setData(ITEM_INDEX_ROLE, index)
-        cells[0].setToolTip(str(item.path))
-        cells[1].setToolTip(cells[1].text())
-        cells[2].setToolTip(catalog_tip)
-        if item.result is None and file_id is not None:
-            font = cells[2].font()
-            font.setItalic(True)  # Known, but this encounter is not saved.
-            cells[2].setFont(font)
-        cells[3].setToolTip(hint_tip)
-        cells[4].setToolTip(notes_lines(notes))
-        if color := STATE_COLORS.get(item.state):
-            cells[1].setBackground(QColor(color))
-            cells[1].setForeground(QColor(STATE_TEXT_COLOR))
         for col, cell in enumerate(cells):
             self.table.setItem(row, col, cell)
 
@@ -994,7 +548,7 @@ class MainWindow(QMainWindow):
         first = selected[0]
         menu = QMenu(self)
         open_action = menu.addAction("Open in catalog")
-        open_action.setEnabled(bool(self.server_url) and catalog_file_id(first) is not None)
+        open_action.setEnabled(bool(self.settings.server_url) and first.catalog_file_id is not None)
         open_action.triggered.connect(lambda: self._open_item(first))
         reveal = menu.addAction("Show in folder")
         reveal.triggered.connect(lambda: reveal_in_file_manager(first.path))
@@ -1005,7 +559,7 @@ class MainWindow(QMainWindow):
         play = menu.addAction("Play")
         play.setEnabled(len(selected) == 1)
         play.setToolTip("Open the selected file in the default video player.")
-        play.triggered.connect(lambda: self.play_path(first.path))
+        play.triggered.connect(lambda: self.copies.play_path(first.path))
         menu.addSeparator()
         copy_path = menu.addAction("Copy path")
         copy_path.triggered.connect(lambda: self._copy([str(i.path) for i in selected]))
@@ -1151,7 +705,7 @@ class MainWindow(QMainWindow):
     def collect(self, only: list[CollectedFile] | None = None) -> None:
         """Collect every row still to collect, or only the rows in ``only``."""
         targets, job = self.batch.collect_job(
-            self.ffprobe,
+            self.settings.ffprobe,
             [],
             self.cache,
             self.reread.isChecked(),
@@ -1479,10 +1033,11 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ catalog links
 
     def _open_item(self, item: CollectedFile) -> bool:
-        file_id = catalog_file_id(item)
-        if file_id is None or not self.server_url:
+        file_id = item.catalog_file_id
+        url = self.settings.server_url
+        if file_id is None or not url:
             return False
-        webbrowser.open(f"{self.server_url.rstrip('/')}/files/{file_id}")
+        webbrowser.open(f"{url.rstrip('/')}/files/{file_id}")
         return True
 
     def _open_cell(self, row: int, _column: int) -> None:
@@ -1496,93 +1051,14 @@ class MainWindow(QMainWindow):
                 return
         self.status.setText("Select a collected file to open it in the catalog.")
 
-    # ------------------------------------------------------------ comparing
-
-    def _say(self, text: str) -> None:
-        """Report on comparing or playing, on a line of its own beside the work status."""
-        self.viewer_status.setText(text)
-        self.viewer_status.setVisible(bool(text))
+    # ------------------------------------------------------------ comparing and playing
 
     def compare_selected(self) -> None:
         selected = self.selected_items()
         if len(selected) != 2:
-            self._say("Select two files to compare.")
+            self.copies.say("Select two files to compare.")
             return
-        self.compare_paths(selected[0].path, selected[1].path)
-
-    def compare_paths(self, left: Path, right: Path, notes: list[str] | None = None) -> bool:
-        """Open ``left`` and ``right`` in the configured viewer; False when it did not start."""
-        for path in (left, right):
-            if not path.is_file():
-                self._say(f"Not compared: {path} is no longer there.")
-                return False
-        compare = self.compare_settings
-        program = compare.program or DEFAULT_PROGRAM
-        try:
-            argv = compare_argv(compare.program, compare.arguments, left, right)
-            viewer = launch(argv)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Videx", f"Check the comparing settings: {exc}.")
-            return False
-        except OSError as exc:
-            QMessageBox.warning(
-                self,
-                "Videx",
-                f"Could not start {program}: {exc.strerror or exc}\n\n"
-                "Set the viewer program in Settings.",
-            )
-            return False
-        for old in [v for v in self.viewers if v.finished()]:
-            old.close()
-            self.viewers.remove(old)
-        self.viewers.append(viewer)
-        self.viewer_windows.watch(viewer.process.pid, viewer.finished, time.monotonic())
-        self._follow_viewers()
-        name = Path(program).name
-        message = f"Comparing {left.name} (left) with {right.name} (right) in {name}."
-        self._say(" ".join([message, *(notes or [])]))
-        QTimer.singleShot(VIEWER_CHECK_MS, self, lambda: self._check_viewer(viewer, name))
-        return True
-
-    def _check_viewer(self, viewer: Viewer, name: str) -> None:
-        if (failure := viewer.failure()) is not None:
-            self._say(f"{name} stopped: {failure}")
-
-    def _follow_viewers(self) -> None:
-        """Move a new viewer's window to where the last one was, and note where it goes."""
-        if not self.viewer_windows.tick(time.monotonic()):
-            self.viewer_timer.stop()
-            return
-        placing = self.viewer_windows.placing()
-        self.viewer_timer.start(VIEWER_PLACE_MS if placing else VIEWER_FOLLOW_MS)
-
-    # ------------------------------------------------------------ playing
-
-    def play_path(self, path: Path, notes: list[str] | None = None) -> bool:
-        """Open ``path`` in the default video player (docs/DESIGN.md "Playing a local copy");
-        False when it was not opened."""
-        if not path.is_file():
-            self._say(f"Not played: {path} is no longer there.")
-            return False
-        # A link from any web page can lead here, so only video files are handed to the
-        # system: whatever opens other file types could run them.
-        if path.suffix.lower() not in VIDEO_EXTENSIONS:
-            QMessageBox.warning(
-                self, "Videx", f"Not played: {path.name} does not have a video file extension."
-            )
-            self._say("Not played.")
-            return False
-        if not open_with_default_app(path):
-            QMessageBox.warning(
-                self, "Videx", f"Could not open {path.name}: no program is set to play it."
-            )
-            self._say("Not played.")
-            return False
-        message = f"Playing {path.name} in the default player."
-        self._say(" ".join([message, *(notes or [])]))
-        return True
-
-    # ------------------------------------------------------------ links from the catalog
+        self.copies.compare_paths(selected[0].path, selected[1].path)
 
     def open_link(self, text: str) -> None:
         """Handle a catalog link (docs/DESIGN.md "Comparing local copies")."""
@@ -1590,200 +1066,4 @@ class MainWindow(QMainWindow):
             self.showNormal()
         self.raise_()
         self.activateWindow()
-        match parse_link(text):
-            case CompareRequest(left, right):
-                self.compare_catalog_files(left, right)
-            case PlayRequest(file_id):
-                self.play_catalog_file(file_id)
-            case None:
-                self._say("Ignored a link that is not a comparison or play request.")
-
-    def listed_copies(self) -> dict[int, Path]:
-        """Catalog files in the current list whose local copy is unchanged since hashing."""
-        listed: dict[int, Path] = {}
-        for item in self.items:
-            file_id = catalog_file_id(item)
-            if file_id is None or file_id in listed or item.hashed is None:
-                continue
-            if item.hashed.snapshot.matches(item.path):
-                listed[file_id] = item.path
-        return listed
-
-    def compare_catalog_files(self, left: int, right: int) -> None:
-        """Find local copies of two catalog files, then compare them."""
-        self._find_catalog_files("compare", [left, right])
-
-    def play_catalog_file(self, file_id: int) -> None:
-        """Find a local copy of a catalog file, then play it."""
-        self._find_catalog_files("play", [file_id])
-
-    def _find_catalog_files(self, purpose: Purpose, file_ids: list[int]) -> None:
-        """Look for local copies on a worker thread, then compare or play them. This runs
-        beside collection and other work, and a newer link replaces a search still running."""
-        self._drop_lookup()
-        listed = self.listed_copies()
-        if all(file_id in listed for file_id in file_ids):
-            self._use_paths(purpose, [listed[file_id] for file_id in file_ids], [])
-            return
-        client = self.client()
-        if client is None:
-            return
-        folders = [Path(f) for f in self.compare_settings.folders]
-        cache = self.cache
-        lookup = threading.Event()
-        self.lookup = lookup
-        self.stop_lookup_button.setEnabled(True)
-        self.stop_lookup_button.setVisible(True)
-        self._say(f"Looking for {' and '.join(f'#{i}' for i in file_ids)}…")
-
-        def run(_: tasks.Report) -> tuple[list[Located], list[str]]:
-            with client:
-                return locate(client, file_ids, listed, folders, cache, lookup.is_set)
-
-        def finished(value: tuple[list[Located], list[str]]) -> None:
-            if self.lookup is not lookup:  # Replaced by a newer link, or the window closed.
-                return
-            self._end_lookup()
-            if lookup.is_set():
-                self._say(f"{WORDING[purpose].noun} cancelled.")
-                return
-            results, problems = value
-            self.use_located(purpose, results, problems, bool(folders))
-
-        def failed(error: str) -> None:
-            if self.lookup is not lookup:
-                return
-            self._end_lookup()
-            self._say(f"Could not look for the files: {error}")
-
-        _ = tasks.start(run, finished, failed)
-
-    def stop_lookup(self) -> None:
-        """Stop looking for a catalog link's files; the search ends before the next folder."""
-        if self.lookup is not None and not self.lookup.is_set():
-            self.lookup.set()
-            self.stop_lookup_button.setEnabled(False)
-            self._say("Stopping the search…")
-
-    def _drop_lookup(self) -> None:
-        """Stop a search still running and ignore its result."""
-        if self.lookup is not None:
-            self.lookup.set()
-            self._end_lookup()
-
-    def _end_lookup(self) -> None:
-        self.lookup = None
-        self.stop_lookup_button.setVisible(False)
-
-    def use_located(
-        self, purpose: Purpose, results: list[Located], problems: list[str], searched: bool
-    ) -> None:
-        """Compare or play the local copies found, asking where a choice is needed."""
-        wording = WORDING[purpose]
-        notes: list[str] = []
-        paths: list[Path] = []
-        for result, role in zip(results, wording.roles, strict=True):
-            if result.error is not None:
-                QMessageBox.warning(
-                    self, "Videx", f"Could not read the catalog file {result.error}"
-                )
-                self._say(f"Not {wording.past}.")
-                return
-            chosen = self._choose_copy(result, role, searched, wording.verb)
-            if chosen is None:
-                self._say(f"Not {wording.past}.")
-                return
-            path, note = chosen
-            paths.append(path)
-            if note:
-                notes.append(note)
-        if problems:
-            notes.append(f"Some folders could not be read: {'; '.join(problems[:2])}")
-        self._use_paths(purpose, paths, notes)
-
-    def _use_paths(self, purpose: Purpose, paths: list[Path], notes: list[str]) -> None:
-        if purpose == "compare":
-            self.compare_paths(paths[0], paths[1], notes)
-        else:
-            self.play_path(paths[0], notes)
-
-    def _choose_copy(
-        self, result: Located, role: str, searched: bool, verb: str
-    ) -> tuple[Path, str] | None:
-        """The local copy to use for one file, and a note when it was not confirmed by hash.
-        ``role`` follows the file's label in questions, such as ", shown on the left"."""
-        label = f"#{result.file_id}"
-        if result.record is not None and result.record.filenames:
-            label += f" ({result.record.filenames[0]})"
-        candidates = result.candidates
-        if len(candidates) > 1:
-            names = [str(c.path) for c in candidates]
-            name, ok = QInputDialog.getItem(
-                self,
-                "Choose a file",
-                f"Several files match {label}{role}. None is confirmed by hash; choose one:",
-                names,
-                0,
-                False,
-            )
-            if not ok:
-                return None
-            candidates = [candidates[names.index(name)]]
-        if candidates:
-            return candidates[0].path, _match_note(result.file_id, candidates[0])
-        return self._pick_copy(result, label, role, searched, verb)
-
-    def _pick_copy(
-        self, result: Located, label: str, role: str, searched: bool, verb: str
-    ) -> tuple[Path, str] | None:
-        where = (
-            "in the library folders"
-            if searched
-            else "in the list, and no library folders are set in Settings"
-        )
-        answer = QMessageBox.question(
-            self,
-            "Videx",
-            f"{label}{role} was not found {where}. Select the file yourself?",
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return None
-        name, _ = QFileDialog.getOpenFileName(
-            self, f"Select {label}", self.last_folder, VIDEO_FILE_FILTER
-        )
-        if not name:
-            return None
-        path = Path(name)
-        expected = result.record.fingerprint.byte_size if result.record is not None else None
-        try:
-            size = path.stat().st_size
-        except OSError as exc:
-            QMessageBox.warning(self, "Videx", f"Could not read {path.name}: {exc.strerror}")
-            return None
-        if expected is not None and size != expected:
-            answer = QMessageBox.question(
-                self,
-                "Videx",
-                f"{path.name} is {format_bytes(size)} ({size} bytes), but the catalog file "
-                f"{label} is {format_bytes(expected)} ({expected} bytes), so it is a different "
-                f"file. {verb} it anyway?",
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return None
-            return path, f"#{result.file_id} is a file you selected with a different size."
-        return path, f"#{result.file_id} is a file you selected, not confirmed by hash."
-
-
-def duplicate_line(duplicate: Duplicate) -> str:
-    """A confirmation line: the copy to trash and the one kept, by full path when their names
-    alone would not tell them apart."""
-    item, kept = duplicate.item.path, duplicate.kept.path
-    if item.name == kept.name:
-        return f"{item}  (kept: {kept})"
-    return f"{item.name}  (kept: {kept.name})"
-
-
-def _match_note(file_id: int, candidate: Candidate) -> str:
-    if candidate.confirmed:
-        return ""
-    return f"#{file_id} was matched by {MATCH_NOTES[candidate.kind]}, not by hash."
+        self.copies.open_link(text)
