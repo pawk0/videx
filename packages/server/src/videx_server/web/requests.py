@@ -7,7 +7,6 @@ generated when the form was rendered, so an uncertain resubmission is safe.
 
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse
@@ -55,12 +54,12 @@ def local_path(value: str | None, default: str) -> str:
 
     Redirects and Back links take their target from form fields, so it must not lead
     off-site. Browsers read a backslash as a slash and drop tabs and newlines, and treat
-    "//host" and "///host" as another host, so any of those, a scheme or a host is refused.
+    "//host" and "///host" as another host, so any of those is refused, as is anything that does
+    not start with a slash, such as a full address. The value is not parsed: that fails on some.
     """
     if not value or "\\" in value or any(ch < " " or ch == "\x7f" for ch in value):
         return default
-    parts = urlsplit(value)
-    if parts.scheme or parts.netloc or not value.startswith("/") or value.startswith("//"):
+    if not value.startswith("/") or value.startswith("//"):
         return default
     return value
 
