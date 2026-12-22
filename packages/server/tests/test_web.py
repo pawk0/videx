@@ -309,7 +309,7 @@ def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Ap
     assert "Identify this file" in page
     assert "<td>similar to the video title, similar to a known filename, same duration</td>" in page
     assert f'<a href="/videos/{video}">v{video}</a>' in page  # Number in its own column.
-    assert 'value="sunset over lake"' in page  # Suggested new-video name, tags removed.
+    assert 'value="Sunset Over Lake"' in page  # Suggested new-video name, tidied.
     # Links to the collector carry only catalog file numbers: play this file, or watch it
     # (right) beside the suggested video's file (left).
     assert f'href="videx-collector://play?file={loose}"' in page
@@ -349,6 +349,20 @@ def test_unidentified_file_shows_matches_and_assigns(client: TestClient, api: Ap
     again = client.post(f"/files/{other}/assign-new", data=body, follow_redirects=False)
     assert again.status_code == 303
     assert api.file(other)["video_id"] == new_video
+
+
+def test_new_video_name_is_tidied_from_the_filename(client: TestClient, api: Api) -> None:
+    messy, clean = (
+        api.mutate("POST", "/files", filenames=[name])["file_id"]
+        for name in ("file.name.something [1080p].mkv", "Fine Name.mkv")
+    )
+    sign_in(client)
+    page = client.get(f"/files/{messy}").text
+    assert 'name="name" value="File Name Something"' in page
+    assert 'data-swap-name="file.name.something"' in page
+    page = client.get(f"/files/{clean}").text
+    assert 'name="name" value="Fine Name"' in page
+    assert "data-swap-name" not in page  # Nothing was changed, so nothing to switch to.
 
 
 def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Api) -> None:

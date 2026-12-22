@@ -117,6 +117,7 @@
     <form method="post" action="/files/{{ file.id }}/assign-new" class="inline new-video">
       {{ hidden(user, file.revision) }}{{ queue_fields(queue) }}
       <label>New video <input name="name" value="{{ new_video_name }}" required></label>
+      {% if plain_video_name != new_video_name %}<button type="button" class="plain" data-swap-name="{{ plain_video_name }}" title="The name was tidied from the filename. Switches between it and the filename as written: {{ plain_video_name }}">Name as in file</button>{% endif %}
       <button type="submit">Create and assign</button>
     </form>
   </div>

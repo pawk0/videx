@@ -48,6 +48,7 @@ from videx_server.auth import credentials as cred
 from videx_server.db.models import File, Video
 from videx_server.errors import ApiError, not_found
 from videx_server.logs import auth_log, client_address
+from videx_server.naming import titles
 from videx_server.receipts import kinds
 from videx_server.receipts.store import MutationOutcome
 from videx_server.services import actions, browse, bulk, files, origins, pick, reads, videos
@@ -1208,7 +1209,7 @@ async def file_page(request: Request, file_id: int) -> Response:
             else [f for f in files.files_of_video(session, file.video_id) if f.id != file.id]
         )
         matches: list[dict[str, object]] = []
-        new_video_name = ""
+        new_video_name = plain_video_name = ""
         if file.video_id is None:
             suggestions = reads.suggest_for_file(session, file)
             suggested_videos = [x.id for x in suggestions if x.kind == "video"]
@@ -1257,7 +1258,9 @@ async def file_page(request: Request, file_id: int) -> Response:
                     }
                 )
             names = q.filenames_of(session, file.id)
-            new_video_name = reads.suggested_title(names[0]) if names else ""
+            if names:
+                new_video_name = titles.suggested_title(names[0])
+                plain_video_name = titles.plain_title(names[0])
         return {
             "queue": None if queue is None else queue.params,
             "queue_list_url": None if queue is None else queue.list_url,
@@ -1268,6 +1271,7 @@ async def file_page(request: Request, file_id: int) -> Response:
             else {"file": done, "video": q.get_video(session, done.video_id)},
             "matches": matches,
             "new_video_name": new_video_name,
+            "plain_video_name": plain_video_name,
             "file": detail,
             "video": None if file.video_id is None else q.get_video(session, file.video_id),
             "parents": parents,
