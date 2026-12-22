@@ -343,6 +343,17 @@ class Batch:
         chosen = {item.path for item in selection} if selection else None
         return find_duplicates(self.saved_files([]), chosen)
 
+    def listed_copies(self) -> dict[int, Path]:
+        """Catalog files in the list whose local copy is unchanged since hashing."""
+        listed: dict[int, Path] = {}
+        for item in self.items:
+            file_id = item.catalog_file_id
+            if file_id is None or file_id in listed or item.hashed is None:
+                continue
+            if item.hashed.snapshot.matches(item.path):
+                listed[file_id] = item.path
+        return listed
+
     # ------------------------------------------------------------ summaries
 
     def counts(self) -> dict[CollectState, int]:

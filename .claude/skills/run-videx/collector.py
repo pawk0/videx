@@ -39,7 +39,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton
 
 from videx_collector.cache import HashCache
 from videx_collector.credentials import KeyStore
-from videx_collector.ui import dialogs, main_window
+from videx_collector.ui import dialogs, local_copies, main_window
 from videx_collector.ui.main_window import MainWindow
 from videx_collector.ui.tasks import collect_garbage_on_ui_thread
 from videx_collector.ui.text import notes_line
@@ -89,6 +89,7 @@ class AnsweringBox(QMessageBox):
 
 main_window.QMenu = ScriptedMenu
 main_window.QMessageBox = AnsweringBox
+local_copies.QMessageBox = AnsweringBox
 dialogs.QMessageBox = AnsweringBox
 
 # ------------------------------------------------------------ the window

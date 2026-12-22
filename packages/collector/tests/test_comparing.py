@@ -11,6 +11,7 @@ from keyring.backends.fail import Keyring
 from PySide6.QtWidgets import QMessageBox
 
 from qt_helpers import make_window, wait_until
+from videx_collector.batch import Batch
 from videx_collector.cache import CachedFile, HashCache
 from videx_collector.client import ApiError, VidexClient
 from videx_collector.comparing import CompareSettings, compare_argv, launch
@@ -27,7 +28,7 @@ from videx_collector.links import (
     play_link,
 )
 from videx_collector.locating import Candidate, Located, Target, best, locate, search
-from videx_collector.ui import main_window
+from videx_collector.ui import local_copies
 from videx_collector.ui.dialogs import SettingsDialog
 from videx_collector.ui.instance import LinkServer, forward
 from videx_collector.ui.main_window import MainWindow
@@ -338,17 +339,17 @@ def recording_viewer(window: MainWindow, out: Path) -> None:
         "import os, sys; t = sys.argv[1] + '.tmp'; "
         "open(t, 'w').write('\\n'.join(sys.argv[2:])); os.replace(t, sys.argv[1])"
     )
-    window.save_compare_settings(
-        CompareSettings(sys.executable, f'-c "{script}" "{out}" {{left}} {{right}}', [])
+    window.settings.compare = CompareSettings(
+        sys.executable, f'-c "{script}" "{out}" {{left}} {{right}}', []
     )
 
 
 def test_compare_settings_survive_a_restart(tmp_path: Path) -> None:
     window = make_window(tmp_path)
     saved = CompareSettings("C:/Tools/video-compare.exe", "-m hstack {left} {right}", ["D:/V"])
-    window.save_compare_settings(saved)
-    window.settings.sync()
-    assert make_window(tmp_path).compare_settings == saved
+    window.settings.compare = saved
+    window.settings.store.sync()
+    assert make_window(tmp_path).settings.compare == saved
     dialog = SettingsDialog(None, "", "", KeyStore(backend=Keyring()), saved)
     assert dialog.compare_settings() == saved
 
@@ -371,7 +372,7 @@ def test_two_listed_files_open_in_the_viewer(tmp_path: Path, window: MainWindow)
     window.compare_selected()
     wait_until(out.exists)
     assert out.read_text().splitlines() == [str(a), str(b)]
-    assert "Comparing a.mkv (left) with b b.mkv (right)" in window.viewer_status.text()
+    assert "Comparing a.mkv (left) with b b.mkv (right)" in window.copies.status.text()
 
 
 def test_located_files_are_compared_with_a_note_when_unconfirmed(
@@ -380,7 +381,7 @@ def test_located_files_are_compared_with_a_note_when_unconfirmed(
     out = tmp_path / "args.txt"
     recording_viewer(window, out)
     a, b = write(tmp_path / "a.mkv", 1), write(tmp_path / "b.mkv", 1)
-    window.use_located(
+    window.copies.use_located(
         "compare",
         [
             Located(1, None, [Candidate(a, "listed", True)]),
@@ -392,14 +393,14 @@ def test_located_files_are_compared_with_a_note_when_unconfirmed(
     wait_until(out.exists)
     assert out.read_text().splitlines() == [str(a), str(b)]
     assert (
-        "#2 was matched by its identity tag and size, not by hash." in window.viewer_status.text()
+        "#2 was matched by its identity tag and size, not by hash." in window.copies.status.text()
     )
 
 
 def test_links_other_than_comparisons_are_ignored(tmp_path: Path) -> None:
     window = make_window(tmp_path)
     window.open_link("videx-collector://compare?left=1&right=2&program=calc")
-    assert window.viewer_status.text() == "Ignored a link that is not a comparison or play request."
+    assert window.copies.status.text() == "Ignored a link that is not a comparison or play request."
 
 
 # ------------------------------------------------------------ playing
@@ -414,7 +415,7 @@ def played(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
         opened.append(path)
         return True
 
-    monkeypatch.setattr(main_window, "open_with_default_app", fake)
+    monkeypatch.setattr(local_copies, "open_with_default_app", fake)
     return opened
 
 
@@ -434,14 +435,14 @@ def test_a_located_file_is_played_with_a_note_when_unconfirmed(
     tmp_path: Path, window: MainWindow, played: list[Path]
 ) -> None:
     video = write(tmp_path / "a.mkv", 1)
-    window.use_located(
+    window.copies.use_located(
         "play",
         [Located(3, record(3, 1, ["a.mkv"]), [Candidate(video, "filename", False)])],
         [],
         True,
     )
     assert played == [video]
-    assert window.viewer_status.text() == (
+    assert window.copies.status.text() == (
         "Playing a.mkv in the default player. "
         "#3 was matched by a filename the catalog knows and its size, not by hash."
     )
@@ -451,11 +452,11 @@ def test_only_video_files_are_played(
     tmp_path: Path, window: MainWindow, played: list[Path], warnings: list[str]
 ) -> None:
     script = write(tmp_path / "setup.exe", 1)
-    assert not window.play_path(script)
+    assert not window.copies.play_path(script)
     assert played == []
     assert warnings == ["Not played: setup.exe does not have a video file extension."]
-    assert not window.play_path(tmp_path / "gone.mkv")
-    assert window.viewer_status.text().startswith("Not played: ")
+    assert not window.copies.play_path(tmp_path / "gone.mkv")
+    assert window.copies.status.text().startswith("Not played: ")
 
 
 def test_a_player_that_cannot_open_the_file_is_reported(
@@ -464,10 +465,10 @@ def test_a_player_that_cannot_open_the_file_is_reported(
     def refuse(_path: Path) -> bool:
         return False
 
-    monkeypatch.setattr(main_window, "open_with_default_app", refuse)
-    assert not window.play_path(write(tmp_path / "a.mkv", 1))
+    monkeypatch.setattr(local_copies, "open_with_default_app", refuse)
+    assert not window.copies.play_path(write(tmp_path / "a.mkv", 1))
     assert warnings == ["Could not open a.mkv: no program is set to play it."]
-    assert window.viewer_status.text() == "Not played."
+    assert window.copies.status.text() == "Not played."
 
 
 def test_a_play_link_for_a_listed_file_plays_it(
@@ -475,10 +476,10 @@ def test_a_play_link_for_a_listed_file_plays_it(
 ) -> None:
     video = write(tmp_path / "a.mkv", 1)
 
-    def listed(_self: MainWindow) -> dict[int, Path]:
+    def listed(_self: Batch) -> dict[int, Path]:
         return {5: video}
 
-    monkeypatch.setattr(MainWindow, "listed_copies", listed)
+    monkeypatch.setattr(Batch, "listed_copies", listed)
     window.open_link(play_link(5))
     assert played == [video]
 
@@ -534,14 +535,13 @@ def slow_search(
     tmp_path: Path, collecting: MainWindow, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[SlowSearch]:
     """Link searches in the busy window wait for ``release``."""
-    del collecting  # Requested for the busy window it leaves open.
     fake = SlowSearch(write(tmp_path / "found.mkv", 1))
-    monkeypatch.setattr(main_window, "locate", fake)
+    monkeypatch.setattr(local_copies, "locate", fake)
 
-    def client(_self: MainWindow) -> VidexClient:
+    def client() -> VidexClient:
         return cast(VidexClient, NullClient())
 
-    monkeypatch.setattr(MainWindow, "client", client)
+    monkeypatch.setattr(collecting.copies, "connect_client", client)
     yield fake
     fake.release.set()
 
@@ -552,13 +552,13 @@ def test_a_link_for_a_listed_file_opens_while_the_collector_works(
     window = collecting
     video = write(tmp_path / "a.mkv", 1)
 
-    def listed(_self: MainWindow) -> dict[int, Path]:
+    def listed(_self: Batch) -> dict[int, Path]:
         return {5: video}
 
-    monkeypatch.setattr(MainWindow, "listed_copies", listed)
+    monkeypatch.setattr(Batch, "listed_copies", listed)
     window.open_link(play_link(5))
     assert played == [video]
-    assert window.viewer_status.text() == "Playing a.mkv in the default player."
+    assert window.copies.status.text() == "Playing a.mkv in the default player."
     assert window.status.text() == "Hashing big.mkv"
     assert window.running and not window.collect_button.isEnabled()
 
@@ -567,14 +567,14 @@ def test_a_link_is_searched_for_beside_the_work_and_leaves_it_alone(
     window: MainWindow, played: list[Path], slow_search: SlowSearch
 ) -> None:
     window.open_link(play_link(7))
-    assert window.viewer_status.text() == "Looking for #7…"
-    assert window.stop_lookup_button.isVisibleTo(window)
+    assert window.copies.status.text() == "Looking for #7…"
+    assert window.copies.stop_button.isVisibleTo(window)
     assert window.cancel_button.isVisibleTo(window)  # Still the collection's own.
     slow_search.release.set()
     wait_until(lambda: played)
     assert played == [slow_search.found]
-    assert window.viewer_status.text() == "Playing found.mkv in the default player."
-    assert not window.stop_lookup_button.isVisibleTo(window)
+    assert window.copies.status.text() == "Playing found.mkv in the default player."
+    assert not window.copies.stop_button.isVisibleTo(window)
     assert window.running and not window.collect_button.isEnabled()
     assert window.status.text() == "Hashing big.mkv"
     assert not window.cancel_event.is_set()
@@ -584,14 +584,14 @@ def test_a_newer_link_replaces_a_search_still_running(
     window: MainWindow, played: list[Path], slow_search: SlowSearch
 ) -> None:
     window.open_link(play_link(7))
-    first = window.lookup
+    first = window.copies.lookup
     window.open_link(play_link(8))
     assert first is not None and first.is_set()  # The first search stops at its next check.
-    assert window.viewer_status.text() == "Looking for #8…"
+    assert window.copies.status.text() == "Looking for #8…"
     wait_until(lambda: len(slow_search.calls) == 2)
     slow_search.release.set()
     wait_until(lambda: played)
-    wait_until(lambda: window.lookup is None)
+    wait_until(lambda: window.copies.lookup is None)
     assert played == [slow_search.found]  # Only once: the replaced search's result is ignored.
 
 
@@ -599,8 +599,8 @@ def test_stopping_a_search_leaves_the_collection_running(
     window: MainWindow, played: list[Path], slow_search: SlowSearch
 ) -> None:
     window.open_link(compare_link(7, 8))
-    window.stop_lookup_button.click()
-    wait_until(lambda: window.lookup is None)
+    window.copies.stop_button.click()
+    wait_until(lambda: window.copies.lookup is None)
     assert played == [] and slow_search.calls == [[7, 8]]
-    assert window.viewer_status.text() == "Comparison cancelled."
+    assert window.copies.status.text() == "Comparison cancelled."
     assert window.running and not window.cancel_event.is_set()

@@ -194,9 +194,9 @@ PATH=/opt/ffmpeg/oldest/bin:$PATH uv run --offline pytest -q -m ffmpeg
 ## Gotchas
 
 - **Modal dialogs hang an offscreen run forever.** `QMessageBox.question` and friends block
-  with nobody to click. `collector.py` swaps `main_window.QMessageBox` and
-  `dialogs.QMessageBox` for a subclass that prints and answers; any new modal (`dialog.exec()`,
-  such as Rename... or Settings...) still blocks, so don't open one through the driver.
+  with nobody to click. `collector.py` swaps `QMessageBox` in `main_window`, `local_copies` and
+  `dialogs` for a subclass that prints and answers; any new modal (`dialog.exec()`, such as
+  Rename... or Settings...) still blocks, so don't open one through the driver.
 - **Patching `QMenu.exec` on the class does nothing** (PySide calls the C++ method). The driver
   replaces `main_window.QMenu` with a Python subclass whose `exec` records the items and
   triggers one; the window still builds and wires the menu itself.
