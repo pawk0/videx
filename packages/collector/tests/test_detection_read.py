@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from videx_collector import inspection
 from videx_collector.detection.read import (
     ZERO_BLOCK,
     Continuity,
@@ -22,7 +21,7 @@ from videx_collector.detection.read import (
     read_fragments,
 )
 from videx_collector.hashing import hash_file
-from videx_collector.inspection import ScanCancelled, inspect, scan_timeline
+from videx_collector.inspection import ScanCancelled, ffprobe, inspect, scan_timeline
 from videx_contracts.detections import DetectionInput
 
 MIB = ZERO_BLOCK
@@ -496,7 +495,7 @@ def test_the_scan_goes_on_past_damage_in_mpegts(
     # All but about the zeroed MiB.
     assert 0 < intact.video_bytes - found.video_bytes < 1.5 * MIB
     # With ffprobe's own limit the scan ends at the damage, exit code 0. That is no result.
-    monkeypatch.setattr(inspection, "MPEGTS_INPUT", ())
+    monkeypatch.setattr(ffprobe, "MPEGTS_INPUT", ())
     stopped = scanned_as_inspected(damaged)
     assert stopped.gaps is None and stopped.video_bytes is None
     assert stopped.failed and not stopped.complete

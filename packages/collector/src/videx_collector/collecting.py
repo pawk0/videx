@@ -223,6 +223,9 @@ def collect_one(
     return item
 
 
+CANCELLED = "Cancelled before it was saved."  # The file stays queued for the next Collect.
+
+
 def prepare(
     path: Path,
     ffprobe: str | None = None,
@@ -243,54 +246,39 @@ def prepare(
     The result is ``ready`` to submit, or already final (failed, or cancelled and queued)."""
     item = CollectedFile(path)
     cached = None if cache is None else cache.lookup(path)
-    if read_outdated and cached is not None and not cached.full_read_current:
-        verify = True
-    hashed_at_ns = 0
+    if verify or (read_outdated and cached is not None and not cached.full_read_current):
+        spared = None
+    else:
+        spared = cached  # Stands in for reading the file.
     reading = _ReadProgress.of(progress, ffprobe)
-    if cached is not None and not verify:
-        item.hashed = HashResult(cached.fingerprint, cached.snapshot, cached.zero_blocks)
+    if spared is not None:
+        hashed_at_ns = spared.hashed_at_ns
+        item.hashed = HashResult(spared.fingerprint, spared.snapshot, spared.zero_blocks)
         item.from_cache = True
-        hashed_at_ns = cached.hashed_at_ns
     else:
         hashed_at_ns = time.time_ns()
-        try:
-            item.hashed = hash_file(path, reading.hashing, cancelled)
-        except HashCancelled:
-            item.message = "Cancelled before it was saved."  # Stays queued for the next Collect.
+        item.hashed = _hash(item, cached, reading, cancelled)
+        if item.hashed is None:
             return item
-        except FileChangedError:
-            item.move_to("failed", "The file changed while it was read; try again.")
-            return item
-        except HashError as exc:
-            item.move_to("failed", f"Hashing failed: {exc}")
-            return item
-        if (
-            cached is not None
-            and cached.snapshot == item.hashed.snapshot
-            and cached.fingerprint != item.hashed.fingerprint
-        ):
-            item.warnings.append(
-                "The content differs from when this file was last collected, although its size "
-                "and modification time did not change. The new fingerprint is used."
-            )
 
-    inspected = None if (cached is None or verify) else cached.inspection
-    if inspected is not None and inspected.detections is None:
-        inspected = None  # Its checks could not finish then: try them again.
-    reused_inspection = inspected is not None
+    inspected = None if spared is None else spared.inspection
     unreadable: tuple[DetectionInput, ...] = ()
-    if inspected is None:
+    # Without detections, its checks could not finish then: try them again.
+    inspect_now = inspected is None or inspected.detections is None
+    if inspect_now:
         inspected, unreadable = _inspect(item, ffprobe)
-    timeline = None if cached is None or verify else cached.timeline
-    if not item.from_cache and inspected is not None:
-        try:
-            timeline = _scan_timeline(item, inspected, ffprobe, reading, cancelled)
-        except ScanCancelled:
-            item.hashed = None
-            item.message = "Cancelled before it was saved."  # Stays queued for the next Collect.
-            return item
-    if not item.from_cache:
+
+    timeline = None if spared is None else spared.timeline
+    if spared is None:
+        if inspected is not None:
+            try:
+                timeline = _scan_timeline(item, inspected, ffprobe, reading, cancelled)
+            except ScanCancelled:
+                item.hashed = None
+                item.message = CANCELLED
+                return item
         reading.finished(item.hashed.snapshot.size)  # Also when the packet scan did not run.
+
     item.inspection = _with_stream_size(UNKNOWN if inspected is None else inspected, timeline)
     item.warnings.extend(item.inspection.warnings)
     if not item.hashed.snapshot.matches(path):
@@ -298,7 +286,8 @@ def prepare(
         item.move_to("failed", "The file changed during collection; try again.")
         item.hashed = None
         return item
-    if cache is not None and not (item.from_cache and (reused_inspection or inspected is None)):
+    learned = spared is None or (inspect_now and inspected is not None)
+    if cache is not None and learned:
         entry = CachedFile(
             item.hashed.fingerprint,
             item.hashed.snapshot,
@@ -306,15 +295,44 @@ def prepare(
             inspected,
             item.hashed.zero_blocks,
             timeline,
-            # Kept when the file was not read: a read sets zero blocks, which mark it current.
-            None if cached is None else cached.full_read_version,
+            # Only for a file that was not read: a read sets zero blocks, which mark it current.
+            None if spared is None else spared.full_read_version,
         )
-        try:
-            cache.store(path, entry)
-        except CacheError as exc:
-            item.warnings.append(f"The local hash cache could not be updated: {exc}")
+        _remember(cache, item, entry)
     _add_detections(item, timeline, unreadable)
     return item
+
+
+def _hash(
+    item: CollectedFile,
+    cached: CachedFile | None,
+    reading: _ReadProgress,
+    cancelled: Callable[[], bool] | None,
+) -> HashResult | None:
+    """The file's fingerprint from reading it, with a warning when it differs from the
+    ``cached`` one although the file looks unchanged; None when the read did not finish, which
+    ``item`` then says."""
+    try:
+        hashed = hash_file(item.path, reading.hashing, cancelled)
+    except HashCancelled:
+        item.message = CANCELLED
+        return None
+    except FileChangedError:
+        item.move_to("failed", "The file changed while it was read; try again.")
+        return None
+    except HashError as exc:
+        item.move_to("failed", f"Hashing failed: {exc}")
+        return None
+    if (
+        cached is not None
+        and cached.snapshot == hashed.snapshot
+        and cached.fingerprint != hashed.fingerprint
+    ):
+        item.warnings.append(
+            "The content differs from when this file was last collected, although its size "
+            "and modification time did not change. The new fingerprint is used."
+        )
+    return hashed
 
 
 def _inspect(
@@ -327,6 +345,14 @@ def _inspect(
     except InspectionError as exc:
         item.warnings.append(f"Inspection failed: {exc}. Saved without technical metadata.")
         return None, exc.detections if isinstance(exc, UnreadableFile) else ()
+
+
+def _remember(cache: HashCache, item: CollectedFile, entry: CachedFile) -> None:
+    """Store ``entry``, or warn: a cache that cannot be written never stops a collection."""
+    try:
+        cache.store(item.path, entry)
+    except CacheError as exc:
+        item.warnings.append(f"The local hash cache could not be updated: {exc}")
 
 
 def _with_stream_size(inspection: Inspection, timeline: Timeline | None) -> Inspection:
