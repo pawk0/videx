@@ -1,6 +1,6 @@
 # Videx — database schema
 
-Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, and the video stream size by `0007`.
+Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, the video stream size by `0007`, and the `unreadable` code by `0008`.
 
 Last updated: 2026-12-16
 
@@ -146,7 +146,7 @@ At least one group's version is set. Each `file_detections` row belongs to the g
 | Column | Type | Meaning / constraint |
 |---|---|---|
 | `file_id` | integer FK → file_detection_sets | Owner set, and so its file: a detected issue cannot exist without a set |
-| `code` | text | One of `zero_filled_blocks`, `truncated`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`, `audio_missing`, `audio_video_length_mismatch`, `mixed_interlacing`, enforced by CHECK; adding a code needs a migration that rebuilds the table (`0003` added `timestamp_gaps`, `0004` `missing_fragments` and `continuity_breaks`) |
+| `code` | text | One of `unreadable`, `zero_filled_blocks`, `truncated`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`, `audio_missing`, `audio_video_length_mismatch`, `mixed_interlacing`, enforced by CHECK; adding a code needs a migration that rebuilds the table (`0003` added `timestamp_gaps`, `0004` `missing_fragments` and `continuity_breaks`) |
 | `details` | text | Valid JSON (CHECK): an object of the few values behind the detection, in the shape the [API contracts](API.md#1-transport-and-common-types) define, stored compactly with sorted keys; `{}` when there are none |
 | `dismissed` | integer | 0 or 1; default 0 |
 

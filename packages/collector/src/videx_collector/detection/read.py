@@ -13,7 +13,9 @@ Checks and their details:
 
 - ``zero_filled_blocks`` (during hashing): 1 MiB blocks at 1 MiB-aligned offsets that are
   entirely zero bytes, as a download client leaves where it reserved space for data that never
-  arrived. Details: ``blocks`` (how many), ``first_offset`` (bytes).
+  arrived. Blocks inside padding the container declares (``videx_collector.detection.
+  structure``) are meant to be empty and do not count; the container is only looked at when a
+  file has such blocks. Details: ``blocks`` (how many), ``first_offset`` (bytes).
 - ``timestamp_gaps`` (a full ffprobe packet scan, run only when the file is read): a jump in the
   timestamps of an audio or video stream, as left where a downloader skipped HLS or DASH
   segments that failed. The file still declares its full duration, so ``truncated`` cannot see
@@ -52,6 +54,15 @@ only where the timestamps cannot contradict it: with a timestamp gap, when the f
 complete when the timestamp scan ran, or when it could not run for lack of ``tfdt`` and the
 fragment numbers stand in for it.
 
+ffprobe exits normally even when its demuxer gave up partway, so a scan counts as unfinished,
+which is the same as failed, when its packets stop more than ``REACH_TOLERANCE_US`` before the
+duration the file declares while more than ``REACH_MIN_UNREAD`` bytes, and twice its largest
+packet, are left unread (``Reach``). Both must hold: a cut-off file also ends early but is read
+to its end, and an index at the end of a file is unread but comes after its last packet. The
+MPEG-TS demuxer gives up where it finds no packet within 64 KiB, as in a zero-filled piece of a
+download, so its limit is raised (``videx_collector.inspection``) and it reads on past the
+damage, which then shows as a gap.
+
 - ``continuity_breaks`` (ffprobe's debug log of the timestamp-gap scan, for MPEG-TS files only):
   the 4-bit continuity counter of a transport-stream PID skips, as where a downloader skipped
   HLS segments and joined the rest as they were. Details: ``breaks`` (the most breaks of any
@@ -71,19 +82,20 @@ out of time still reports the breaks it logged before stopping.
 import os
 import re
 import statistics
-import struct
-from collections.abc import Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
-from typing import BinaryIO
 
+from videx_collector.detection.structure import boxes
 from videx_contracts.detections import DetectionInput
 
 ZERO_BLOCK = 1024 * 1024
 GAP_MIN_US = 1_000_000
 GAP_FACTOR = 10
 GAP_MIN_PACKETS = 3
+REACH_TOLERANCE_US = 2_000_000
+REACH_MIN_UNREAD = 1024 * 1024
 
 _ZEROS = bytes(ZERO_BLOCK)
 
@@ -105,11 +117,16 @@ class ZeroBlocks:
 
 
 class ZeroScan:
-    """Counts the all-zero aligned blocks of a file fed to it in order, chunk by chunk."""
+    """Finds the all-zero aligned blocks of a file fed to it in order, chunk by chunk."""
 
     def __init__(self) -> None:
-        self.blocks = 0
-        self.first_offset: int | None = None
+        # (start, end) offsets of the stretches of such blocks.
+        self._runs: list[tuple[int, int]] = []
+
+    @property
+    def end(self) -> int:
+        """Where the last all-zero block found ends; 0 when there is none."""
+        return self._runs[-1][1] if self._runs else 0
 
     def feed(self, offset: int, chunk: bytes) -> None:
         """``chunk`` starts ``offset`` bytes into the file. A block cut by a chunk boundary is
@@ -118,12 +135,24 @@ class ZeroScan:
         # comparing a memoryview or a slice is far slower.
         for start in range(-offset % ZERO_BLOCK, len(chunk) - ZERO_BLOCK + 1, ZERO_BLOCK):
             if chunk.startswith(_ZEROS, start):
-                self.blocks += 1
-                if self.first_offset is None:
-                    self.first_offset = offset + start
+                at = offset + start
+                if self.end == at and self._runs:
+                    self._runs[-1] = (self._runs[-1][0], at + ZERO_BLOCK)
+                else:
+                    self._runs.append((at, at + ZERO_BLOCK))
 
-    def result(self) -> ZeroBlocks:
-        return ZeroBlocks(self.blocks, self.first_offset)
+    def result(self, padding: Iterable[tuple[int, int]] = ()) -> ZeroBlocks:
+        """The blocks found, but for those wholly inside one of the ``padding`` areas, given as
+        (start, end) offsets."""
+        areas = list(padding)
+        blocks, first = 0, None
+        for start, end in self._runs:
+            for at in range(start, end, ZERO_BLOCK):
+                if any(a <= at and at + ZERO_BLOCK <= b for a, b in areas):
+                    continue
+                blocks += 1
+                first = at if first is None else first
+        return ZeroBlocks(blocks, first)
 
 
 # ---------------------------------------------------------------- timestamp gaps
@@ -236,6 +265,35 @@ def _stream_gaps(times: list[int]) -> list[tuple[int, int]]:
     return [(times[i] + median, times[i + 1]) for i, step in enumerate(steps) if step > threshold]
 
 
+@dataclass(slots=True)
+class Reach:
+    """How far into the file and its timeline the packets of a scan came."""
+
+    end_byte: int = 0  # 0 while no packet said where it is.
+    largest: int = 0
+    first_us: int | None = None
+    last_us: int | None = None
+
+    def feed(self, position: int | None, size: int, at_us: int | None) -> None:
+        """One packet of any stream; None when unknown."""
+        if position is not None:
+            self.end_byte = max(self.end_byte, position + size)
+            self.largest = max(self.largest, size)
+        if at_us is not None:
+            self.first_us = at_us if self.first_us is None else min(self.first_us, at_us)
+            self.last_us = at_us if self.last_us is None else max(self.last_us, at_us)
+
+    def stopped_early(self, file_size: int, declared_us: int | None) -> bool:
+        """Whether the demuxer gave up before the end of the file (see the module docstring)."""
+        if declared_us is None or not self.end_byte or self.first_us is None:
+            return False
+        assert self.last_us is not None
+        unread = file_size - self.end_byte
+        return declared_us - (self.last_us - self.first_us) > REACH_TOLERANCE_US and unread > max(
+            REACH_MIN_UNREAD, 2 * self.largest
+        )
+
+
 # ---------------------------------------------------------------- MPEG-TS continuity
 
 _BREAK = re.compile(rb"Continuity check failed for pid (\d+)")
@@ -286,29 +344,6 @@ class ContinuityLog:
 # ---------------------------------------------------------------- fragmented MP4
 
 
-def _boxes(handle: BinaryIO, start: int, end: int) -> Iterator[tuple[bytes, int, int, int]]:
-    """(type, offset, header size, size) of the ISO BMFF boxes between two file offsets; stops
-    at the first damaged header."""
-    pos = start
-    while pos + 8 <= end:
-        _ = handle.seek(pos)
-        head = handle.read(16)
-        if len(head) < 8:
-            return
-        size, kind = struct.unpack_from(">I4s", head)
-        header = 8
-        if size == 1:
-            if len(head) < 16:
-                return
-            size, header = struct.unpack_from(">Q", head, 8)[0], 16
-        elif size == 0:
-            size = end - pos
-        if size < header or pos + size > end:
-            return
-        yield kind, pos, header, size
-        pos += size
-
-
 @dataclass(frozen=True, slots=True)
 class Fragments:
     """What the fragment walk of an ISO BMFF file found; the default also stands for a file
@@ -348,11 +383,11 @@ def read_fragments(path: Path) -> Fragments:
     timed = False
     with path.open("rb") as handle:
         file_end = handle.seek(0, os.SEEK_END)
-        for kind, pos, header, size in _boxes(handle, 0, file_end):
+        for kind, pos, header, size in boxes(handle, 0, file_end):
             if kind != b"moof":
                 continue
             sequence = None
-            for child, child_pos, child_header, child_size in _boxes(
+            for child, child_pos, child_header, child_size in boxes(
                 handle, pos + header, pos + size
             ):
                 if child == b"mfhd" and child_size >= child_header + 8:
@@ -360,7 +395,7 @@ def read_fragments(path: Path) -> Fragments:
                     sequence = int.from_bytes(handle.read(4), "big")
                 elif child == b"traf" and not timed:
                     start, end = child_pos + child_header, child_pos + child_size
-                    timed = any(k == b"tfdt" for k, *_ in _boxes(handle, start, end))
+                    timed = any(k == b"tfdt" for k, *_ in boxes(handle, start, end))
             sequences.append(sequence)
             offsets.append(pos)
     return _numbering(sequences, offsets, timed)
@@ -409,6 +444,14 @@ class Timeline:
         if self.gaps is not None:
             return True
         return self.fragments.hides_gaps and self.fragments.numbered
+
+    @property
+    def failed(self) -> bool:
+        """Whether a check did not finish that another read could: unlike fragments without
+        start times or usable numbers, which no read can check."""
+        if self.fragments is None:
+            return True
+        return self.gaps is None and not self.fragments.hides_gaps
 
     def detections(self) -> list[DetectionInput]:
         found: list[DetectionInput] = []

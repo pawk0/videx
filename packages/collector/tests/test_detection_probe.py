@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from videx_collector.detection.probe import probe_detections, stream_ends
-from videx_collector.inspection import inspect
+from videx_collector.inspection import InspectionError, UnreadableFile, inspect
 from videx_contracts.detections import DetectionInput
 
 VIDEO = {"index": 0, "codec_type": "video"}
@@ -72,6 +72,68 @@ def test_lengths_are_measured_from_the_start_time() -> None:
     assert found == []
 
 
+def test_another_stream_that_reaches_the_end_rules_out_a_cut() -> None:
+    # The audio runs on: only the lengths differ.
+    longer = [packet(0, "49.960000"), packet(1, "59.980000", "0.020000")]
+    found = probe_detections(probe(VIDEO, AUDIO), 0, 60_000_000, longer, None)
+    assert codes(found) == ["audio_video_length_mismatch"]
+    # So does a subtitle, which has no check of its own.
+    subtitle = {"index": 2, "codec_type": "subtitle"}
+    ended = [packet(0, "49.960000"), packet(1, "49.980000", "0.020000")]
+    streams = probe(VIDEO, AUDIO, subtitle)
+    late = [*ended, packet(2, "59", "1")]
+    assert probe_detections(streams, 0, 60_000_000, late, None) == []
+    # But not one stored before the cut that stays on screen until after it.
+    early = [*ended, packet(2, "45", "15")]
+    assert codes(probe_detections(streams, 0, 60_000_000, early, None)) == ["truncated"]
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        {"tags": {"DURATION": "00:00:50.000000000"}},
+        {"tags": {"DURATION-eng": "00:00:50.000000000"}},
+        {"start_time": "0.000000", "duration": "50.000000"},
+        {"start_time": "10.000000", "duration": "40.000000"},  # Starts late.
+    ],
+)
+def test_the_video_is_compared_with_its_own_length(said: dict[str, Any]) -> None:
+    # The file's duration is that of a subtitle shown long before the part that was read.
+    video = {**VIDEO, **said}
+    whole = [packet(0, "49.960000"), packet(1, "49.980000", "0.020000")]
+    assert probe_detections(probe(video, AUDIO), 0, 100_000_000, whole, None) == []
+    cut = [packet(0, "44.960000"), packet(1, "44.980000", "0.020000")]
+    assert probe_detections(probe(video, AUDIO), 0, 100_000_000, cut, None) == [
+        DetectionInput(
+            code="truncated", details={"declared_us": 50_000_000, "ends_at_us": 45_000_000}
+        )
+    ]
+
+
+def test_an_unusable_stream_length_leaves_the_files() -> None:
+    cut = [packet(0, "44.960000"), packet(1, "44.980000", "0.020000")]
+    for said in (
+        {"tags": {"DURATION": "soon"}},
+        {"tags": {"DURATION": "0:x:1"}},
+        {"tags": {"DURATION": "00:00:00.000000000"}},
+        {"duration": "N/A"},
+        {"duration": "900.000000"},  # More than the whole file.
+    ):
+        (found,) = probe_detections(probe({**VIDEO, **said}, AUDIO), 0, 60_000_000, cut, None)
+        assert found.details == {"declared_us": 60_000_000, "ends_at_us": 45_000_000}
+
+
+def test_matroska_durations_count_from_zero() -> None:
+    data = probe(VIDEO, AUDIO, start="36000.000000")
+    data["format"]["format_name"] = "matroska,webm"
+    packets = [packet(0, "36059.960000"), packet(1, "36059.980000", "0.020000")]
+    assert probe_detections(data, 0, 36_060_000_000, packets, None) == []
+    # Unless the duration is shorter than the start time, so it cannot.
+    assert probe_detections(data, 0, 60_000_000, packets, None) == []
+    (cut,) = probe_detections(data, 0, 36_090_000_000, packets, None)
+    assert cut.details == {"declared_us": 36_090_000_000, "ends_at_us": 36_060_000_000}
+
+
 def test_audio_missing_and_length_mismatch() -> None:
     packets = [packet(0, "59.960000")]
     assert codes(probe_detections(probe(VIDEO), 0, 60_000_000, packets, None)) == ["audio_missing"]
@@ -96,9 +158,46 @@ def test_audio_that_ended_before_the_tail_that_was_read() -> None:
     ]
 
 
+def test_an_empty_tail_means_the_file_is_cut_off_before_it() -> None:
+    # Cut off so far from the end that the part read at the end holds no packet at all.
+    found = probe_detections(probe(VIDEO, AUDIO), 0, 300_000_000, [], None)
+    assert found == [
+        DetectionInput(
+            code="truncated", details={"declared_us": 300_000_000, "ends_before_us": 240_000_000}
+        )
+    ]
+    # A long subtitle still there: the file goes on, and only its sound and picture ended.
+    subtitle = {"index": 2, "codec_type": "subtitle"}
+    found = probe_detections(
+        probe(VIDEO, AUDIO, subtitle), 0, 300_000_000, [packet(2, "290.000000")], None
+    )
+    assert found == []
+
+
+def test_video_that_ended_before_the_tail_that_was_read() -> None:
+    found = probe_detections(
+        probe(VIDEO, AUDIO), 0, 300_000_000, [packet(1, "299.980000", "0.020000")], None
+    )
+    assert found == [
+        DetectionInput(
+            code="audio_video_length_mismatch",
+            details={"video_ends_before_us": 240_000_000, "audio_ends_at_us": 300_000_000},
+        )
+    ]
+
+
+def test_missing_bytes_mean_the_file_is_cut_off() -> None:
+    whole = [packet(0, "59.960000"), packet(1, "59.980000", "0.020000")]
+    found = probe_detections(probe(VIDEO, AUDIO), 0, 60_000_000, whole, None, 4096)
+    assert found == [DetectionInput(code="truncated", details={"missing_bytes": 4096})]
+    # Also when no duration is declared; and one issue with both facts when the video is short.
+    assert probe_detections(probe(VIDEO, AUDIO), 0, None, None, None, 4096) == found
+    (both,) = probe_detections(probe(VIDEO, AUDIO), 0, 60_000_000, [], None, 4096)
+    assert both.details == {"declared_us": 60_000_000, "ends_before_us": 0, "missing_bytes": 4096}
+
+
 def test_length_checks_need_a_declared_duration_and_the_tail() -> None:
     assert probe_detections(probe(VIDEO, AUDIO), 0, None, None, None) == []
-    assert probe_detections(probe(VIDEO, AUDIO), 0, 60_000_000, [], None) == []
 
 
 def test_mixed_interlacing() -> None:
@@ -123,16 +222,18 @@ def test_found_issues_are_sorted_by_code() -> None:
 # ---------------------------------------------------------------- with real FFmpeg
 
 
-def clip(path: Path, audio_seconds: int | None) -> Path:
-    """A 12 s H.264 clip with ``audio_seconds`` of AAC audio, or none."""
+def clip(
+    path: Path, audio_seconds: int | None, seconds: int = 12, options: Sequence[str] = ()
+) -> Path:
+    """An H.264 clip with ``audio_seconds`` of AAC audio, or none."""
     args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"]
-    args.append("testsrc=size=160x120:rate=25:duration=12")
+    args.append(f"testsrc=size=160x120:rate=25:duration={seconds}")
     if audio_seconds is not None:
         args += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={audio_seconds}"]
     args += ["-c:v", "libx264", "-preset", "ultrafast"]
     if audio_seconds is not None:
         args += ["-c:a", "aac"]
-    subprocess.run([*args, str(path)], check=True)
+    subprocess.run([*args, *options, str(path)], check=True)
     return path
 
 
@@ -154,6 +255,87 @@ def test_checks_on_real_files(tmp_path: Path) -> None:
     check(cut, ["truncated"])
     check(make("silent.mp4", None), ["audio_missing"])
     check(make("short-audio.mkv", 5), ["audio_video_length_mismatch"])
+
+
+@pytest.mark.ffmpeg
+def test_whole_files_whose_video_is_not_the_longest_stream(tmp_path: Path) -> None:
+    source = clip(tmp_path / "source.mkv", 12)
+    subtitles = tmp_path / "subtitles.srt"
+    # On screen from 1 s to 5 minutes: its packet is far before the part that is read.
+    subtitles.write_text("1\n00:00:01,000 --> 00:05:00,000\nHello\n", encoding="utf-8")
+
+    def check(name: str, expected: list[str], *args: str) -> Path:
+        path = tmp_path / name
+        command = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), *args, str(path)]
+        subprocess.run(command, check=True)
+        result = inspect(path)
+        assert result.detections is not None
+        found = list(result.detections)
+        assert codes(found) == expected, explain(path, found)
+        return path
+
+    subtitled = ("-i", str(subtitles), "-map", "0", "-map", "1", "-c", "copy", "-c:s")
+    long = check("subtitled.mkv", [], *subtitled, "srt")
+    check("subtitled.mp4", [], *subtitled, "mov_text")
+    check("offset.mkv", [], "-c", "copy", "-output_ts_offset", "36000")
+    longer = ("-f", "lavfi", "-i", "sine=duration=20", "-map", "0:v", "-map", "1:a", "-c:v", "copy")
+    for name in ("longer.mkv", "longer.mp4", "longer.flv"):
+        check(name, ["audio_video_length_mismatch"], *longer, "-c:a", "aac")
+    # Cut off, the same file is still reported with where its video ends.
+    cut = tmp_path / "cut.mkv"
+    cut.write_bytes(long.read_bytes()[: long.stat().st_size * 6 // 10])
+    result = inspect(cut)
+    assert result.detections is not None and codes(list(result.detections)) == ["truncated"]
+    details = result.detections[0].details
+    # The video's own 12 s, not the subtitle's 5 minutes; FFmpeg 6.1 adds the audio's lead-in.
+    assert 12_000_000 <= int(details["declared_us"]) < 12_100_000
+    assert "ends_at_us" in details
+
+
+@pytest.mark.ffmpeg
+def test_a_file_cut_off_far_from_its_end(tmp_path: Path) -> None:
+    # 90 s cut to under a third: the last minute, which the length checks read, is all gone.
+    full = clip(tmp_path / "full.mp4", 90, seconds=90, options=("-movflags", "+faststart"))
+    assert inspect(full).detections == ()
+    data = full.read_bytes()
+    cut = tmp_path / "cut.mp4"
+    cut.write_bytes(data[: len(data) * 3 // 10])
+    result = inspect(cut)
+    assert result.detections is not None and codes(list(result.detections)) == ["truncated"]
+    details = result.detections[0].details
+    assert details["missing_bytes"] == len(data) - cut.stat().st_size
+    assert "ends_before_us" in details
+    # Only the last bytes gone, which no timestamp shows.
+    for name in ("full.mp4", "full.mkv"):
+        source = full if name == "full.mp4" else clip(tmp_path / name, 12)
+        near = tmp_path / f"near-{name}"
+        near.write_bytes(source.read_bytes()[:-500])
+        result = inspect(near)
+        assert result.detections == (
+            DetectionInput(code="truncated", details={"missing_bytes": 500}),
+        )
+
+
+@pytest.mark.ffmpeg
+def test_a_file_ffprobe_cannot_open_is_unreadable(tmp_path: Path) -> None:
+    # An MP4 with its index at the end, cut off before it.
+    data = clip(tmp_path / "full.mp4", 12).read_bytes()
+    cut = tmp_path / "cut.mp4"
+    cut.write_bytes(data[: len(data) // 2])
+    with pytest.raises(UnreadableFile) as raised:
+        inspect(cut)
+    truncated, unreadable = raised.value.detections
+    assert truncated.code == "truncated" and list(truncated.details) == ["missing_bytes"]
+    assert unreadable == DetectionInput(code="unreadable")
+    junk = tmp_path / "junk.mkv"
+    junk.write_bytes(b"not a video" * 100)
+    with pytest.raises(UnreadableFile) as raised:
+        inspect(junk)
+    assert codes(list(raised.value.detections)) == ["unreadable"]
+    # A file that is not there says nothing about its content.
+    with pytest.raises(InspectionError) as missing:
+        inspect(tmp_path / "gone.mkv")
+    assert not isinstance(missing.value, UnreadableFile)
 
 
 @pytest.mark.ffmpeg

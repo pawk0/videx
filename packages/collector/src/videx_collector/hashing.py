@@ -11,6 +11,7 @@ from pathlib import Path
 import blake3
 
 from videx_collector.detection.read import ZERO_BLOCK, ZeroBlocks, ZeroScan
+from videx_collector.detection.structure import padding
 from videx_contracts.common import Fingerprint
 
 CHUNK_SIZE = 16 * 1024 * 1024
@@ -78,6 +79,7 @@ def hash_file(
                     progress(done, before.size)
                 if cancelled is not None and cancelled():
                     raise HashCancelled("cancelled")
+        areas = padding(path, zeros.end) if zeros.end else []
         after = LocalSnapshot.of(path)
     except OSError as exc:
         raise HashError(str(exc)) from exc
@@ -86,5 +88,5 @@ def hash_file(
     return HashResult(
         Fingerprint(hash_algorithm="blake3", full_hash=hasher.hexdigest(), byte_size=done),
         after,
-        zeros.result(),
+        zeros.result(areas),
     )

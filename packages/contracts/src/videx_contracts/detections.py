@@ -31,14 +31,15 @@ CHECK_GROUPS: tuple[CheckGroup, ...] = ("probe", "read")
 # collector. Both continue the single version the checks had before the split (7). Read version 8
 # added no check: it has known files read once more for ``TechnicalMetadata.video_stream_bytes``,
 # which the packet scan of the read checks measures.
-PROBE_CHECKS_VERSION = 7
-READ_CHECKS_VERSION = 8
+PROBE_CHECKS_VERSION = 8
+READ_CHECKS_VERSION = 9
 CHECKS_VERSIONS: dict[CheckGroup, int] = {
     "probe": PROBE_CHECKS_VERSION,
     "read": READ_CHECKS_VERSION,
 }
 
 type DetectionCode = Literal[
+    "unreadable",
     "zero_filled_blocks",
     "truncated",
     "timestamp_gaps",
@@ -51,6 +52,7 @@ type DetectionCode = Literal[
 
 # In display order: likeliest to mean a broken download first.
 DETECTION_CODES: tuple[str, ...] = (
+    "unreadable",
     "zero_filled_blocks",
     "truncated",
     "timestamp_gaps",
@@ -62,6 +64,7 @@ DETECTION_CODES: tuple[str, ...] = (
 )
 
 DETECTION_LABELS: dict[str, str] = {
+    "unreadable": "Unreadable",
     "zero_filled_blocks": "Zero-filled data",
     "truncated": "Cut off",
     "timestamp_gaps": "Gaps in the timeline",
@@ -75,6 +78,7 @@ DETECTION_LABELS: dict[str, str] = {
 # The group of checks that finds each code. Moving a code to the other group raises both
 # versions.
 CODE_GROUPS: dict[str, CheckGroup] = {
+    "unreadable": "probe",
     "zero_filled_blocks": "read",
     "truncated": "probe",
     "timestamp_gaps": "read",
@@ -233,14 +237,10 @@ def describe(code: str, details: Details) -> str:
             f"{format_bytes(blocks * 1024 * 1024)} of the file is zero bytes, starting at "
             f"{format_bytes(offset)}: probably an unfinished download."
         )
+    if code == "unreadable":
+        return "FFmpeg cannot read the file: it is damaged or not a video."
     if code == "truncated":
-        declared, ends = _int(details, "declared_us"), _int(details, "ends_at_us")
-        if declared is None or ends is None:
-            return "The video ends before the length the file declares: it may be cut off."
-        return (
-            f"The video ends at {format_seconds(ends)}, {_gap(declared - ends)} before the "
-            f"{format_seconds(declared)} the file declares: it may be cut off."
-        )
+        return _describe_truncated(details)
     if code == "timestamp_gaps":
         return _describe_gaps(details)
     if code == "missing_fragments":
@@ -252,6 +252,13 @@ def describe(code: str, details: Details) -> str:
     if code == "audio_video_length_mismatch":
         video, audio = _int(details, "video_ends_at_us"), _int(details, "audio_ends_at_us")
         before = _int(details, "audio_ends_before_us")
+        video_before = _int(details, "video_ends_before_us")
+        if audio is not None and video is None and video_before is not None:
+            return (
+                f"Video ends before {format_seconds(video_before)}, more than "
+                f"{_gap(audio - video_before)} before the audio, which ends at "
+                f"{format_seconds(audio)}."
+            )
         if video is not None and audio is None and before is not None:
             return (
                 f"Audio ends before {format_seconds(before)}, more than "
@@ -273,6 +280,28 @@ def describe(code: str, details: Details) -> str:
             "frames are interlaced."
         )
     return DETECTION_LABELS.get(code, code)
+
+
+def _describe_truncated(details: Details) -> str:
+    declared, ends = _int(details, "declared_us"), _int(details, "ends_at_us")
+    before, missing = _int(details, "ends_before_us"), _int(details, "missing_bytes")
+    video = "The video ends before the length the file declares"
+    if declared is not None and ends is not None:
+        video = (
+            f"The video ends at {format_seconds(ends)}, {_gap(declared - ends)} before the "
+            f"{format_seconds(declared)} the file declares"
+        )
+    elif declared is not None and before == 0:
+        video = f"Nothing of the {format_seconds(declared)} the file declares could be read"
+    elif declared is not None and before is not None:
+        video = (
+            f"The video ends before {format_seconds(before)}, more than "
+            f"{_gap(declared - before)} before the {format_seconds(declared)} the file declares"
+        )
+    if missing is None:
+        return f"{video}: it may be cut off."
+    cut = f"The file is cut off: the last {format_bytes(missing)} it declares are missing."
+    return cut if declared is None else f"{cut} {video}."
 
 
 def _describe_gaps(details: Details) -> str:

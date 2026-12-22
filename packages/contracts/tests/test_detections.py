@@ -196,6 +196,29 @@ def test_describe_uses_details() -> None:
     assert describe("continuity_breaks", {"breaks": 3}) == (
         "The MPEG-TS continuity counters break 3 times: parts of the download may be missing."
     )
+    assert describe("unreadable", {}) == (
+        "FFmpeg cannot read the file: it is damaged or not a video."
+    )
+    five_minutes = {"declared_us": 300_000_000}
+    assert describe("truncated", {**five_minutes, "ends_before_us": 240_000_000}) == (
+        "The video ends before 4:00, more than 1:00 before the 5:00 the file declares: it may be "
+        "cut off."
+    )
+    assert describe("truncated", {**five_minutes, "ends_before_us": 0}) == (
+        "Nothing of the 5:00 the file declares could be read: it may be cut off."
+    )
+    missing = {"missing_bytes": 28 * 1024**2}
+    assert describe("truncated", {**missing}) == (
+        "The file is cut off: the last 28 MiB it declares are missing."
+    )
+    assert describe("truncated", {**missing, **five_minutes, "ends_at_us": 150_000_000}) == (
+        "The file is cut off: the last 28 MiB it declares are missing. The video ends at 2:30, "
+        "2:30 before the 5:00 the file declares."
+    )
+    ended = {"video_ends_before_us": 240_000_000, "audio_ends_at_us": 300_000_000}
+    assert describe("audio_video_length_mismatch", {**ended}) == (
+        "Video ends before 4:00, more than 1:00 before the audio, which ends at 5:00."
+    )
     # Missing details still give a sentence.
     for code in DETECTION_CODES:
         assert describe(code, {}).endswith(".")
