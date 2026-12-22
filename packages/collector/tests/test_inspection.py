@@ -8,20 +8,16 @@ from typing import Any
 
 import pytest
 
-from videx_collector import inspection
-from videx_collector.inspection import (
+from videx_collector.inspection import Inspection, InspectionError, UnreadableFile, ffprobe, inspect
+from videx_collector.inspection.ffprobe import FfprobeRun
+from videx_collector.inspection.metadata import (
     FRAME_SAMPLE_PACKETS,
-    FfprobeRun,
-    Inspection,
-    InspectionError,
-    UnreadableFile,
     container_name,
     display_dimensions,
     distinct_frames,
     frame_probe_stream,
     frame_sample_intervals,
     from_ffprobe,
-    inspect,
     round_half_up,
     scan_type_from_frames,
     seconds_to_us,
@@ -281,7 +277,7 @@ def test_inspect_samples_frames_when_field_order_is_missing(
         [{"codec_type": "audio", "index": 0}, {**stream(index=1), "field_order": None}],
         {"frames": frames(1, 1, 1)},
     )
-    monkeypatch.setattr(inspection, "_ffprobe_process", probe)
+    monkeypatch.setattr(ffprobe, "_ffprobe_process", probe)
     result = inspect(Path("a.mp4"), ffprobe="ffprobe")
     assert result.technical.primary_video.scan_type == "interlaced"
     assert len(probe.calls) == 2
@@ -295,7 +291,7 @@ def test_inspect_finds_interlacing_later_in_the_file(monkeypatch: pytest.MonkeyP
     probe = FakeFfprobe(
         [stream(index=0)], {"frames": sampled}, {"duration": "100", "start_time": "0"}
     )
-    monkeypatch.setattr(inspection, "_ffprobe_process", probe)
+    monkeypatch.setattr(ffprobe, "_ffprobe_process", probe)
     result = inspect(Path("a.mkv"), ffprobe="ffprobe")
     assert result.technical.primary_video.scan_type is None
     assert "20 of 80 sampled frames are interlaced" in " ".join(result.warnings)
@@ -312,7 +308,7 @@ def test_a_file_that_cannot_seek_is_sampled_at_the_start(
         {"duration": "100"},
         seekable=False,
     )
-    monkeypatch.setattr(inspection, "_ffprobe_process", probe)
+    monkeypatch.setattr(ffprobe, "_ffprobe_process", probe)
     assert inspect(Path("a.h264"), ffprobe="ffprobe").technical.primary_video.scan_type == (
         "interlaced"
     )
@@ -326,7 +322,7 @@ def test_ffprobe_writes_its_report_through_its_own_output(
     # Printed to standard output the default way, the end of the report waits for the C
     # runtime's flush at exit, which Windows sometimes loses on a busy computer.
     probe = FakeFfprobe([stream(index=0, duration="12")], {"frames": frames(0, 0)})
-    monkeypatch.setattr(inspection, "_ffprobe_process", probe)
+    monkeypatch.setattr(ffprobe, "_ffprobe_process", probe)
     assert inspect(media, ffprobe="ffprobe").detections is not None
     assert len(probe.calls) == 3  # Streams and format, sampled frames, the last packets.
     for call in probe.calls:
@@ -345,9 +341,9 @@ def test_a_complete_report_is_kept_when_ffprobe_never_exits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # On Windows ffprobe sometimes deadlocks while it exits, its report already written.
-    monkeypatch.setattr(inspection, "FFPROBE_EXIT_GRACE_S", 0.5)
+    monkeypatch.setattr(ffprobe, "FFPROBE_EXIT_GRACE_S", 0.5)
     started = time.monotonic()
-    run = inspection._ffprobe_process(
+    run = ffprobe._ffprobe_process(
         child(f"sys.stdout.write({REPORT!r}); sys.stdout.flush(); time.sleep(60)"), timeout=30
     )
     assert run.returncode is None
@@ -358,7 +354,7 @@ def test_a_complete_report_is_kept_when_ffprobe_never_exits(
 def test_an_unfinished_report_or_an_error_waits_for_ffprobe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(inspection, "FFPROBE_EXIT_GRACE_S", 0.3)
+    monkeypatch.setattr(ffprobe, "FFPROBE_EXIT_GRACE_S", 0.3)
     unfinished = f"sys.stdout.write({REPORT[:-1]!r}); sys.stdout.flush(); time.sleep(60)"
     # A complete report with something on stderr may come from a run that failed.
     with_error = (
@@ -367,12 +363,12 @@ def test_an_unfinished_report_or_an_error_waits_for_ffprobe(
     )
     for code in (unfinished, with_error):
         with pytest.raises(subprocess.TimeoutExpired):
-            inspection._ffprobe_process(child(code), timeout=2)
+            ffprobe._ffprobe_process(child(code), timeout=2)
 
 
 def test_a_finished_ffprobe_gives_its_exit_code_and_output() -> None:
     code = f"sys.stdout.write({REPORT!r}); sys.stderr.write('warn'); sys.exit(3)"
-    assert inspection._ffprobe_process(child(code), timeout=30) == FfprobeRun(
+    assert ffprobe._ffprobe_process(child(code), timeout=30) == FfprobeRun(
         3, REPORT.encode(), b"warn"
     )
 
@@ -385,7 +381,7 @@ def test_only_damaged_content_makes_a_file_unreadable(
             del args, timeout
             return FfprobeRun(returncode, b"{\n\n}", stderr)
 
-        monkeypatch.setattr(inspection, "_ffprobe_process", run)
+        monkeypatch.setattr(ffprobe, "_ffprobe_process", run)
 
     failing(b"a.mkv: Invalid data found when processing input\n")
     with pytest.raises(UnreadableFile) as damaged:
@@ -409,7 +405,7 @@ def test_checks_that_could_not_finish_give_a_warning(
             raise subprocess.TimeoutExpired(args, timeout)
         return probe(args)
 
-    monkeypatch.setattr(inspection, "_ffprobe_process", no_tail)
+    monkeypatch.setattr(ffprobe, "_ffprobe_process", no_tail)
     result = inspect(media, ffprobe="ffprobe")
     assert result.detections is None
     assert any("could not finish" in w for w in result.warnings)
@@ -419,7 +415,7 @@ def test_inspect_samples_frames_when_field_order_is_known(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     probe = FakeFfprobe([stream(index=0)], {"frames": frames(0, 0)})
-    monkeypatch.setattr(inspection, "_ffprobe_process", probe)
+    monkeypatch.setattr(ffprobe, "_ffprobe_process", probe)
     assert inspect(Path("a.mp4"), ffprobe="ffprobe").technical.primary_video.scan_type == (
         "progressive"
     )
@@ -433,7 +429,7 @@ def test_inspect_distrusts_a_field_order_the_frames_contradict(
 ) -> None:
     # A Matroska FlagInterlaced or QuickTime fiel atom saying progressive over interlaced video.
     probe = FakeFfprobe([stream(index=0)], {"frames": frames(1, 1, 1)})
-    monkeypatch.setattr(inspection, "_ffprobe_process", probe)
+    monkeypatch.setattr(ffprobe, "_ffprobe_process", probe)
     result = inspect(media, ffprobe="ffprobe")
     assert result.technical.primary_video.scan_type is None
     assert any("declared progressive" in w for w in result.warnings)
@@ -449,7 +445,7 @@ def test_mixed_frames_are_an_issue_only_without_a_declared_field_order(
         probe = FakeFfprobe(
             [{**stream(index=0), "field_order": field_order}], {"frames": frames(1, 0, 1)}
         )
-        monkeypatch.setattr(inspection, "_ffprobe_process", probe)
+        monkeypatch.setattr(ffprobe, "_ffprobe_process", probe)
         result = inspect(media, ffprobe="ffprobe")
         assert result.detections is not None
         return [d.code for d in result.detections]
@@ -463,7 +459,7 @@ def test_a_failed_frame_sample_keeps_the_declared_field_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     probe = FakeFfprobe([stream(index=0, field_order="tt")], 1)
-    monkeypatch.setattr(inspection, "_ffprobe_process", probe)
+    monkeypatch.setattr(ffprobe, "_ffprobe_process", probe)
     result = inspect(Path("a.mp4"), ffprobe="ffprobe")
     assert result.technical.primary_video.scan_type == "interlaced"
     assert not any(w.startswith("Scan type") for w in result.warnings)
@@ -471,7 +467,7 @@ def test_a_failed_frame_sample_keeps_the_declared_field_order(
 
 def test_a_failed_frame_sample_leaves_scan_type_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     probe = FakeFfprobe([stream(index=0, field_order="unknown")], 1)
-    monkeypatch.setattr(inspection, "_ffprobe_process", probe)
+    monkeypatch.setattr(ffprobe, "_ffprobe_process", probe)
     result = inspect(Path("a.mp4"), ffprobe="ffprobe")
     assert result.technical.primary_video.scan_type is None
     assert "Scan type is unknown." in result.warnings
