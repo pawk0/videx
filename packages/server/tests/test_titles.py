@@ -12,6 +12,14 @@ from videx_server.naming.titles import plain_title, suggested_title
         ("Talk \u2014 Live.mkv", "Talk - Live"),
         ("Talk\u2013Live.mkv", "Talk-Live"),
         ("don\u2019t stop.mkv", "Don't Stop"),
+        # A downloader's duplicate number.
+        ("Filename (1).mkv", "Filename"),
+        ("Filename(2) [1080p].mkv", "Filename"),
+        ("file.name.something [1080p] (1).mkv", "File Name Something"),
+        ("Filename (1) (1).mkv", "Filename"),
+        ("Filename (2019).mkv", "Filename (2019)"),
+        ("Filename (1) Extra.mkv", "Filename (1) Extra"),
+        ("(1).mkv", "(1)"),
         # Dots that are not separators.
         ("Mr. Smith goes.home.mkv", "Mr. Smith goes.home"),
         ("Mr._Smith.mkv", "Mr. Smith"),

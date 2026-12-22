@@ -8,6 +8,9 @@ from itertools import pairwise
 from videx_server.naming.engine import split_extension
 
 _TAG_RE = re.compile(r"\[[^\[\]]*\]")
+# The number a downloader adds to a repeated filename: "Name (1)", "Name(1)". At most two digits,
+# so a year stays; a name that is nothing else is kept.
+_DUPLICATE_RE = re.compile(r"(?<=[^\s_])(?:[\s_]*\(\d{1,2}\))+$")
 # Hyphen and dash look-alikes, from the Unicode hyphen to the horizontal bar, and the minus sign.
 _DASH_RE = re.compile("[\u2010-\u2015\u2212]")
 _QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'})
@@ -33,6 +36,7 @@ def plain_title(filename: str) -> str:
 def suggested_title(filename: str) -> str:
     """``plain_title`` tidied: ``file.name—something.mkv`` gives ``File Name-Something``.
 
+    - A downloader's duplicate number at the end, such as ``(1)``, is removed.
     - Dashes become ``-`` and curly quotes straight ones.
     - Underscores become spaces. Dots do too when nothing else separates the words, so
       ``Mr. Smith`` keeps its dot.
@@ -40,6 +44,7 @@ def suggested_title(filename: str) -> str:
       as ``NASA`` or ``WEB-DL`` do not count. Otherwise its case is taken as intended.
     """
     title = unicodedata.normalize("NFC", plain_title(filename))
+    title = _DUPLICATE_RE.sub("", title)
     title = _DASH_RE.sub("-", title).translate(_QUOTES)
     if " " not in title and "_" not in title:
         title = _DOT_RE.sub(lambda m: m[1] or " ", title)
