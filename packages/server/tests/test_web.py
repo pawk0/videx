@@ -21,7 +21,7 @@ from server_helpers import (
 )
 from videx_server.app import build_services, create_app
 from videx_server.services.context import Services
-from videx_server.web.routes import local_path, see_other
+from videx_server.web.requests import local_path, see_other
 
 
 def csrf_from(html: str) -> str:
@@ -1418,6 +1418,10 @@ def test_local_path_keeps_paths_on_this_site(value: str) -> None:
         "/\\evil.example/",
         "/\t/evil.example/",
         "/\n/evil.example/",
+        # Not valid as addresses, so parsing them fails.
+        "//[",
+        "http://[evil.example/",
+        "//evil\uff0fexample/",
     ],
 )
 def test_local_path_refuses_anything_that_could_leave_the_site(value: str | None) -> None:
