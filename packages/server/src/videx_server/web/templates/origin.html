@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden with context %}
+{% from "macros.html" import hidden, sort_th with context %}
 {% block title %}Origin {{ origin.kind }}{% endblock %}
 {% block content %}
 <h1><span class="muted">{{ origin.kind }}</span> <span class="wrap">{{ origin.value }}</span></h1>
@@ -19,8 +19,9 @@
 </section>
 
 <h2>Files from this origin</h2>
+{% set path = "/origins/" ~ origin.id %}
 <table>
-  <thead><tr><th>File</th><th>Filename</th><th>Video</th><th>Assessment</th><th>Label</th><th>Names here</th><th>Notes</th><th>Added</th></tr></thead>
+  <thead><tr>{{ sort_th(path, {}, listing, "file", "File") }}{{ sort_th(path, {}, listing, "filename", "Filename") }}{{ sort_th(path, {}, listing, "video", "Video") }}{{ sort_th(path, {}, listing, "assessment", "Assessment") }}{{ sort_th(path, {}, listing, "label", "Label") }}{{ sort_th(path, {}, listing, "names", "Names here") }}{{ sort_th(path, {}, listing, "notes", "Notes") }}{{ sort_th(path, {}, listing, "added", "Added", first="desc") }}</tr></thead>
   <tbody>
   {% for u in uses %}
   <tr class="a-{{ u.file.assessment }}">

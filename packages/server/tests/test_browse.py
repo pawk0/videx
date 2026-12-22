@@ -80,6 +80,11 @@ def test_files_page_sorts_and_numbers_pages(client: TestClient, api: Api) -> Non
     resolution = client.get("/files?sort=resolution").text
     assert _file_ids(resolution) == ids
 
+    by_name = client.get("/files?sort=filename&dir=desc").text
+    assert _file_ids(by_name) == list(reversed(ids))
+    assert 'href="/files?sort=codec">Codec</a>' in by_name
+    assert _file_ids(client.get("/files?sort=codec").text) == ids
+
 
 def test_list_pages_have_previous_and_next_links(client: TestClient, api: Api) -> None:
     for i in range(30):

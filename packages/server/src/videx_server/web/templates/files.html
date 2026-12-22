@@ -50,7 +50,7 @@
   <span class="inline"><select name="assessment" aria-label="Assessment">{% for a in ASSESSMENTS %}<option value="{{ a }}">{{ a }}</option>{% endfor %}</select> <button type="submit" name="bulk_action" value="assess">Set assessment</button></span>
 </fieldset>
 <table>
-  <thead><tr><th class="select"><input type="checkbox" data-select-all aria-label="Select all files on this page"></th>{{ sort_th("/files", params, listing, "id", "File") }}<th>Filename</th>{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}<th>Codec</th>{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}<th>Flaws</th>{% if filters.assessment == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
+  <thead><tr><th class="select"><input type="checkbox" data-select-all aria-label="Select all files on this page"></th>{{ sort_th("/files", params, listing, "id", "File") }}{{ sort_th("/files", params, listing, "filename", "Filename") }}{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}{{ sort_th("/files", params, listing, "codec", "Codec") }}{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}<th>Flaws</th>{% if filters.assessment == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
   <tbody>
   {% for f in page.items %}
   <tr class="a-{{ f.assessment }}">

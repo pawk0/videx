@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, issue_list, origin_warnings, picker with context %}
+{% from "macros.html" import hidden, issue_list, origin_warnings, picker, sort_th with context %}
 {% block title %}v{{ video.id }} {{ video.name }}{% endblock %}
 {% block content %}
 <h1><span class="muted">v{{ video.id }}</span> {{ video.name }}</h1>
@@ -29,9 +29,10 @@
 {# In the compare queue the Compare panel leads: it already shows the files to decide on, so
    the full file table and the rest of the video fold away below it. #}
 {% set focused = queue and compare %}
+{% set files_params = dict(queue or {}, at=anchor and anchor | string) %}
 {% set files_table %}
-<table>
-  <thead><tr><th>File</th><th>Assessment</th><th>Resolution</th><th>Bitrate</th><th>Codec</th><th>Duration</th><th>Size</th><th>Flaws</th><th></th></tr></thead>
+<table id="files">
+  <thead><tr>{% for key, label in [("id", "File"), ("assessment", "Assessment"), ("resolution", "Resolution"), ("bitrate", "Bitrate"), ("codec", "Codec"), ("duration", "Duration"), ("size", "Size")] %}{{ sort_th("/videos/" ~ video.id, files_params, listing, key, label, prefix="files_", fragment="#files") }}{% endfor %}<th>Flaws</th><th></th></tr></thead>
   <tbody>
   {% for f in files %}
   <tr class="a-{{ f.assessment }}">
@@ -132,7 +133,7 @@
 
 {% if focused %}
 {{ compare_panel }}
-<details class="panel">
+<details class="panel"{% if files_sorted %} open{% endif %}>
   <summary>All files ({{ files | length }})</summary>
   {{ files_table }}
 </details>

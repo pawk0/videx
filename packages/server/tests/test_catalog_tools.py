@@ -224,3 +224,65 @@ def test_origins_list_filters_and_detail(client: TestClient, api: Api) -> None:
     assert "Group A" in detail.text
     assert f'href="/origins/{origin_id}"' in client.get(f"/files/{rejected}").text
     assert client.get("/origins/999").status_code == 404
+
+
+def test_origins_sort_by_first_label(client: TestClient, api: Api) -> None:
+    for n, labels in enumerate((["beta", "Aardvark"], [None], [None, "Alpha"])):
+        for m, label in enumerate(labels):
+            origin = {"kind": "website", "value": f"Site {n}"}
+            _file(api, f"{n}-{m}.mkv", origins=[origin | ({"label": label} if label else {})])
+    sign_in(client)
+
+    def order(query: str) -> list[str]:
+        return re.findall(r">Site (\d)</a>", client.get(f"/origins?{query}").text)
+
+    assert order("sort=labels") == ["2", "0", "1"]
+    assert order("sort=labels&dir=desc") == ["0", "2", "1"]
+
+
+def test_origin_files_are_sortable(client: TestClient, api: Api) -> None:
+    video = _video(api, "V")
+
+    def add(name: str, assessment: str, **details: object) -> int:
+        origin = {"kind": "website", "value": "Site", **details}
+        return _file(api, name, assessment=assessment, origins=[origin])
+
+    a = add("b.mkv", "unreviewed", label="beta", notes="Zoomed")
+    b = add("C.mkv", "rejected", label="Alpha")
+    c = _file(
+        api,
+        "a.mkv",
+        video_id=video,
+        assessment="kept",
+        origins=[{"kind": "website", "value": "Site", "notes": "cropped"}],
+    )
+    origin = api.file(b)["origins"][0]["origin_id"]
+    api.mutate("POST", f"/files/{b}/origins/{origin}/filenames", expected_revision=1, add=["C.mkv"])
+    sign_in(client)
+
+    def order(query: str = "") -> list[int]:
+        page = client.get(f"/origins/{origin}{query}").text
+        return [int(i) for i in re.findall(r'<td><a href="/files/(\d+)">#', page)]
+
+    assert order() == [c, b, a]  # Latest first.
+    assert order("?sort=bogus") == [c, b, a]
+    assert order("?sort=added") == [a, b, c]
+    assert order("?sort=file") == [a, b, c]
+    assert order("?sort=file&dir=desc") == [c, b, a]
+    assert order("?sort=filename") == [c, a, b]
+    assert order("?sort=assessment") == [c, b, a]
+    # Blank values come last in either direction.
+    assert order("?sort=video") == [c, a, b]
+    assert order("?sort=label") == [b, a, c]
+    assert order("?sort=label&dir=desc") == [a, b, c]
+    assert order("?sort=notes") == [c, a, b]
+    assert order("?sort=names") == [b, a, c]
+
+    page = client.get(f"/origins/{origin}").text
+    assert f'aria-sort="descending"><a class="sort active" href="/origins/{origin}?sort=added"' in (
+        page
+    )
+    assert f'href="/origins/{origin}?sort=file"' in page
+    page = client.get(f"/origins/{origin}?sort=file").text
+    assert f'href="/origins/{origin}?sort=file&amp;dir=desc"' in page
+    assert f'href="/origins/{origin}?sort=added&amp;dir=desc"' in page
