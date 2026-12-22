@@ -165,9 +165,28 @@ class File(Base):
     bitrate_bps: Mapped[int | None] = mapped_column(BigInteger)
     revision: Mapped[int] = mapped_column(Integer, default=1)
 
+    # Owned by the file and loaded with it; use ``video_stream_bytes``.
+    video_stream: Mapped[FileVideoStream | None] = relationship(
+        lazy="joined", cascade="all, delete-orphan", passive_deletes=True
+    )
+
     # Read-only and loaded in one query per batch of files (docs/DESIGN.md "Detected issues").
     # Services write FileDetectionSet and FileDetection rows directly, then expire this.
     detection_set: Mapped[FileDetectionSet | None] = relationship(lazy="selectin", viewonly=True)
+
+    @property
+    def video_stream_bytes(self) -> int | None:
+        """Bytes of the primary video stream's packets; None when not measured."""
+        return None if self.video_stream is None else self.video_stream.byte_size
+
+    @video_stream_bytes.setter
+    def video_stream_bytes(self, value: int | None) -> None:
+        if value is None:
+            self.video_stream = None
+        elif self.video_stream is None:
+            self.video_stream = FileVideoStream(byte_size=value)
+        else:
+            self.video_stream.byte_size = value
 
     @hybrid_property
     def is_provisional(self) -> bool:
@@ -178,6 +197,19 @@ class File(Base):
     @classmethod
     def _is_provisional_expression(cls) -> ColumnElement[bool]:
         return or_(cls.full_hash.is_(None), cls.byte_size.is_(None))
+
+
+class FileVideoStream(Base):
+    """The size of a file's primary video stream, which a remux keeps, for finding other files
+    with the same encode. Kept apart from ``files`` so adding it needed no table rebuild."""
+
+    __tablename__ = "file_video_streams"
+    __table_args__ = (CheckConstraint("byte_size > 0", name="byte_size_positive"),)
+
+    file_id: Mapped[int] = mapped_column(
+        ForeignKey("files.id", ondelete="CASCADE"), primary_key=True
+    )
+    byte_size: Mapped[int] = mapped_column(BigInteger)
 
 
 class FileParent(Base):

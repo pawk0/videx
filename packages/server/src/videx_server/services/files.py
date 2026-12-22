@@ -104,6 +104,7 @@ def create_file(session: Session, command: FileCreate, now: datetime) -> FileRes
         height=pv.height,
         scan_type=pv.scan_type,
         bitrate_bps=tech.bitrate_bps,
+        video_stream_bytes=tech.video_stream_bytes,
         revision=1,
     )
     session.add(file)

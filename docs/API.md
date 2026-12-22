@@ -25,7 +25,7 @@ Shared metadata shapes:
 | Object | Fields |
 |---|---|
 | `PrimaryVideo` | `video_codec: string|null`, `width: integer|null`, `height: integer|null`, `scan_type: progressive|interlaced|null` |
-| `TechnicalMetadata` | `duration_us: integer|null`, `container: string|null`, `primary_video: PrimaryVideo`, `bitrate_bps: integer|null` |
+| `TechnicalMetadata` | `duration_us: integer|null`, `container: string|null`, `primary_video: PrimaryVideo`, `bitrate_bps: integer|null`, `video_stream_bytes: integer|null` |
 | `OriginInput` | `kind: website|url|magnet`, `value: string`, optional `label: string|null`, `notes: string|null` |
 | `OriginAssociation` | `origin_id`, `kind`, `value`, `label`, `notes`, `added_at`, `filenames: string[]` |
 | `Component` | `id`, `component_video_id`, `position`, `notes: string|null` |
@@ -36,7 +36,7 @@ Shared metadata shapes:
 | `DetectionInput` | `code: string`, `details: object` |
 | `Detection` | `code: string`, `details: object`, `dismissed: boolean` |
 
-All fields in response objects are present. Technical metadata is nullable at the leaf fields, not at the object level. Width and height must both be known or both be null. Dimensions already include display proportions and rotation; do not transmit aspect ratio, rotation, track arrays, or encoded dimensions. `video_codec`, width, height, and scan type describe the same selected stream. Treat `primary_video` as one unit in conflict review and replacement. A supplied `PrimaryVideo` contains all four keys; a supplied `TechnicalMetadata` contains all its keys. Omitted technical metadata on create becomes an all-null object. A metadata PATCH may supply individual top-level technical fields, but any supplied `primary_video` is a complete object.
+All fields in response objects are present. Technical metadata is nullable at the leaf fields, not at the object level. Width and height must both be known or both be null. Dimensions already include display proportions and rotation; do not transmit aspect ratio, rotation, track arrays, or encoded dimensions. `video_codec`, width, height, and scan type describe the same selected stream. Treat `primary_video` as one unit in conflict review and replacement. A supplied `PrimaryVideo` contains all four keys; a supplied `TechnicalMetadata` contains all its keys, except that `video_stream_bytes` may be left out (null), as by a collector older than the field. `video_stream_bytes` is the positive total size of the selected video stream's packets, which the collector measures; a collection's non-null value replaces the stored one without conflict review, and a metadata PATCH does not accept it. Omitted technical metadata on create becomes an all-null object. A metadata PATCH may supply individual top-level technical fields, but any supplied `primary_video` is a complete object.
 
 Container/codec strings are inspection identifiers, not filename labels or encoder claims. Initial codec identifiers used by naming are `av1`, `h264`, `hevc`, and `vp9`; other nonblank identifiers are retained without inventing a supported tag. Extraction mappings and duration precedence belong in the later collector extraction specification.
 
@@ -239,11 +239,12 @@ Collection saves each selected local file as its own command. A later failure do
       "height": 1080,
       "scan_type": "progressive"
     },
-    "bitrate_bps": null
+    "bitrate_bps": null,
+    "video_stream_bytes": 912345
   },
   "detections": {
     "probe": {"version": 7, "complete": true},
-    "read": {"version": 7, "complete": true},
+    "read": {"version": 8, "complete": true},
     "items": [
       {"code": "zero_filled_blocks", "details": {"blocks": 48, "first_offset": 734003200}}
     ]
@@ -533,7 +534,7 @@ The following are deliberately left to specifications written alongside the rele
 - Collector metadata extraction: inspection-tool field mapping, duration precedence, and unusual rotation handling. Written in the `videx_collector.inspection` module docstring (ffprobe).
 - Detected-issue checks: the initial codes and their `details` keys, thresholds such as the zero-filled block size, the ffprobe fields each check reads, and the current version of each group of checks (`PROBE_CHECKS_VERSION` and `READ_CHECKS_VERSION` in `videx_contracts.detections`). Written in the docstrings of `videx_collector.detection.probe` and `videx_collector.detection.read`, next to the checks of each group, with an overview in `videx_collector.detection`.
 - Filename parsing: recognizing existing identity, resolution, codec, `[vertical]`, and `[clip]` tags and isolating the original descriptive name. Implemented in `videx_contracts.tags` (identity tags) and `videx_server.naming.engine` (descriptive tags).
-- Suggestion ranking and thresholds, refined using real filenames and metadata. The current ranking (normalized-name similarity weighted by word rarity, sequence-number conflicts, graded duration, provisional hash and size) is described and implemented in `videx_server.services.matching`; labelled name cases are in `fixtures/filenames/matching.json`.
+- Suggestion ranking and thresholds, refined using real filenames and metadata. The current ranking (normalized-name similarity weighted by word rarity, sequence-number conflicts, graded duration, equal video stream size, provisional hash and size) is described and implemented in `videx_server.services.matching`; labelled name cases are in `fixtures/filenames/matching.json`.
 - Browser screens and filters. First version: videos and clips without a source; one file list whose filters combine (video, assessment, provisional or complete fingerprint, detected issue, filename search), with the overview's attention counts linking to its filters.
 - Operational configuration: environment-variable names and defaults for the port, API key, database location, and naming configuration, plus service setup. Listed in [deployment notes](DEPLOYMENT.md#configuration).
 

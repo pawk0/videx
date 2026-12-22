@@ -164,6 +164,10 @@ class TechnicalMetadata(Contract):
     container: NonBlank | None
     primary_video: PrimaryVideo
     bitrate_bps: PositiveInt | None
+    # Bytes of the primary video stream's packets, without audio or container overhead. A remux
+    # keeps it, so it finds other files with the same encode. Has a default, unlike the others,
+    # so a collector from before it was added can still save.
+    video_stream_bytes: PositiveInt | None = None
 
 
 UNKNOWN_TECHNICAL = TechnicalMetadata(

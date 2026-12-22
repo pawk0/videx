@@ -43,6 +43,7 @@ def technical_of(file: m.File) -> TechnicalMetadata:
             scan_type=cast(ScanType | None, file.scan_type),
         ),
         bitrate_bps=file.bitrate_bps,
+        video_stream_bytes=file.video_stream_bytes,
     )
 
 
