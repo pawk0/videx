@@ -177,6 +177,7 @@
       <dt>Dimensions</dt><dd>{% if pv.width %}{{ pv.width }}×{{ pv.height }}{% else %}—{% endif %}</dd>
       <dt>Scan</dt><dd>{{ pv.scan_type or "unknown" }}</dd>
       <dt>Bitrate</dt><dd>{% if file.technical.bitrate_bps %}{{ "{:,}".format(file.technical.bitrate_bps) }} bit/s{% else %}—{% endif %}</dd>
+      <dt>Video stream</dt><dd>{{ file.technical.video_stream_bytes | size }}</dd>
       <dt>Derivation</dt><dd>{{ file.derivation_type or "—" }}</dd>
     </dl>
   </section>

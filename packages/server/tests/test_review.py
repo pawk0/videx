@@ -75,5 +75,6 @@ def test_a_chosen_primary_video_value_is_kept() -> None:
         "duration_us": None,
         "container": None,
         "bitrate_bps": None,
+        "video_stream_bytes": None,
         "primary_video": value,
     }

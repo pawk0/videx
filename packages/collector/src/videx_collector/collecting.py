@@ -286,7 +286,7 @@ def prepare(
             return item
     if not item.from_cache:
         reading.finished(item.hashed.snapshot.size)  # Also when the packet scan did not run.
-    item.inspection = UNKNOWN if inspected is None else inspected
+    item.inspection = _with_stream_size(UNKNOWN if inspected is None else inspected, timeline)
     item.warnings.extend(item.inspection.warnings)
     if not item.hashed.snapshot.matches(path):
         # Never combine a hash and metadata from different versions of the file.
@@ -310,6 +310,14 @@ def prepare(
             item.warnings.append(f"The local hash cache could not be updated: {exc}")
     _add_detections(item, timeline)
     return item
+
+
+def _with_stream_size(inspection: Inspection, timeline: Timeline | None) -> Inspection:
+    """The inspection with the video stream size the packet scan of a read measured."""
+    if timeline is None or timeline.video_bytes is None:
+        return inspection
+    technical = inspection.technical.model_copy(update={"video_stream_bytes": timeline.video_bytes})
+    return dataclasses.replace(inspection, technical=technical)
 
 
 def _add_detections(item: CollectedFile, timeline: Timeline | None) -> None:
@@ -370,6 +378,7 @@ def _scan_timeline(
         ffprobe,
         reading.scanning(item.hashed.snapshot.size),
         cancelled,
+        inspected.primary_index,
     )
     if not timeline.complete:
         item.warnings.append(

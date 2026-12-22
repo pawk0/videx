@@ -28,9 +28,11 @@ CHECK_GROUPS: tuple[CheckGroup, ...] = ("probe", "read")
 # checks read, can give a different result for the same bytes. Raising the read version makes
 # the collector read known files in full again; raising the probe version only inspects them
 # again. They live here so the server knows them too, and can tell files checked by an older
-# collector. Both continue the single version the checks had before the split (7).
+# collector. Both continue the single version the checks had before the split (7). Read version 8
+# added no check: it has known files read once more for ``TechnicalMetadata.video_stream_bytes``,
+# which the packet scan of the read checks measures.
 PROBE_CHECKS_VERSION = 7
-READ_CHECKS_VERSION = 7
+READ_CHECKS_VERSION = 8
 CHECKS_VERSIONS: dict[CheckGroup, int] = {
     "probe": PROBE_CHECKS_VERSION,
     "read": READ_CHECKS_VERSION,

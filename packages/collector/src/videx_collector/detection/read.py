@@ -21,21 +21,20 @@ Checks and their details:
   ``in_all_streams`` (every stream checked has a gap), ``backward_jumps``.
 
 The timestamp-gap scan lists every packet of the file (``-show_entries
-packet=codec_type,stream_index,pts_time,dts_time,pos``), so it reads the whole file once more,
-like hashing: it runs after a read and is remembered in the hash cache like the zero-block
-check. Each audio or video stream with at least ``GAP_MIN_PACKETS`` timestamped packets is
-checked: its ``pts`` (else ``dts``) values are sorted, since B-frames are stored out of display
-order, and a step larger than both ``GAP_MIN_US`` and ``GAP_FACTOR`` times the stream's median
-positive step is a gap. A gap starts one median step after the packet before it, not at that
-packet's end: in MP4 the packet before a gap can have a duration spanning it. Gaps of
-different streams that overlap are one gap. Positions are measured from the earliest
+packet=codec_type,stream_index,pts_time,dts_time,size,pos,flags``), so it reads the whole file
+once more, like hashing: it runs after a read and is remembered in the hash cache like the
+zero-block check. Each audio or video stream with at least ``GAP_MIN_PACKETS`` timestamped
+packets is checked: its ``pts`` (else ``dts``) values are sorted, since B-frames are stored out
+of display order, and a step larger than both ``GAP_MIN_US`` and ``GAP_FACTOR`` times the
+stream's median positive step is a gap. A gap starts one median step after the packet before it,
+not at that packet's end: in MP4 the packet before a gap can have a duration spanning it. Gaps
+of different streams that overlap are one gap. Positions are measured from the earliest
 timestamp of the streams checked. ``backward_jumps`` is the most times one stream's ``dts``
 falls back by more than ``GAP_MIN_US``: HLS discontinuities, such as inserted ads, jump like
-that and can also cause forward jumps. A gap in only some streams can be a dropout at the
-source rather than a lost segment, though separate DASH audio and video lose fragments
-separately. Fragmented MP4 without ``tfdt`` boxes closes up over a lost fragment, so the scan
-cannot see gaps there and does not run (``Fragments.hides_gaps``); nor does it run when ffprobe
-fails.
+that and can also cause forward jumps. A gap in only some streams can be a dropout at the source
+rather than a lost segment, though separate DASH audio and video lose fragments separately.
+Fragmented MP4 without ``tfdt`` boxes closes up over a lost fragment, so the scan cannot see
+gaps there and gives no result (``Fragments.hides_gaps``), nor does it when ffprobe fails.
 
 - ``missing_fragments`` (a walk of the boxes of an ISO BMFF file, run with the timestamp-gap
   scan): a hole in the ``mfhd`` sequence numbers of the fragments (``moof`` boxes) of a
@@ -392,11 +391,15 @@ class Timeline:
     """The checks for segments a downloader skipped, which run after a read: the timestamp-gap
     scan (``gaps``; None when it could not run), the fragment walk (``fragments``; None when the
     file's boxes could not be read), and the MPEG-TS continuity counters, read from the same
-    ffprobe run as the gaps, so they need not count towards completeness."""
+    ffprobe run as the gaps, so they need not count towards completeness.
+
+    ``video_bytes`` is no check: the size of the primary video stream, measured from the same
+    packets (``TechnicalMetadata.video_stream_bytes``); None when unknown."""
 
     gaps: Gaps | None = None
     fragments: Fragments | None = None
     continuity: Continuity = Continuity()
+    video_bytes: int | None = None
 
     @property
     def complete(self) -> bool:

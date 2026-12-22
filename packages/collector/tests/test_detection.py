@@ -129,6 +129,7 @@ def test_cache_keeps_zero_blocks_and_ffprobe_findings(tmp_path: Path) -> None:
             Gaps(2, 4_000_000, 2_500_000, False, 1),
             Fragments(True, True, True, 1, 1, 4096),
             Continuity(3, 4_100_000),
+            912_345,
         ),
         READ_CHECKS_VERSION,
     )
@@ -196,7 +197,11 @@ def test_a_cache_from_before_detections_is_upgraded(tmp_path: Path) -> None:
     assert cache.lookup(path) == entry
 
 
-def test_an_upgraded_cache_keeps_the_version_of_each_files_last_read(tmp_path: Path) -> None:
+def test_an_upgraded_cache_keeps_the_version_of_each_files_last_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As while the read version was still the one version from before the split.
+    monkeypatch.setattr(cache_module, "READ_CHECKS_VERSION", PROBE_CHECKS_VERSION)
     database = tmp_path / "cache.sqlite3"
     cache = HashCache(database)
     read, spared = (old_file(tmp_path / n, data_block()) for n in ("read.mkv", "spared.mkv"))
@@ -214,7 +219,7 @@ def test_an_upgraded_cache_keeps_the_version_of_each_files_last_read(tmp_path: P
     upgraded = HashCache(database)
     _ = upgraded.lookup(read)  # The first connection upgrades the cache.
     assert sorted(versions(upgraded), key=lambda v: v[1] is None) == [
-        (PROBE_CHECKS_VERSION, READ_CHECKS_VERSION),
+        (PROBE_CHECKS_VERSION, PROBE_CHECKS_VERSION),
         (PROBE_CHECKS_VERSION, None),
     ]
     found = upgraded.lookup(read)
@@ -419,8 +424,9 @@ def test_prepare_reports_gaps_and_splits_progress_between_the_reads(
         ffprobe: str | None,
         progress: Any,
         cancelled: Any,
+        primary_index: int | None,
     ) -> Timeline:
-        del path, container, ffprobe, cancelled
+        del path, container, ffprobe, cancelled, primary_index
         progress(0)
         progress(size)
         return Timeline(found, Fragments())
@@ -516,3 +522,19 @@ def test_collected_detections_reach_the_catalog(
     assert (stored.probe_checks, stored.read_checks) == (PROBED, READ)
     assert stored.detections_complete
     assert [d.code for d in stored.detections] == ["audio_missing", "zero_filled_blocks"]
+
+
+@pytest.mark.usefixtures("silent_inspection")
+def test_the_video_stream_size_is_sent_after_a_read_and_from_the_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def scan(*_: object) -> Timeline:
+        return Timeline(Gaps(), Fragments(), video_bytes=912_345)
+
+    monkeypatch.setattr(collecting, "scan_timeline", scan)
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mkv", data_block())
+    for from_cache in (False, True):
+        item = prepare(path, cache=cache)
+        assert item.from_cache is from_cache and item.inspection is not None
+        assert item.inspection.technical.video_stream_bytes == 912_345

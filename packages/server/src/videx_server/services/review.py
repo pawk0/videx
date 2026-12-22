@@ -388,7 +388,8 @@ def merge_technical(
     state: FileState, incoming: TechnicalMetadata, resolver: Resolver, prefix: str
 ) -> None:
     """Fill unknown values; conflicting known values need review. ``primary_video`` is one
-    unit: no field is filled from it when any of its known values conflicts."""
+    unit: no field is filled from it when any of its known values conflicts. The measured
+    ``video_stream_bytes`` is only filled, never a conflict."""
     updates: dict[str, Any] = {}
     for name in TECHNICAL_SCALARS:
         new = getattr(incoming, name)
@@ -426,6 +427,8 @@ def merge_technical(
         if old_pv.width is None and new_pv.width is not None:
             filled["width"], filled["height"] = new_pv.width, new_pv.height
         updates["primary_video"] = old_pv.model_copy(update=filled)
+    if state.technical.video_stream_bytes is None:
+        updates["video_stream_bytes"] = incoming.video_stream_bytes
     state.technical = state.technical.model_copy(update=updates)
 
 
@@ -439,6 +442,9 @@ def apply_collection(
     """Apply one collected encounter: filename, confirmed origins, compatible metadata."""
     state.filenames.add(collection.filename)
     merge_technical(state, collection.technical, resolver, prefix)
+    measured = collection.technical.video_stream_bytes
+    if measured is not None:  # Never a conflict: the latest measurement of the same bytes wins.
+        state.technical = state.technical.model_copy(update={"video_stream_bytes": measured})
     if collection.detections is not None:  # Never a conflict: newer or complete results win.
         state.detections = apply_detections(state.detections, collection.detections)
     # Register new locators first so conflict keys use final sorted indices.
@@ -563,6 +569,7 @@ def persist(session: Session, file: File, state: FileState, now: datetime) -> bo
         "notes": state.notes,
         "flaws": state.flaws,
         **{n: getattr(state.technical, n) for n in TECHNICAL_SCALARS},
+        "video_stream_bytes": state.technical.video_stream_bytes,
         **{n: getattr(primary, n) for n in PRIMARY_FIELDS},
     }
     for name, value in scalars.items():

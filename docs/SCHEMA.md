@@ -1,6 +1,6 @@
 # Videx — database schema
 
-Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, and the `missing_fragments` and `continuity_breaks` codes by `0004`.
+Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, and the video stream size by `0007`.
 
 Last updated: 2026-12-16
 
@@ -108,6 +108,15 @@ Provisional status is computed from missing hash or size, not stored. A complete
 Primary stream metadata stays on the file; there is no stream table. The collector selects the stream using DESIGN.md. Persist only width and height for dimensions. Encoded dimensions, pixel aspect ratio, and rotation are temporary inspection inputs used to obtain final display dimensions, not database columns or retained API metadata. Treat codec, width, height, and scan type as a coherent metadata group when reviewing conflicts; do not fill fields from a conflicting stream selection. Unsupported transformations leave width and height unknown. Manual dimension edits describe final display dimensions directly.
 
 Index `video_id`, `assessment`, and `duration_us`. The fingerprint unique index also supports hash and hash-prefix range lookup; prefix hints must still be verified against the full fingerprint. Identity-tag prefix uniqueness is catalog-wide, among every record with a full hash, including hash-only provisional records. No stored identity-tag string or prefix length is necessary: generate tags from current data and preserve an already-valid longer prefix from the selected filename.
+
+### `file_video_streams`
+
+| Column | Type | Meaning / constraint |
+|---|---|---|
+| `file_id` | integer PK, FK → files | Owner; CASCADE |
+| `byte_size` | integer | Positive total size of the primary video stream's packets, without audio or container overhead |
+
+A file has no row until a collection that read it in full measures the stream. The size is compared to find other files with the same encode ([possible matches](DESIGN.md#identification-workflow)). It is kept in a table of its own so that adding it (`0007`) needed no rebuild of `files`; the API returns it with the file's other technical metadata.
 
 ### `file_parents`
 

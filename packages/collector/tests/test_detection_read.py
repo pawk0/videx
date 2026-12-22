@@ -448,3 +448,33 @@ def test_missing_fragments_on_real_files(tmp_path: Path) -> None:
     untimed = scanned("untimed.mp4", without_fragments(data, {2}).replace(b"tfdt", b"free"))
     assert untimed.gaps is None and untimed.complete
     assert codes(untimed.detections()) == ["missing_fragments"]
+
+
+@pytest.mark.ffmpeg
+def test_video_stream_size_survives_a_remux(tmp_path: Path) -> None:
+    source = joined(segmented(tmp_path), [0, 1, 2, 3, 4, 5], "source.mp4")
+
+    def measured(path: Path) -> int | None:
+        found = inspect(path)
+        container = found.technical.container
+        return scan_timeline(path, container, primary_index=found.primary_index).video_bytes
+
+    def copy(name: str, *args: str) -> Path:
+        out = tmp_path / name
+        command = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), *args, str(out)]
+        subprocess.run(command, check=True)
+        return out
+
+    size = measured(source)
+    assert size is not None and 0 < size < source.stat().st_size
+    assert measured(copy("remux.mkv", "-c", "copy")) == size
+    assert measured(copy("silent.mkv", "-an", "-c", "copy")) == size
+    # The audio first: the stream is found by its index, not its position.
+    swapped = copy("swapped.mp4", "-map", "0:a", "-map", "0:v", "-c", "copy")
+    assert inspect(swapped).primary_index == 1
+    assert measured(swapped) == size
+    assert measured(copy("encode.mp4", "-c:v", "libx264", "-crf", "35", "-c:a", "copy")) != size
+    # An unfinished or failed scan gives no size.
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"not a video" * 100)
+    assert scan_timeline(broken, None, primary_index=0).video_bytes is None

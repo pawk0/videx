@@ -17,20 +17,26 @@ Scoring, one combined score compared with ``THRESHOLD``:
   Similarity blends a character ratio (the better of in-order and sorted words) with a word
   overlap in which words rare in the catalog count more and longer words may differ by a typo.
   Conflicting episode, part, or other sequence numbers cut it by more than half; conflicting
-  years reduce it. Without fingerprint evidence a candidate needs ``NAME_FLOOR`` on names
-  alone, so duration supports a name match but never makes one.
+  years reduce it. Without video stream or fingerprint evidence a candidate needs
+  ``NAME_FLOOR`` on names alone, so duration supports a name match but never makes one.
 - Duration, -0.2 to +0.2: full bonus within 2 seconds or 2 percent, fading to nothing at three
   times that tolerance; a penalty when one duration is less than half the other. Durations equal
   to the millisecond (the precision the file page shows) are named a match rather than similar:
   separate encodes rarely agree that closely, so it often means the same stream. It scores the
   same as any other duration within tolerance.
+- Video stream: +0.8 when one of the video's files has a primary video stream of exactly the same
+  size in bytes, the same codec, and a duration within tolerance (an unknown codec or duration
+  does not rule it out). A remux, or a copy with other audio or subtitles, keeps the stream, so
+  this suggests a video on its own, whatever the names. MPEG-TS packs H.264 and HEVC
+  differently, so a remux to or from it does not match; nor does any re-encode or cut. Codecs
+  with a fixed frame size, such as DV, give unrelated files of equal length the same size.
 - Provisional records: +1.0 for the same full hash, +0.6 for the same byte size. A known hash or
   size that contradicts the file's fingerprint halves the score; such a record is still listed
   when its other evidence passes the threshold, so a mistaken manual entry can be found and
   corrected.
 
-Resolution and codec are not compared: another encode of the same video often differs in them,
-and unrelated videos often share them.
+Resolution and codec are not compared otherwise: another encode of the same video often
+differs in them, and unrelated videos often share them.
 
 The index loads the catalog once, so many files can be scored against one load.
 """
@@ -46,12 +52,12 @@ from rapidfuzz import fuzz
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from videx_server.db.models import File, FileFilename, Video
+from videx_server.db.models import File, FileFilename, FileVideoStream, Video
 from videx_server.naming.engine import split_extension
 
 THRESHOLD = 0.6
-# Without fingerprint evidence, names must be at least this similar: duration supports a
-# name match but never makes one. A component this similar is also named.
+# Without video stream or fingerprint evidence, names must be at least this similar:
+# duration supports a name match but never makes one. A component this similar is also named.
 NAME_FLOOR = 0.5
 CHARACTER_SHARE = 0.35
 TYPO_MIN_LENGTH = 4
@@ -59,6 +65,7 @@ TYPO_SIMILARITY = 85
 
 DURATION_BONUS = 0.2
 DURATION_PENALTY = -0.2
+STREAM_BONUS = 0.8
 HASH_BONUS = 1.0
 SIZE_BONUS = 0.6
 SEQUENCE_CONFLICT = 0.45
@@ -69,6 +76,7 @@ type Kind = Literal["video", "provisional_file"]
 type Reason = Literal[
     "filename_similarity",
     "title_similarity",
+    "video_stream_match",
     "duration_match",
     "duration_similarity",
     "duration_mismatch",
@@ -383,6 +391,25 @@ def duration_score(duration_us: int | None, others: list[int]) -> float:
     return max(_duration_component(duration_us, d) for d in others)
 
 
+@dataclass(frozen=True, slots=True)
+class VideoStream:
+    """The measured primary video stream of one file."""
+
+    byte_size: int
+    codec: str | None = None
+    duration_us: int | None = None
+
+    def same_encode(self, other: VideoStream) -> bool:
+        """Whether both are probably the same encoded stream, as in a remux."""
+        if self.byte_size != other.byte_size:
+            return False
+        if self.codec and other.codec and self.codec.lower() != other.codec.lower():
+            return False
+        if self.duration_us is None or other.duration_us is None:
+            return True
+        return _duration_component(self.duration_us, other.duration_us) == DURATION_BONUS
+
+
 # ---------------------------------------------------------------- index
 
 
@@ -394,6 +421,7 @@ class Candidate:
     names: dict[str, Name] = field(default_factory=dict)
     documents: list[frozenset[str]] = field(default_factory=list)  # Words of each distinct name.
     durations: list[int] = field(default_factory=list)
+    streams: list[VideoStream] = field(default_factory=list)
     hash_algorithm: str | None = None
     full_hash: str | None = None
     byte_size: int | None = None
@@ -426,6 +454,7 @@ class Query:
 
     filenames: list[str]
     duration_us: int | None = None
+    stream: VideoStream | None = None
     hash_algorithm: str | None = None
     full_hash: str | None = None
     byte_size: int | None = None
@@ -473,14 +502,18 @@ class Index:
     """Every candidate, normalized once; reuse it to score many files.
 
     A word index narrows the work: a video can only be suggested when one of its names shares
-    a word with the file (``name_similarity`` is 0 otherwise), so only those videos are scored.
+    a word with the file (``name_similarity`` is 0 otherwise) or one of its files has a video
+    stream of the same size, so only those videos are scored.
     Provisional records are always scored, since a hash or size can match on its own.
     """
 
     def __init__(self, candidates: list[Candidate]) -> None:
         self.candidates = candidates
         self._postings: dict[str, set[int]] = defaultdict(set)
+        self._by_stream_size: dict[int, set[int]] = defaultdict(set)
         for position, candidate in enumerate(candidates):
+            for stream in candidate.streams:
+                self._by_stream_size[stream.byte_size].add(position)
             for name in candidate.all_names():
                 for token in name.tokens:
                     self._postings[token].add(position)
@@ -488,8 +521,10 @@ class Index:
         self._always = {i for i, c in enumerate(candidates) if c.kind == "provisional_file"}
         self.weights = Weights([d for c in candidates for d in c.documents])
 
-    def _related(self, names: list[Name]) -> list[Candidate]:
+    def _related(self, names: list[Name], stream: VideoStream | None) -> list[Candidate]:
         positions = set(self._always)
+        if stream is not None:
+            positions |= self._by_stream_size.get(stream.byte_size, set())
         loose = {t for n in names for t in n.loose}
         for name in names:
             for token in name.tokens:
@@ -502,7 +537,8 @@ class Index:
     def suggest(self, query: Query, limit: int = 20) -> list[Suggestion]:
         forms = (form for filename in query.filenames for form in name_forms(filename))
         names = list({n.text: n for n in forms if n.text}.values())
-        scored = [s for c in self._related(names) if (s := self._score(query, names, c))]
+        related = self._related(names, query.stream)
+        scored = [s for c in related if (s := self._score(query, names, c))]
         scored.sort(key=lambda s: (-s.rank, s.id))
         return [s.suggestion() for s in scored[:limit]]
 
@@ -525,6 +561,12 @@ class Index:
             reasons.append("filename_similarity")
         rank = max(title, filename)
 
+        stream = query.stream
+        same_stream = stream is not None and any(stream.same_encode(s) for s in candidate.streams)
+        if same_stream:
+            reasons.append("video_stream_match")
+            rank += STREAM_BONUS
+
         duration = duration_score(query.duration_us, candidate.durations)
         if same_duration(query.duration_us, candidate.durations):
             reasons.append("duration_match")
@@ -542,7 +584,8 @@ class Index:
                 rank += bonus
                 fingerprint = True
 
-        if rank < THRESHOLD or (max(title, filename) < NAME_FLOOR and not fingerprint):
+        named = max(title, filename) >= NAME_FLOOR
+        if rank < THRESHOLD or not (named or same_stream or fingerprint):
             return None
         if conflict:
             reasons.append("fingerprint_conflict")
@@ -563,11 +606,15 @@ def load_index(session: Session) -> Index:
     ):
         if video_id in videos:
             videos[video_id].add_name(name_forms(filename))
-    for video_id, duration in session.execute(
-        select(File.video_id, File.duration_us).where(File.video_id.is_not(None))
+    for video_id, duration, codec, stream_bytes in session.execute(
+        select(File.video_id, File.duration_us, File.video_codec, FileVideoStream.byte_size)
+        .outerjoin(FileVideoStream, FileVideoStream.file_id == File.id)
+        .where(File.video_id.is_not(None))
     ):
         if video_id in videos:
             videos[video_id].add_duration(duration)
+            if stream_bytes is not None:
+                videos[video_id].streams.append(VideoStream(stream_bytes, codec, duration))
 
     provisional: dict[int, Candidate] = {}
     for file in session.scalars(select(File).where(File.is_provisional).order_by(File.id)):
@@ -590,13 +637,16 @@ def load_index(session: Session) -> Index:
 
 
 def query_for_file(session: Session, file: File) -> Query:
-    """A query from a catalog file: all its encountered names, its duration, and fingerprint."""
+    """A query from a catalog file: all its encountered names, its duration, video stream, and
+    fingerprint."""
+    size = file.video_stream_bytes
     filenames = list(
         session.scalars(select(FileFilename.filename).where(FileFilename.file_id == file.id))
     )
     return Query(
         filenames=filenames,
         duration_us=file.duration_us,
+        stream=None if size is None else VideoStream(size, file.video_codec, file.duration_us),
         hash_algorithm=file.hash_algorithm,
         full_hash=file.full_hash,
         byte_size=file.byte_size,

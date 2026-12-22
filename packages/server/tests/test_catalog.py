@@ -385,3 +385,27 @@ def test_metadata_patch_and_assessment(api: Api) -> None:
     assert result == {"file_id": file_id, "revision": 3, "assessment": "rejected"}
     assert api.get("/files", assessment="rejected").json()["items"][0]["id"] == file_id
     assert api.file(file_id)["fingerprint"]["full_hash"] == HASH_A
+
+
+def test_a_measured_video_stream_size_is_stored_without_review(api: Api) -> None:
+    def collect(size: int | None) -> dict[str, Any]:
+        body = {**technical(), "video_stream_bytes": size}
+        return api.mutate(
+            "POST", "/collections", fingerprint=fingerprint(), filename="A.mkv", technical=body
+        )
+
+    # A collector from before the field leaves it out.
+    first = api.mutate(
+        "POST", "/collections", fingerprint=fingerprint(), filename="A.mkv", technical=technical()
+    )
+    file_id = first["file_id"]
+    assert api.file(file_id)["technical"]["video_stream_bytes"] is None
+    # A later collection fills it, and a new measurement replaces it, never as a conflict.
+    for size in (5_000, 6_000):
+        assert collect(size)["revision"] == first["revision"] + size // 1_000 - 4
+        assert api.file(file_id)["technical"]["video_stream_bytes"] == size
+    # One that did not read the file keeps it.
+    assert collect(None)["revision"] == first["revision"] + 2
+    assert api.file(file_id)["technical"]["video_stream_bytes"] == 6_000
+    deleted = api.mutate("DELETE", f"/files/{file_id}", expected_revision=first["revision"] + 2)
+    assert deleted["deleted"]

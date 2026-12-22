@@ -6,15 +6,16 @@ An entry is used only when the file's size and modification time are unchanged, 
 the file was last modified well before hashing began: otherwise a write in the same timestamp
 tick (2 s on FAT/exFAT) could change the content without changing the snapshot.
 
-Entries also remember the detected issues found then (``videx_collector.detection``): the
-read checks' findings, which are the zero-block result of the read and the timeline checked
-after it (timestamp gaps, fragment numbers and MPEG-TS continuity), and the probe checks'
-findings with the inspection. Each group carries the version it was found under and is reused
-only under the current one: ``probe_checks_version`` (``PROBE_CHECKS_VERSION``) for the probe
-checks, which run again with the inspection, and ``read_checks_version``
-(``READ_CHECKS_VERSION``) for the read checks, which need a full read. A collection that reuses
-the fingerprint without reading the file updates the first but not the second, so the cache
-tells which files were last read under an older read version.
+Entries also remember the detected issues found then (``videx_collector.detection``): the read
+checks' findings, which are the zero-block result of the read and the timeline checked after it
+(timestamp gaps, fragment numbers and MPEG-TS continuity, with the video stream size measured
+from the same packets), and the probe checks' findings with the inspection. Each group carries
+the version it was found under and is reused only under the current one:
+``probe_checks_version`` (``PROBE_CHECKS_VERSION``) for the probe checks, which run again with
+the inspection, and ``read_checks_version`` (``READ_CHECKS_VERSION``) for the read checks, which
+need a full read. A collection that reuses the fingerprint without reading the file updates the
+first but not the second, so the cache tells which files were last read under an older read
+version.
 
 The cache never stops a collection: an unreadable or broken database is treated as empty, and
 a failed write is reported to the caller as ``CacheError``. It lives on this computer only and
@@ -60,6 +61,7 @@ _ADDED_COLUMNS = {
     "fragments": "TEXT",
     "continuity": "TEXT",
     "read_checks_version": "INTEGER",
+    "video_stream_bytes": "INTEGER",
 }
 
 # The versions' names up to 0.19.0, from when one version covered every check; their values
@@ -162,7 +164,7 @@ class HashCache:
                     "SELECT size, mtime_ns, hash_algorithm, full_hash, hashed_at_ns,"
                     " inspection_version, technical, warnings, probe_checks_version, zero_blocks,"
                     " zero_first_offset, detections, gaps, fragments, continuity,"
-                    " read_checks_version"
+                    " read_checks_version, video_stream_bytes"
                     " FROM files WHERE key = ?",
                     (cache_key(path, snapshot),),
                 ).fetchone()
@@ -181,7 +183,7 @@ class HashCache:
             counters,
         ) = row[8:15]
         current = probe_version == PROBE_CHECKS_VERSION  # The probe checks with the inspection.
-        full_read_version = row[15]
+        full_read_version, video_bytes = row[15:17]
         read = full_read_version == READ_CHECKS_VERSION  # The read checks of the last full read.
         if (size, mtime_ns) != (snapshot.size, snapshot.mtime_ns):
             return None
@@ -207,6 +209,7 @@ class HashCache:
                     None if gap_scan is None else Gaps(**json.loads(gap_scan)),
                     None if fragment_walk is None else Fragments(**json.loads(fragment_walk)),
                     Continuity() if counters is None else Continuity(**json.loads(counters)),
+                    video_bytes,
                 )
         except ValueError, TypeError:
             return None  # A damaged row is a miss; the next store replaces it.
@@ -226,8 +229,8 @@ class HashCache:
                     "INSERT OR REPLACE INTO files (key, size, mtime_ns, hash_algorithm,"
                     " full_hash, hashed_at_ns, inspection_version, technical, warnings,"
                     " probe_checks_version, zero_blocks, zero_first_offset, detections, gaps,"
-                    " fragments, continuity, read_checks_version)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " fragments, continuity, read_checks_version, video_stream_bytes)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         cache_key(path, entry.snapshot),
                         entry.snapshot.size,
@@ -246,6 +249,7 @@ class HashCache:
                         else json.dumps([d.model_dump(mode="json") for d in found]),
                         *_timeline_columns(entry.timeline),
                         READ_CHECKS_VERSION if zeros is not None else entry.full_read_version,
+                        None if entry.timeline is None else entry.timeline.video_bytes,
                     ),
                 )
         except (OSError, sqlite3.Error) as exc:

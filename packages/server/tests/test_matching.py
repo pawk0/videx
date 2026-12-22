@@ -31,6 +31,7 @@ def video(video_id: int, title: str, **metadata: Any) -> m.Candidate:
     for name in metadata.pop("names", []):
         candidate.add_name(m.name_forms(name))
     candidate.add_duration(metadata.pop("duration", None))
+    candidate.streams.extend(metadata.pop("streams", []))
     assert not metadata
     return candidate
 
@@ -297,3 +298,52 @@ def test_file_page_shows_score_and_hides_merge_for_a_contradicting_record(
     assert f'name="file_id" value="{matching_record}"' in page
     assert f'name="file_id" value="{contradicting}"' not in page
     assert merges == 1
+
+
+def test_equal_video_stream_suggests_a_video_whatever_its_names() -> None:
+    stored = m.VideoStream(5_000_000, "h264", 20 * MINUTE)
+    index = m.Index([video(1, "Garden Tour", streams=[stored]), video(2, "Harbour Walk")])
+
+    def found(stream: m.VideoStream | None) -> list[tuple[str, int, list[str]]]:
+        return ranked(index, m.Query(["a8f31c.mkv"], stream=stream))
+
+    match = [("video", 1, ["video_stream_match"])]
+    # Replacing the audio can move the duration slightly.
+    assert found(m.VideoStream(5_000_000, "H264", 20 * MINUTE + 500_000)) == match
+    assert found(m.VideoStream(5_000_000)) == match  # Unknown codec and duration.
+    assert found(None) == []
+    assert found(m.VideoStream(5_000_001, "h264", 20 * MINUTE)) == []
+    assert found(m.VideoStream(5_000_000, "hevc", 20 * MINUTE)) == []
+    assert found(m.VideoStream(5_000_000, "h264", 5 * MINUTE)) == []
+
+
+def test_equal_video_stream_outranks_a_similar_name() -> None:
+    stream = m.VideoStream(5_000_000, "h264", 20 * MINUTE)
+    index = m.Index([video(1, "Garden Tour"), video(2, "Garden Walk", streams=[stream])])
+    best = index.suggest(m.Query(["Garden Tours.mkv"], stream=stream))[0]
+    assert (best.id, best.reasons[-1]) == (2, "video_stream_match")
+
+
+def test_file_page_suggests_the_video_of_a_remux(client: TestClient, api: Api) -> None:
+    stream = {**technical(), "video_stream_bytes": 912_345}
+    known = api.mutate("POST", "/videos", name="Garden Tour")["video_id"]
+    api.mutate(
+        "POST",
+        "/files",
+        fingerprint=fingerprint(HASH_A),
+        technical=stream,
+        filenames=["Garden Tour.mp4"],
+        video_id=known,
+    )
+    remux = api.mutate(
+        "POST",
+        "/files",
+        fingerprint=fingerprint(HASH_B),
+        technical=stream,
+        filenames=["a8f31c.mkv"],
+    )["file_id"]
+    sign_in(client)
+    page = client.get(f"/files/{remux}").text
+    assert "same video stream size, probably a remux, same duration" in page
+    assert f"v{known}" in page
+    assert "912,345" in page
