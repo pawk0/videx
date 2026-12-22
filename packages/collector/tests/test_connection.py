@@ -49,7 +49,7 @@ def test_settings_changed_during_a_check_are_checked_next(
     release.set()
     wait_until(lambda: window.server_status.connection is not None)
     assert asked == ["http://videx.test", "http://other.test"]
-    assert "http://other.test" in window.server_status.toolTip()
+    assert window.server_status.toolTip().splitlines()[0] == "http://other.test"
 
 
 def test_a_check_that_breaks_is_shown_as_failing(
@@ -117,7 +117,7 @@ def test_the_settings_dialog_saves_and_checks_again(
     wait_until(lambda: window.server_status.connection is not None)
     url = "http://new.test" if save else "http://videx.test"
     assert window.server_label.text() == f"Server: {url} · key for this session only"
-    assert url in window.server_status.toolTip()
+    assert window.server_status.toolTip().splitlines()[0] == url
     assert window.settings.ffprobe == ("/opt/ffprobe" if save else None)
     assert window.settings.compare == (compare if save else CompareSettings())
 
