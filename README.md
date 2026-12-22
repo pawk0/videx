@@ -5,10 +5,12 @@ A personal video catalog: a desktop collector identifies local video files by fi
 ## Documentation
 
 - [Design](docs/DESIGN.md): agreed product behavior; takes precedence over the other documents.
-- [Database schema](docs/SCHEMA.md)
-- [API contracts](docs/API.md)
-- [Deployment notes](docs/DEPLOYMENT.md)
+- [Database schema](docs/SCHEMA.md): how it is stored, and what the database enforces.
+- [API contracts](docs/API.md): payloads, protocol, and errors.
+- [Deployment notes](docs/DEPLOYMENT.md): installing, configuring, and operating the server.
 - [Backlog](docs/BACKLOG.md): ideas set aside for later.
+
+State each rule in one of these and link to it from the others, so they cannot drift apart.
 
 ## Repository layout
 
