@@ -30,9 +30,7 @@ def video(video_id: int, title: str, **metadata: Any) -> m.Candidate:
     candidate.add_title(m.name_forms(title, has_extension=False))
     for name in metadata.pop("names", []):
         candidate.add_name(m.name_forms(name))
-    candidate.add_file_metadata(
-        metadata.pop("duration", None), m.Technical(*metadata.pop("technical", (None,) * 3))
-    )
+    candidate.add_duration(metadata.pop("duration", None))
     assert not metadata
     return candidate
 
@@ -175,24 +173,20 @@ def test_same_duration_is_equal_to_the_millisecond() -> None:
     assert not m.same_duration(hour, [])
 
 
-def test_duration_and_technical_metadata_adjust_ranking() -> None:
-    hd = (1920, 1080, "hevc")
+def test_duration_adjusts_ranking() -> None:
     index = m.Index(
         [
             video(1, "Garden Tour", duration=40 * MINUTE),
-            video(2, "Garden Tour", duration=3 * MINUTE, technical=hd),
+            video(2, "Garden Tour", duration=3 * MINUTE),
             video(3, "Garden Tour", duration=3 * MINUTE + 1_500_000),
         ]
     )
-    query = m.Query(["garden tour.mp4"], duration_us=3 * MINUTE, technical=m.Technical(*hd))
+    query = m.Query(["garden tour.mp4"], duration_us=3 * MINUTE)
     assert ranked(index, query) == [
-        ("video", 2, ["title_similarity", "duration_match", "technical_similarity"]),
+        ("video", 2, ["title_similarity", "duration_match"]),
         ("video", 3, ["title_similarity", "duration_similarity"]),
         ("video", 1, ["title_similarity", "duration_mismatch"]),
     ]
-    # Another encode may differ in resolution and codec: that is never held against it.
-    other = m.Query(["garden tour.mp4"], technical=m.Technical(1280, 720, "h264"))
-    assert {s.score for s in index.suggest(other)} == {1.0}
 
 
 def test_duration_alone_does_not_suggest() -> None:
@@ -275,7 +269,6 @@ def test_file_suggestions_return_scores_best_first(api: Api, services: Services)
         "title_similarity",
         "filename_similarity",
         "duration_match",
-        "technical_similarity",
     ]
 
 

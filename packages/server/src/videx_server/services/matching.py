@@ -2,8 +2,8 @@
 (docs/DESIGN.md "Identification workflow"). The API's identification does not include them.
 
 Suggestions are hints for manual review, never proof: nothing here assigns, merges, or links
-records. A candidate is a video (compared through its title and its files' encountered names,
-durations, and technical metadata) or a provisional file record.
+records. A candidate is a video (compared through its title and its files' encountered names
+and durations) or a provisional file record.
 
 Scoring, one combined score compared with ``THRESHOLD``:
 
@@ -18,18 +18,19 @@ Scoring, one combined score compared with ``THRESHOLD``:
   overlap in which words rare in the catalog count more and longer words may differ by a typo.
   Conflicting episode, part, or other sequence numbers cut it by more than half; conflicting
   years reduce it. Without fingerprint evidence a candidate needs ``NAME_FLOOR`` on names
-  alone, so duration and technical metadata support a name match but never make one.
+  alone, so duration supports a name match but never makes one.
 - Duration, -0.2 to +0.2: full bonus within 2 seconds or 2 percent, fading to nothing at three
   times that tolerance; a penalty when one duration is less than half the other. Durations equal
   to the millisecond (the precision the file page shows) are named a match rather than similar:
   separate encodes rarely agree that closely, so it often means the same stream. It scores the
   same as any other duration within tolerance.
-- Technical, +0.05 when resolution and codec both match. Differences never count against a
-  candidate: another encode of the same video may differ.
 - Provisional records: +1.0 for the same full hash, +0.6 for the same byte size. A known hash or
   size that contradicts the file's fingerprint halves the score; such a record is still listed
   when its other evidence passes the threshold, so a mistaken manual entry can be found and
   corrected.
+
+Resolution and codec are not compared: another encode of the same video often differs in them,
+and unrelated videos often share them.
 
 The index loads the catalog once, so many files can be scored against one load.
 """
@@ -49,8 +50,8 @@ from videx_server.db.models import File, FileFilename, Video
 from videx_server.naming.engine import split_extension
 
 THRESHOLD = 0.6
-# Without fingerprint evidence, names must be at least this similar: duration and technical
-# metadata support a name match but never make one. A component this similar is also named.
+# Without fingerprint evidence, names must be at least this similar: duration supports a
+# name match but never makes one. A component this similar is also named.
 NAME_FLOOR = 0.5
 CHARACTER_SHARE = 0.35
 TYPO_MIN_LENGTH = 4
@@ -58,7 +59,6 @@ TYPO_SIMILARITY = 85
 
 DURATION_BONUS = 0.2
 DURATION_PENALTY = -0.2
-TECHNICAL_BONUS = 0.05
 HASH_BONUS = 1.0
 SIZE_BONUS = 0.6
 SEQUENCE_CONFLICT = 0.45
@@ -72,7 +72,6 @@ type Reason = Literal[
     "duration_match",
     "duration_similarity",
     "duration_mismatch",
-    "technical_similarity",
     "partial_hash_match",
     "size_match",
     "fingerprint_conflict",
@@ -384,19 +383,6 @@ def duration_score(duration_us: int | None, others: list[int]) -> float:
     return max(_duration_component(duration_us, d) for d in others)
 
 
-@dataclass(frozen=True, slots=True)
-class Technical:
-    width: int | None
-    height: int | None
-    video_codec: str | None
-
-    @property
-    def key(self) -> tuple[int, int, str] | None:
-        if self.width is None or self.height is None or not self.video_codec:
-            return None
-        return (self.width, self.height, self.video_codec.casefold())
-
-
 # ---------------------------------------------------------------- index
 
 
@@ -408,7 +394,6 @@ class Candidate:
     names: dict[str, Name] = field(default_factory=dict)
     documents: list[frozenset[str]] = field(default_factory=list)  # Words of each distinct name.
     durations: list[int] = field(default_factory=list)
-    technical: set[tuple[int, int, str]] = field(default_factory=set)
     hash_algorithm: str | None = None
     full_hash: str | None = None
     byte_size: int | None = None
@@ -430,11 +415,9 @@ class Candidate:
             target[form.text] = form
         self.documents.append(frozenset().union(*(f.tokens for f in new)))
 
-    def add_file_metadata(self, duration_us: int | None, technical: Technical) -> None:
+    def add_duration(self, duration_us: int | None) -> None:
         if duration_us is not None:
             self.durations.append(duration_us)
-        if technical.key is not None:
-            self.technical.add(technical.key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,7 +426,6 @@ class Query:
 
     filenames: list[str]
     duration_us: int | None = None
-    technical: Technical = Technical(None, None, None)
     hash_algorithm: str | None = None
     full_hash: str | None = None
     byte_size: int | None = None
@@ -552,10 +534,6 @@ class Index:
             reasons.append("duration_mismatch")
         rank += duration
 
-        if query.technical.key is not None and query.technical.key in candidate.technical:
-            reasons.append("technical_similarity")
-            rank += TECHNICAL_BONUS
-
         fingerprint = conflict = False
         if candidate.kind == "provisional_file":
             match, bonus, conflict = _fingerprint(query, candidate)
@@ -573,7 +551,7 @@ class Index:
 
 
 def load_index(session: Session) -> Index:
-    """Load every video and provisional record with their names and metadata, in four queries."""
+    """Load every video and provisional record with their names and durations, in four queries."""
     videos: dict[int, Candidate] = {}
     for video_id, name in session.execute(select(Video.id, Video.name)):
         videos[video_id] = Candidate("video", video_id)
@@ -585,13 +563,11 @@ def load_index(session: Session) -> Index:
     ):
         if video_id in videos:
             videos[video_id].add_name(name_forms(filename))
-    for video_id, duration, width, height, codec in session.execute(
-        select(File.video_id, File.duration_us, File.width, File.height, File.video_codec).where(
-            File.video_id.is_not(None)
-        )
+    for video_id, duration in session.execute(
+        select(File.video_id, File.duration_us).where(File.video_id.is_not(None))
     ):
         if video_id in videos:
-            videos[video_id].add_file_metadata(duration, Technical(width, height, codec))
+            videos[video_id].add_duration(duration)
 
     provisional: dict[int, Candidate] = {}
     for file in session.scalars(select(File).where(File.is_provisional).order_by(File.id)):
@@ -602,9 +578,7 @@ def load_index(session: Session) -> Index:
             full_hash=file.full_hash,
             byte_size=file.byte_size,
         )
-        candidate.add_file_metadata(
-            file.duration_us, Technical(file.width, file.height, file.video_codec)
-        )
+        candidate.add_duration(file.duration_us)
         provisional[file.id] = candidate
     for file_id, filename in session.execute(
         select(FileFilename.file_id, FileFilename.filename)
@@ -616,14 +590,13 @@ def load_index(session: Session) -> Index:
 
 
 def query_for_file(session: Session, file: File) -> Query:
-    """A query from a catalog file: all its encountered names and its own metadata."""
+    """A query from a catalog file: all its encountered names, its duration, and fingerprint."""
     filenames = list(
         session.scalars(select(FileFilename.filename).where(FileFilename.file_id == file.id))
     )
     return Query(
         filenames=filenames,
         duration_us=file.duration_us,
-        technical=Technical(file.width, file.height, file.video_codec),
         hash_algorithm=file.hash_algorithm,
         full_hash=file.full_hash,
         byte_size=file.byte_size,

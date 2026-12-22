@@ -360,7 +360,7 @@ Watching an unidentified file beside a suggested video's files (see [Comparing l
 - **Assign & keep, reject the others** when the video has no accepted file but unreviewed ones: assign the file as kept and reject those unreviewed files, in one transaction. A file changed since the page was shown blocks the whole change, the assignment included.
 - **Assign & keep** and **Assign & reject**: assign the file with that assessment in one transaction, leaving the video's other files as they are.
 
-Possible matches use filename/title similarity and duration to suggest videos. Codec, resolution, and size provide supporting context; differences do not exclude another encode of the same video. Exact ranking and thresholds remain implementation details to refine using real filenames and metadata.
+Possible matches use filename/title similarity and duration to suggest videos. Codec and resolution are not considered: another encode of the same video often differs in them, and unrelated videos often share them. Size is compared only with provisional records. Exact ranking and thresholds remain implementation details to refine using real filenames and metadata.
 
 When a collected file appears related to a provisional record, offer to complete that record with user confirmation, supplying the full hash and byte size. A matching manually entered hash without size may suggest a candidate but does not bypass this confirmation. If a hash or size already known on the provisional record contradicts the collected fingerprint, block completion or merge: they describe different bytes. When the manual value was a mistake, correct it on the provisional record first. Never merge records automatically based only on filename or metadata similarity.
 

@@ -1052,7 +1052,6 @@ MATCH_REASONS = {
     "duration_match": "same duration",
     "duration_similarity": "similar duration",
     "duration_mismatch": "very different duration",
-    "technical_similarity": "same resolution and codec",
     "partial_hash_match": "same hash as the provisional record",
     "size_match": "same size as the provisional record",
     "fingerprint_conflict": "hash or size contradicts the provisional record",
