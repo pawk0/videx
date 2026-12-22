@@ -226,6 +226,20 @@ def test_origins_list_filters_and_detail(client: TestClient, api: Api) -> None:
     assert client.get("/origins/999").status_code == 404
 
 
+def test_origins_sort_by_first_label(client: TestClient, api: Api) -> None:
+    for n, labels in enumerate((["beta", "Aardvark"], [None], [None, "Alpha"])):
+        for m, label in enumerate(labels):
+            origin = {"kind": "website", "value": f"Site {n}"}
+            _file(api, f"{n}-{m}.mkv", origins=[origin | ({"label": label} if label else {})])
+    sign_in(client)
+
+    def order(query: str) -> list[str]:
+        return re.findall(r">Site (\d)</a>", client.get(f"/origins?{query}").text)
+
+    assert order("sort=labels") == ["2", "0", "1"]
+    assert order("sort=labels&dir=desc") == ["0", "2", "1"]
+
+
 def test_origin_files_are_sortable(client: TestClient, api: Api) -> None:
     video = _video(api, "V")
 

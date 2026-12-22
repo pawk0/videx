@@ -1395,3 +1395,53 @@ def test_local_path_refuses_anything_that_could_leave_the_site(value: str | None
 def test_see_other_only_redirects_on_this_site() -> None:
     assert see_other("/videos/1").headers["location"] == "/videos/1"
     assert see_other("//evil.example/").headers["location"] == "/"
+
+
+def test_video_files_table_is_sortable(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="V")["video_id"]
+    a = _compare_file(api, video, 1, "kept", size=2000, codec="h264", bitrate=3_000_000)
+    b = _compare_file(api, video, 2, size=3000, codec="hevc", bitrate=1_000_000)
+    c = _compare_file(api, video, 3, size=None, codec="av1", bitrate=2_000_000, width=1280)
+    sign_in(client)
+
+    def order(page: str) -> list[int]:
+        return [int(i) for i in re.findall(r'<td><a href="/files/(\d+)">#', page)]
+
+    path = f"/videos/{video}"
+    page = client.get(path).text
+    assert order(page) == [a, b, c]
+    assert f'href="{path}?files_sort=size#files">Size</a>' in page
+    assert f'href="{path}?files_sort=id&amp;files_dir=desc#files"' in page
+    for query, expected in {
+        "files_dir=desc": [c, b, a],
+        "files_sort=size&files_dir=desc": [b, a, c],  # An unknown size comes last either way.
+        "files_sort=size": [a, b, c],
+        "files_sort=bitrate": [b, c, a],
+        "files_sort=codec": [c, a, b],
+        "files_sort=resolution": [c, a, b],
+        "files_sort=assessment": [a, b, c],
+        "files_sort=bogus": [a, b, c],
+    }.items():
+        assert order(client.get(f"{path}?{query}").text) == expected, query
+
+
+def test_sorting_files_keeps_the_compare_queue(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="V")["video_id"]
+    _compare_file(api, video, 1, "kept", bitrate=9_000_000)
+    _compare_file(api, video, 2)
+    sign_in(client)
+    path = f"/videos/{video}"
+    page = client.get(f"{path}?queue=compare&sort=gap&dir=desc").text
+    closed, opened = (
+        f'<details class="panel"{state}>\n  <summary>All files' for state in ("", " open")
+    )
+    assert closed in page
+    match = re.search(r'href="([^"]*files_sort=size[^"]*)"', page)
+    assert match
+    link = html.unescape(match.group(1))
+    assert link.startswith(f"{path}?queue=compare&sort=gap&dir=desc&at=")
+    assert link.endswith("&files_sort=size#files")
+    # The table folds away in the queue; sorting it leaves it open, and the queue carries on.
+    page = client.get(link.removesuffix("#files")).text
+    assert opened in page
+    assert "Files to compare" in page

@@ -791,6 +791,10 @@ async def video_page(request: Request, video_id: int) -> Response:
     # value the video had when the queue opened it, so a decision that changes it (such as its
     # easy-call score) does not move the video to another place in the queue.
     anchor = browse.Anchor.parse(params.get("at"))
+    # The files table's own sort; ``sort`` and ``dir`` are the queue's.
+    listing = browse.Listing.parse(
+        browse.FILE_SORTS, params.get("files_sort"), params.get("files_dir"), None, None
+    )
     if queue is not None and params.get("advance"):
         position = await read(request, lambda session: queue.position(session, video_id, anchor))
         if position.index is None and position.next_id is not None:
@@ -813,11 +817,14 @@ async def video_page(request: Request, video_id: int) -> Response:
             session, (ref.owner_id for ref in refs.items if ref.kind != "assigned_file")
         )
         video_files = [s.file_summary(f) for f in files.files_of_video(session, video_id)]
+        by_id = {f.id: f for f in video_files}
         return {
             "video": detail,
             "names": names,
             "source": source,
-            "files": video_files,
+            "files": [by_id[i] for i in browse.video_file_order(session, video_id, listing)],
+            "listing": listing,
+            "files_sorted": "files_sort" in params or "files_dir" in params,
             # Warnings set on the files' origins (docs/DESIGN.md "Origin warnings").
             "flagged": q.origin_warnings_of_files(session, (f.id for f in video_files)),
             "compare": _comparison(session, video_files),

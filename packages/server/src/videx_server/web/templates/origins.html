@@ -23,7 +23,7 @@
 {{ pager("/origins", params, page, "origins") }}
 
 <table>
-  <thead><tr>{{ sort_th("/origins", params, listing, "kind", "Kind") }}{{ sort_th("/origins", params, listing, "value", "Origin") }}<th>Labels</th>{{ sort_th("/origins", params, listing, "files", "Files") }}<th>Assessments</th>{{ sort_th("/origins", params, listing, "added", "Last added") }}</tr></thead>
+  <thead><tr>{{ sort_th("/origins", params, listing, "kind", "Kind") }}{{ sort_th("/origins", params, listing, "value", "Origin") }}{{ sort_th("/origins", params, listing, "labels", "Labels") }}{{ sort_th("/origins", params, listing, "files", "Files") }}<th>Assessments</th>{{ sort_th("/origins", params, listing, "added", "Last added") }}</tr></thead>
   <tbody>
   {% for o in page.items %}
   <tr>
