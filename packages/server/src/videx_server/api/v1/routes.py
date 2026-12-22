@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
+from pydantic import BaseModel, JsonValue, ValidationError
 from sqlalchemy.orm import Session
 
 from videx_contracts import API_VERSION
@@ -461,29 +461,15 @@ def collection_preview(body: RawBody, services: ServicesDep) -> JSONResponse:
 
 # ---------------------------------------------------------------- database actions
 
-_ACTION_ADAPTER: TypeAdapter[p.ActionPreviewRequest] = TypeAdapter(p.ActionPreviewRequest)
-
 
 @router.post("/action-previews")
 def action_preview(body: RawBody, services: ServicesDep) -> JSONResponse:
     raw = check_strict(body)
     try:
-        request = _ACTION_ADAPTER.validate_json(raw)
+        request = actions.ACTION_REQUEST.validate_json(raw)
     except ValidationError as exc:
         raise validation_failure(exc) from exc
-    actions.no_resolutions_expected(request)
-    now = services.now()
-    with services.database.read() as session:
-        plan = actions.plan_action(session, request, services.now)
-    return json_response(
-        envelope(
-            services.signer,
-            plan,
-            now,
-            actions.request_parameters(request),
-            [canonical_value(r) for r in request.resolutions],
-        )
-    )
+    return json_response(actions.preview_action(services, request))
 
 
 @router.post("/actions")

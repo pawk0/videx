@@ -193,6 +193,38 @@ def test_action_preview_and_confirm(client: TestClient, api: Api) -> None:
     assert api.file(encode)["assessment"] == "kept"
 
 
+def test_fingerprint_is_completed_from_the_file_page(client: TestClient, api: Api) -> None:
+    file_id = api.mutate("POST", "/files", filenames=["a.mkv"])["file_id"]
+    csrf = sign_in(client)
+    form = {
+        "csrf_token": csrf,
+        "operation_id": str(uuid.uuid4()),
+        "action": "complete_fingerprint",
+        "file_id": str(file_id),
+        "full_hash": "ab" * 32,
+        "byte_size": "1000",
+        "back": f"/files/{file_id}",
+    }
+    # Without the confirmation there is nothing to preview.
+    assert client.post("/actions/preview", data=form).status_code == 422
+    preview = client.post("/actions/preview", data={**form, "confirmed": "1"})
+    assert preview.status_code == 200
+    token = re.search(r'name="preview_token" value="([^"]+)"', preview.text)
+    assert token
+    confirmed = client.post(
+        "/actions/commit",
+        data={
+            "csrf_token": csrf,
+            "operation_id": str(uuid.uuid4()),
+            "preview_token": token.group(1),
+            "back": f"/files/{file_id}",
+        },
+        follow_redirects=False,
+    )
+    assert confirmed.headers["location"] == f"/files/{file_id}"
+    assert api.file(file_id)["fingerprint"] == fingerprint("ab" * 32, 1000)
+
+
 def test_web_errors_render_html(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="V")["video_id"]
     api.mutate("POST", "/files", filenames=["x"], video_id=video)

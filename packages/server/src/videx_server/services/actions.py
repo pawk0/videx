@@ -20,12 +20,13 @@ from videx_contracts.api.previews import (
     KeepEncodeParams,
     MergeParams,
     MergeResult,
+    PreviewEnvelope,
     RelatedFileRevision,
     ReplaceParams,
     Resolution,
     StatusChangeResult,
 )
-from videx_contracts.common import Assessment
+from videx_contracts.common import ACCEPTED_ASSESSMENTS, Assessment, Fingerprint
 from videx_contracts.wire import canonical_value
 from videx_server.db.models import File, FileParent, RenameEvent
 from videx_server.errors import ApiError, invalid_state, validation_error
@@ -36,7 +37,7 @@ from videx_server.services import queries as q
 from videx_server.services.collection import merge_required
 from videx_server.services.context import Services, bump
 from videx_server.services.files import fingerprint_exists
-from videx_server.services.plans import Plan, commit
+from videx_server.services.plans import Plan, commit, envelope
 from videx_server.services.review import (
     Resolver,
     apply_collection,
@@ -52,7 +53,7 @@ from videx_server.services.review import (
 )
 from videx_server.services.video_merge import plan_merge_video
 
-ACCEPTED = ("kept", "needs_upgrade")
+ACTION_REQUEST: TypeAdapter[ActionPreviewRequest] = TypeAdapter(ActionPreviewRequest)
 
 
 def _file_state(file: File) -> dict[str, JsonValue]:
@@ -122,7 +123,8 @@ def plan_replace(session: Session, params: ReplaceParams) -> Plan:
             blocking = [
                 c.id
                 for c in children
-                if c.derivation_type == "reencode" and final.get(c.id, c.assessment) in ACCEPTED
+                if c.derivation_type == "reencode"
+                and final.get(c.id, c.assessment) in ACCEPTED_ASSESSMENTS
             ]
             if parent_status != "superseded":
                 explanation = {"applies": False, "reason": "the parent is not superseded"}
@@ -223,6 +225,17 @@ def _fp(file: File) -> dict[str, JsonValue]:
     }
 
 
+def _set_fingerprint(session: Session, file: File, new: Fingerprint) -> FingerprintResult:
+    file.hash_algorithm, file.full_hash, file.byte_size = (
+        new.hash_algorithm,
+        new.full_hash,
+        new.byte_size,
+    )
+    bump(session, file)
+    session.flush()
+    return FingerprintResult(file_id=file.id, revision=file.revision)
+
+
 def plan_correct(session: Session, params: CorrectFingerprintParams) -> Plan:
     file = q.get_file(session, params.file_id)
     if file.is_provisional:
@@ -238,14 +251,7 @@ def plan_correct(session: Session, params: CorrectFingerprintParams) -> Plan:
     after = cast(dict[str, JsonValue], new.model_dump(mode="json"))
 
     def apply() -> FingerprintResult:
-        file.hash_algorithm, file.full_hash, file.byte_size = (
-            new.hash_algorithm,
-            new.full_hash,
-            new.byte_size,
-        )
-        bump(session, file)
-        session.flush()
-        return FingerprintResult(file_id=file.id, revision=file.revision)
+        return _set_fingerprint(session, file, new)
 
     return Plan(
         action="correct_fingerprint",
@@ -291,14 +297,7 @@ def plan_complete(session: Session, params: CompleteFingerprintParams) -> Plan:
             raise merge_required(other.id, file.id)
 
     def apply() -> FingerprintResult:
-        file.hash_algorithm, file.full_hash, file.byte_size = (
-            new.hash_algorithm,
-            new.full_hash,
-            new.byte_size,
-        )
-        bump(session, file)
-        session.flush()
-        return FingerprintResult(file_id=file.id, revision=file.revision)
+        return _set_fingerprint(session, file, new)
 
     return Plan(
         action="complete_fingerprint",
@@ -592,13 +591,23 @@ def no_resolutions_expected(request: ActionPreviewRequest) -> None:
         raise validation_error("resolutions", "this action takes no resolutions", "unexpected")
 
 
-def request_parameters(request: ActionPreviewRequest) -> JsonValue:
-    return canonical_value(request.parameters)
+def preview_action(services: Services, request: ActionPreviewRequest) -> PreviewEnvelope:
+    """Plan an action against the current catalog, signed for ``commit_action`` when ready."""
+    no_resolutions_expected(request)
+    now = services.now()
+    with services.database.read() as session:
+        plan = plan_action(session, request, services.now)
+    return envelope(
+        services.signer,
+        plan,
+        now,
+        canonical_value(request.parameters),
+        [canonical_value(r) for r in request.resolutions],
+    )
 
 
 def request_from_claims(claims: dict[str, JsonValue]) -> ActionPreviewRequest:
-    adapter: TypeAdapter[ActionPreviewRequest] = TypeAdapter(ActionPreviewRequest)
-    return adapter.validate_python(
+    return ACTION_REQUEST.validate_python(
         {
             "action": claims["action"],
             "parameters": claims["parameters"],

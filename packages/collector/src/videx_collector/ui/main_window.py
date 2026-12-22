@@ -1675,9 +1675,6 @@ class MainWindow(QMainWindow):
         self.lookup = None
         self.stop_lookup_button.setVisible(False)
 
-    def compare_located(self, results: list[Located], problems: list[str], searched: bool) -> None:
-        self.use_located("compare", results, problems, searched)
-
     def use_located(
         self, purpose: Purpose, results: list[Located], problems: list[str], searched: bool
     ) -> None:

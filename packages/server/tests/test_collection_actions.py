@@ -285,6 +285,61 @@ def test_fingerprint_correction(api: Api) -> None:
     assert api.file(a)["fingerprint"]["byte_size"] == 999
 
 
+def _provisional(api: Api, name: str = "a.mkv", **partial: Any) -> int:
+    known = {"hash_algorithm": None, "full_hash": None, "byte_size": None, **partial}
+    file_id: int = api.mutate("POST", "/files", filenames=[name], fingerprint=known)["file_id"]
+    return file_id
+
+
+def test_fingerprint_completion(api: Api) -> None:
+    file_id = _provisional(api, byte_size=1000)
+    plan = action(
+        api,
+        "complete_fingerprint",
+        file_id=file_id,
+        fingerprint=fingerprint(HASH_A, 1000),
+        same_file_confirmed=True,
+    )
+    assert plan["status"] == "ready"
+    assert plan["proposal"] == {
+        "file_id": file_id,
+        "revision": 1,
+        "before": {"hash_algorithm": None, "full_hash": None, "byte_size": 1000},
+        "after": fingerprint(HASH_A, 1000),
+        "blockers": [],
+    }
+    saved = commit(api, plan["preview_token"])
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["operation_kind"] == "file.fingerprint.complete.v1"
+    assert saved.json()["result"] == {"file_id": file_id, "revision": 2}
+    assert api.file(file_id)["fingerprint"] == fingerprint(HASH_A, 1000)
+    # The reviewed state is gone, so the same token cannot complete the record again.
+    assert commit(api, plan["preview_token"]).status_code == 409
+
+
+def test_fingerprint_completion_refused(api: Api) -> None:
+    def complete(file_id: int, value: dict[str, Any]) -> Any:
+        parameters = {"file_id": file_id, "fingerprint": value, "same_file_confirmed": True}
+        return api.send(
+            "POST",
+            "/action-previews",
+            {"action": "complete_fingerprint", "parameters": parameters},
+        )
+
+    # A known size that differs blocks the action.
+    blocked = complete(_provisional(api, byte_size=5), fingerprint(HASH_A, 1000)).json()
+    assert blocked["status"] == "blocked" and blocked["preview_token"] is None
+    assert [b["code"] for b in blocked["proposal"]["blockers"]] == ["fingerprint_mismatch"]
+    # A fingerprint another record has needs a merge.
+    taken = collect(api).json()["result"]["file_id"]
+    other = _provisional(api, "b.mkv")
+    merge = complete(other, fingerprint())
+    assert error_code(merge) == "merge_required"
+    assert merge.json()["error"]["details"] == {"file_id": taken, "provisional_file_id": other}
+    # A complete record has nothing to complete.
+    assert error_code(complete(taken, fingerprint())) == "invalid_action_state"
+
+
 def test_merge_provisional_into_complete(api: Api) -> None:
     video = api.mutate("POST", "/videos", name="V")["video_id"]
     survivor = collect(api, technical=technical()).json()["result"]["file_id"]

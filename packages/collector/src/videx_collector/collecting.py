@@ -196,11 +196,6 @@ def select(paths: Iterable[Path], include_subfolders: bool) -> Selection:
     return Selection(out, left_out, missing, unsearched)
 
 
-def expand_selection(paths: Iterable[Path], include_subfolders: bool) -> list[Path]:
-    """The files of ``select``, without what was left out."""
-    return select(paths, include_subfolders).files
-
-
 def collect_one(
     client: VidexClient,
     path: Path,

@@ -21,7 +21,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData
@@ -29,6 +29,7 @@ from starlette.datastructures import FormData
 from videx_contracts.api import commands as c
 from videx_contracts.api import previews as p
 from videx_contracts.common import (
+    ACCEPTED_ASSESSMENTS,
     ASSESSMENTS,
     CLIP_CLASSIFICATIONS,
     DERIVATION_TYPES,
@@ -42,7 +43,6 @@ from videx_contracts.detections import (
     describe,
     display_order,
 )
-from videx_contracts.wire import canonical_value
 from videx_server.api.v1.common import validation_failure
 from videx_server.auth import credentials as cred
 from videx_server.db.models import File, Video
@@ -55,7 +55,6 @@ from videx_server.services import actions, browse, bulk, files, origins, pick, r
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.services.context import Services
-from videx_server.services.plans import envelope
 from videx_server.version import server_version
 from videx_server.web.session import (
     PREAUTH_COOKIE,
@@ -737,7 +736,7 @@ def _comparison(session: Session, video_files: list[Any]) -> dict[str, object] |
         }
 
     by_file = {f.id: values(f) for f in video_files}
-    accepted = [f for f in video_files if f.assessment in actions.ACCEPTED]
+    accepted = [f for f in video_files if f.assessment in ACCEPTED_ASSESSMENTS]
     # Best first, in the order the easy-call score ranks files.
     unreviewed = sorted(
         (f for f in video_files if f.assessment == "unreviewed"),
@@ -1224,14 +1223,10 @@ async def file_page(request: Request, file_id: int) -> Response:
             suggested_files = [x.id for x in suggestions if x.kind != "video"]
             video_names = q.video_names(session, suggested_videos)
             counts = q.file_counts(session, suggested_videos)
-            # Files of each suggested video to watch this one beside in the collector
-            # (docs/DESIGN.md "Comparing local copies"): its accepted ones, or its unreviewed
-            # ones. Rejected and superseded files are often deleted, so they are never offered.
-            watch = q.files_to_watch(session, suggested_videos, actions.ACCEPTED, ["unreviewed"])
             # The decisions offered beside Assign: replace an accepted file, or, when there is
             # none, keep this one and reject the unreviewed ones it was watched beside.
             reviewable = q.files_with_assessments(
-                session, suggested_videos, [*actions.ACCEPTED, "unreviewed"]
+                session, suggested_videos, [*ACCEPTED_ASSESSMENTS, "unreviewed"]
             )
             file_names = q.first_filenames(session, suggested_files)
             for suggestion in suggestions:
@@ -1242,6 +1237,11 @@ async def file_page(request: Request, file_id: int) -> Response:
                 else:
                     ref, label = f"#{suggestion.id}", file_names[suggestion.id]
                     extra = "provisional record"
+                files_there = (
+                    reviewable.get(suggestion.id, []) if suggestion.kind == "video" else []
+                )
+                accepted = [i for i, a, _ in files_there if a in ACCEPTED_ASSESSMENTS]
+                unreviewed = [(i, r) for i, a, r in files_there if a == "unreviewed"]
                 matches.append(
                     {
                         "kind": suggestion.kind,
@@ -1250,17 +1250,13 @@ async def file_page(request: Request, file_id: int) -> Response:
                         "label": label,
                         "extra": extra,
                         "score": round(suggestion.score * 100),
-                        "watch": watch.get(suggestion.id, []) if suggestion.kind == "video" else [],
-                        "accepted": [
-                            i
-                            for i, a, _ in reviewable.get(suggestion.id, [])
-                            if a in actions.ACCEPTED
-                        ],
-                        "unreviewed": [
-                            f"{i}:{r}"
-                            for i, a, r in reviewable.get(suggestion.id, [])
-                            if a == "unreviewed"
-                        ],
+                        # Files to watch this one beside in the collector (docs/DESIGN.md
+                        # "Comparing local copies"): the video's accepted ones, or its
+                        # unreviewed ones. Rejected and superseded files are often deleted, so
+                        # they are never offered.
+                        "watch": accepted or [i for i, _ in unreviewed],
+                        "accepted": accepted,
+                        "unreviewed": [f"{i}:{r}" for i, r in unreviewed],
                         "conflict": "fingerprint_conflict" in suggestion.reasons,
                         "reasons": [MATCH_REASONS.get(x, x) for x in suggestion.reasons],
                     }
@@ -1782,8 +1778,6 @@ async def origin_warning(request: Request, origin_id: int) -> Response:
 
 # ---------------------------------------------------------------- confirmed actions
 
-_ACTION_ADAPTER: TypeAdapter[p.ActionPreviewRequest] = TypeAdapter(p.ActionPreviewRequest)
-
 
 def _action_parameters(form: Form) -> tuple[str, dict[str, Any]]:
     action = form.get("action") or ""
@@ -1855,23 +1849,13 @@ async def preview_page(
 ) -> Response:
     """The review page of a confirmed action; ``form_fields`` rebuild it with chosen values."""
     try:
-        body = _ACTION_ADAPTER.validate_python(
+        body = actions.ACTION_REQUEST.validate_python(
             {"action": action, "parameters": parameters, "resolutions": resolutions},
             strict=False,
         )
     except ValidationError as exc:
         raise validation_failure(exc) from exc
-    actions.no_resolutions_expected(body)
-    services = services_of(request)
-    now = services.now()
-    plan = await read(request, lambda session: actions.plan_action(session, body, services.now))
-    preview = envelope(
-        services.signer,
-        plan,
-        now,
-        actions.request_parameters(body),
-        [canonical_value(r) for r in body.resolutions],
-    )
+    preview = await run_in_threadpool(actions.preview_action, services_of(request), body)
     return render(
         request,
         "preview.html",

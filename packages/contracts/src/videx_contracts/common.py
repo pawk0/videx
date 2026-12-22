@@ -27,6 +27,8 @@ type ScanType = Literal["progressive", "interlaced"]
 type HashAlgorithm = Literal["blake3"]
 
 ASSESSMENTS: tuple[str, ...] = ("unreviewed", "kept", "needs_upgrade", "superseded", "rejected")
+# Assessments of files the catalog keeps, as opposed to ones to review or let go.
+ACCEPTED_ASSESSMENTS: tuple[str, ...] = ("kept", "needs_upgrade")
 CLIP_CLASSIFICATIONS: tuple[str, ...] = ("unknown", "clip", "not_clip")
 DERIVATION_TYPES: tuple[str, ...] = (
     "reencode",

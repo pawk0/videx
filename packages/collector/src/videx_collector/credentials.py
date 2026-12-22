@@ -5,7 +5,6 @@ only: it is never written to disk or to a plain-text fallback (docs/DESIGN.md "A
 credentials").
 """
 
-import contextlib
 from dataclasses import dataclass
 
 import keyring
@@ -64,9 +63,3 @@ class KeyStore:
         except keyring.errors.KeyringError:
             return False
         return True
-
-    def forget(self) -> None:
-        self.session_key = None
-        if self.persistent and self.backend is not None:
-            with contextlib.suppress(keyring.errors.KeyringError):
-                self.backend.delete_password(SERVICE, ACCOUNT)

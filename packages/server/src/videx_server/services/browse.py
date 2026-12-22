@@ -28,7 +28,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session, aliased
 
 from videx_contracts.api import resources as r
-from videx_contracts.common import ASSESSMENTS
+from videx_contracts.common import ACCEPTED_ASSESSMENTS, ASSESSMENTS
 from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
 from videx_server.db.models import (
     File,
@@ -70,7 +70,6 @@ FILE_SORTS: dict[str, SQLColumnExpression[Any]] = {
 _VIDEO_FILE_COUNT = (
     select(func.count(File.id)).where(File.video_id == Video.id).correlate(Video).scalar_subquery()
 )
-_ACCEPTED = ("kept", "needs_upgrade")
 
 # Files waiting to be identified: saved without a video and not rejected. A file rejected
 # without being identified needs no video, so it never waits in the unidentified list or queue.
@@ -101,7 +100,7 @@ def _issue_filters(issue: str | None) -> dict[str, Any]:
 # the same known codec; otherwise only the pixels count. There is a gap only where the best
 # file is ahead: a best file with a lower bitrate of the same codec is a trade-off, not an
 # easy call.
-_CONSIDERED = (*_ACCEPTED, "unreviewed")
+_CONSIDERED = (*ACCEPTED_ASSESSMENTS, "unreviewed")
 _Best, _Worst = aliased(File), aliased(File)
 
 
@@ -196,7 +195,7 @@ def _has_file(*conditions: Any) -> Any:
 # none accepted yet: a decision to make.
 _TO_COMPARE = and_(
     _has_file(File.assessment == "unreviewed"),
-    or_(_has_file(File.assessment.in_(_ACCEPTED)), _UNREVIEWED_COUNT > 1),
+    or_(_has_file(File.assessment.in_(ACCEPTED_ASSESSMENTS)), _UNREVIEWED_COUNT > 1),
 )
 # Filters on a video's files, for the video list, with their labels.
 VIDEO_FILE_FILTERS: dict[str, str] = {
@@ -594,7 +593,7 @@ def _filter_video_files[*Ts](stmt: Select[*Ts], file_filter: str | None) -> Sele
         case "any":
             return stmt.where(_has_file())
         case "no_accepted":
-            return stmt.where(_has_file(), ~_has_file(File.assessment.in_(_ACCEPTED)))
+            return stmt.where(_has_file(), ~_has_file(File.assessment.in_(ACCEPTED_ASSESSMENTS)))
         case "needs_upgrade" | "unreviewed":
             return stmt.where(_has_file(File.assessment == file_filter))
         case "to_compare":

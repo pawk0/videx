@@ -20,7 +20,6 @@ from videx_server.db.models import (
     RenameEvent,
     UtcMicros,
     Video,
-    VideoComponent,
 )
 from videx_server.errors import ApiError
 from videx_server.receipts.canonical import canonical_json, parse_strict_json, sha256_hex
@@ -63,17 +62,6 @@ class PageRequest:
     def next_cursor(self, key: JsonValue) -> str:
         raw = canonical_json({"o": self.ordering, "f": sha256_hex(self.filters), "k": key})
         return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
-def check_limit(limit: int) -> int:
-    if not 1 <= limit <= MAX_LIMIT:
-        raise ApiError(
-            422,
-            "validation_error",
-            "The request is invalid.",
-            {"fields": [{"field": "limit", "code": "out_of_range", "message": "1-200"}]},
-        )
-    return limit
 
 
 def _id_after(page: PageRequest) -> int:
@@ -277,37 +265,34 @@ def list_restorable(
     )
 
 
+# How the kinds of reference sort, as the listing's cursors have it.
+_REFERENCE_ORDER = {"assigned_file": 0, "clip_source": 1, "component": 2}
+
+
+def _reference_key(x: q.Reference) -> tuple[int, int, int]:
+    occurrence = -1 if x.occurrence_id is None else x.occurrence_id
+    return _REFERENCE_ORDER[x.kind], x.owner_id, occurrence
+
+
 def list_references(session: Session, video_id: int, page: PageRequest) -> r.Page[r.VideoReference]:
     q.get_video(session, video_id)
-    kinds = {"assigned_file": 0, "clip_source": 1, "component": 2}
-    refs: list[tuple[int, int, int, str, int | None]] = []
-    for fid in session.scalars(select(File.id).where(File.video_id == video_id)):
-        refs.append((kinds["assigned_file"], fid, -1, "assigned_file", None))
-    for vid in session.scalars(select(Video.id).where(Video.source_video_id == video_id)):
-        refs.append((kinds["clip_source"], vid, -1, "clip_source", None))
-    for owner, occurrence in session.execute(
-        select(VideoComponent.video_id, VideoComponent.id).where(
-            VideoComponent.component_video_id == video_id
-        )
-    ):
-        refs.append((kinds["component"], owner, occurrence, "component", occurrence))
-    refs.sort()
+    refs = q.references_to_video(session, video_id)  # In the order of ``_reference_key``.
     key = page.last_key()
     if key is not None:
         if not isinstance(key, list) or len(key) != 3 or not all(type(k) is int for k in key):
             raise invalid_cursor()
         k0, k1, k2 = (int(k) for k in key)  # pyrefly: ignore[bad-argument-type]
-        refs = [x for x in refs if (x[0], x[1], x[2]) > (k0, k1, k2)]
+        refs = [x for x in refs if _reference_key(x) > (k0, k1, k2)]
     has_more = len(refs) > page.limit
     refs = refs[: page.limit]
-    return r.Page[
-        r.VideoReference
-    ].model_construct(
+    return r.Page[r.VideoReference].model_construct(
         items=[
-            r.VideoReference.model_construct(kind=kind, owner_id=owner, occurrence_id=occ)  # pyrefly: ignore[bad-argument-type]
-            for _, owner, _, kind, occ in refs
+            r.VideoReference.model_construct(
+                kind=x.kind, owner_id=x.owner_id, occurrence_id=x.occurrence_id
+            )
+            for x in refs
         ],
-        next_cursor=page.next_cursor(list(refs[-1][:3])) if has_more and refs else None,
+        next_cursor=page.next_cursor(list(_reference_key(refs[-1]))) if has_more and refs else None,
     )
 
 
