@@ -380,7 +380,8 @@ def test_located_files_are_compared_with_a_note_when_unconfirmed(
     out = tmp_path / "args.txt"
     recording_viewer(window, out)
     a, b = write(tmp_path / "a.mkv", 1), write(tmp_path / "b.mkv", 1)
-    window.compare_located(
+    window.use_located(
+        "compare",
         [
             Located(1, None, [Candidate(a, "listed", True)]),
             Located(2, record(2, 1, ["b.mkv"]), [Candidate(b, "tag", False)]),

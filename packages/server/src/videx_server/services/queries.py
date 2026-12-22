@@ -2,10 +2,12 @@
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from videx_contracts.api.resources import VideoReferenceKind
 from videx_server.db.models import (
     File,
     FileFilename,
@@ -183,28 +185,6 @@ def file_counts(session: Session, video_ids: Iterable[int]) -> dict[int, int]:
     return out
 
 
-def files_to_watch(
-    session: Session, video_ids: Iterable[int], preferred: Iterable[str], fallback: Iterable[str]
-) -> dict[int, list[int]]:
-    """Each video's files with a ``preferred`` assessment, or with a ``fallback`` one when it
-    has none of those; files with any other assessment never. In ID order and in one query;
-    every requested ID is a key."""
-    ids = sorted(set(video_ids))
-    first, second = set(preferred), set(fallback)
-    chosen: dict[int, list[int]] = {v: [] for v in ids}
-    spare: dict[int, list[int]] = {v: [] for v in ids}
-    if ids:
-        for video_id, file_id, assessment in session.execute(
-            select(File.video_id, File.id, File.assessment)
-            .where(File.video_id.in_(ids), File.assessment.in_(sorted(first | second)))
-            .order_by(File.id)
-        ):
-            if video_id is None:
-                continue
-            (chosen if assessment in first else spare)[video_id].append(file_id)
-    return {v: chosen[v] or spare[v] for v in ids}
-
-
 def files_with_assessments(
     session: Session, video_ids: Iterable[int], assessments: Iterable[str]
 ) -> dict[int, list[tuple[int, str, int]]]:
@@ -310,6 +290,33 @@ def components_of(session: Session, video_id: int) -> list[VideoComponent]:
     )
 
 
+class Reference(NamedTuple):
+    """A record that refers to a video; only component references have an occurrence ID."""
+
+    kind: VideoReferenceKind
+    owner_id: int
+    occurrence_id: int | None
+
+
+def references_to_video(session: Session, video_id: int) -> list[Reference]:
+    """What refers to a video: its files, then its clips, then the videos it is a component of,
+    each in ID order."""
+    files = session.scalars(select(File.id).where(File.video_id == video_id).order_by(File.id))
+    clips = session.scalars(
+        select(Video.id).where(Video.source_video_id == video_id).order_by(Video.id)
+    )
+    components = session.execute(
+        select(VideoComponent.video_id, VideoComponent.id)
+        .where(VideoComponent.component_video_id == video_id)
+        .order_by(VideoComponent.video_id, VideoComponent.id)
+    )
+    return [
+        *(Reference("assigned_file", file_id, None) for file_id in files),
+        *(Reference("clip_source", clip_id, None) for clip_id in clips),
+        *(Reference("component", owner_id, occurrence) for owner_id, occurrence in components),
+    ]
+
+
 def rename_events_of(session: Session, file_id: int) -> list[RenameEvent]:
     return list(
         session.scalars(
@@ -329,9 +336,3 @@ def get_or_create_origin(session: Session, kind: str, value: str) -> Origin:
         session.add(origin)
         session.flush()
     return origin
-
-
-def find_origin(session: Session, kind: str, value: str) -> Origin | None:
-    return session.scalars(
-        select(Origin).where(Origin.kind == kind, Origin.value == value)
-    ).one_or_none()

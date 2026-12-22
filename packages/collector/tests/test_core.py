@@ -7,7 +7,7 @@ from keyring.backend import KeyringBackend
 from keyring.backends.fail import Keyring as FailKeyring
 
 from videx_collector.client import normalize_base_url
-from videx_collector.collecting import expand_selection, select
+from videx_collector.collecting import select
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import FileChangedError, LocalSnapshot, hash_file
 from videx_collector.renaming import destination_occupied, destination_problem, rename_no_replace
@@ -81,14 +81,14 @@ def test_rename_never_overwrites(tmp_path: Path) -> None:
     assert dst.read_bytes() == b"a" and not src.exists()
 
 
-def test_expand_selection(tmp_path: Path) -> None:
+def test_select_files_and_folders(tmp_path: Path) -> None:
     (tmp_path / "sub").mkdir()
     (tmp_path / "a.mkv").write_bytes(b"1")
     (tmp_path / "notes.txt").write_bytes(b"1")
     (tmp_path / "sub" / "b.mp4").write_bytes(b"1")
-    flat = expand_selection([tmp_path], include_subfolders=False)
+    flat = select([tmp_path], include_subfolders=False).files
     assert [p.name for p in flat] == ["a.mkv"]
-    deep = expand_selection([tmp_path, tmp_path / "notes.txt"], include_subfolders=True)
+    deep = select([tmp_path, tmp_path / "notes.txt"], include_subfolders=True).files
     assert sorted(p.name for p in deep) == ["a.mkv", "b.mp4", "notes.txt"]
 
 

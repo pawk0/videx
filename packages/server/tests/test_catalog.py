@@ -326,6 +326,46 @@ def test_blocked_deletion_and_permanent_video_numbers(api: Api) -> None:
     assert make_video(api, "Next") == video + 1
 
 
+def test_references_list_what_blocks_deletion(api: Api) -> None:
+    video = make_video(api)
+    first, second = make_file(api, video_id=video), make_file(api, video_id=video)
+    clip = api.mutate(
+        "POST", "/videos", name="Clip", clip_classification="clip", source_video_id=video
+    )["video_id"]
+    # The video twice in one compilation: two references with an occurrence ID each.
+    components = [{"component_video_id": video, "position": n, "notes": None} for n in (0, 1)]
+    whole = api.mutate("POST", "/videos", name="Whole", components=components)["video_id"]
+    one, two = (x["id"] for x in api.video(whole)["components"])
+    expected = [
+        ("assigned_file", first, None),
+        ("assigned_file", second, None),
+        ("clip_source", clip, None),
+        ("component", whole, one),
+        ("component", whole, two),
+    ]
+
+    def listed(items: list[dict[str, Any]], owner: str) -> list[tuple[str, int, int | None]]:
+        return [(x["kind"], x[owner], x["occurrence_id"]) for x in items]
+
+    path = f"/videos/{video}/references"
+    assert listed(api.get(path).json()["items"], "owner_id") == expected
+    paged: list[tuple[str, int, int | None]] = []
+    cursor: str | None = None
+    for _ in expected:
+        params: dict[str, Any] = {"limit": 1} if cursor is None else {"limit": 1, "cursor": cursor}
+        page = api.get(path, **params).json()
+        paged += listed(page["items"], "owner_id")
+        cursor = page["next_cursor"]
+    assert paged == expected and cursor is None
+
+    blocked = api.send(
+        "DELETE", f"/videos/{video}", {"operation_id": str(uuid.uuid4()), "expected_revision": 1}
+    )
+    details = blocked.json()["error"]["details"]
+    assert listed(details["dependencies"], "id") == expected
+    assert details["dependency_count"] == 5 and details["truncated"] is False
+
+
 def test_file_delete_blocked_by_children(api: Api) -> None:
     parent = make_file(api)
     child = make_file(api, derivation_type="reencode", parent_file_ids=[parent])

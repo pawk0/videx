@@ -12,7 +12,7 @@ from videx_contracts.api.commands import (
     VideoEdit,
     VideoResult,
 )
-from videx_server.db.models import File, Video, VideoComponent
+from videx_server.db.models import Video, VideoComponent
 from videx_server.errors import ApiError, invalid_state, not_found
 from videx_server.services import graph
 from videx_server.services import queries as q
@@ -159,25 +159,6 @@ def edit_video(session: Session, video_id: int, command: VideoEdit) -> VideoResu
     return VideoResult(video_id=video.id, revision=video.revision)
 
 
-def video_dependencies(session: Session, video_id: int) -> list[dict[str, JsonValue]]:
-    deps: list[dict[str, JsonValue]] = []
-    for file_id in session.scalars(
-        select(File.id).where(File.video_id == video_id).order_by(File.id)
-    ):
-        deps.append({"kind": "assigned_file", "id": file_id, "occurrence_id": None})
-    for clip_id in session.scalars(
-        select(Video.id).where(Video.source_video_id == video_id).order_by(Video.id)
-    ):
-        deps.append({"kind": "clip_source", "id": clip_id, "occurrence_id": None})
-    for owner_id, occurrence_id in session.execute(
-        select(VideoComponent.video_id, VideoComponent.id)
-        .where(VideoComponent.component_video_id == video_id)
-        .order_by(VideoComponent.video_id, VideoComponent.id)
-    ):
-        deps.append({"kind": "component", "id": owner_id, "occurrence_id": occurrence_id})
-    return deps
-
-
 def delete_blocked(dependencies: list[dict[str, JsonValue]]) -> ApiError:
     return ApiError(
         409,
@@ -196,9 +177,14 @@ def delete_video(session: Session, video_id: int, command: DeleteCommand) -> Del
     if video is None:
         raise not_found("video", video_id)
     q.check_revision(video, command.expected_revision)
-    deps = video_dependencies(session, video_id)
-    if deps:
-        raise delete_blocked(deps)
+    references = q.references_to_video(session, video_id)
+    if references:
+        raise delete_blocked(
+            [
+                {"kind": x.kind, "id": x.owner_id, "occurrence_id": x.occurrence_id}
+                for x in references
+            ]
+        )
     for row in q.components_of(session, video_id):
         session.delete(row)
     session.flush()
