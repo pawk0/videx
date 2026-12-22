@@ -2,7 +2,6 @@
 section 4)."""
 
 import base64
-import re
 from dataclasses import dataclass
 
 from pydantic import JsonValue
@@ -24,7 +23,6 @@ from videx_server.db.models import (
     VideoComponent,
 )
 from videx_server.errors import ApiError
-from videx_server.naming.engine import split_extension
 from videx_server.receipts.canonical import canonical_json, parse_strict_json, sha256_hex
 from videx_server.services import matching
 from videx_server.services import queries as q
@@ -332,9 +330,6 @@ def identity_hints(session: Session, prefix: str) -> r.IdentityHintsResponse:
     )
 
 
-_TAG_RE = re.compile(r"\[[^\[\]]*\]")
-
-
 def identify(session: Session, fingerprint: Fingerprint, filename: str) -> r.IdentificationResult:
     """The file's exact record, if any, and what its identity tag points to.
 
@@ -403,9 +398,3 @@ def identify_many(
 def suggest_for_file(session: Session, file: File, limit: int = 20) -> list[matching.Suggestion]:
     """Possible matches for a catalog file from all its encountered names; never itself."""
     return matching.load_index(session).suggest(matching.query_for_file(session, file), limit)
-
-
-def suggested_title(filename: str) -> str:
-    """A starting video name from a filename: extension and bracketed tags removed."""
-    stem, _ = split_extension(filename)
-    return " ".join(_TAG_RE.sub(" ", stem).split())

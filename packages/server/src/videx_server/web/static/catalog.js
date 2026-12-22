@@ -51,6 +51,16 @@
     }
   });
 
+  // A new video's name: switch between the tidied name (with any edits) and the filename as is.
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-swap-name]");
+    if (!button) return;
+    const input = button.form.elements.namedItem("name");
+    [input.value, button.dataset.swapName] = [button.dataset.swapName, input.value];
+    button.textContent = button.classList.toggle("swapped") ? "Tidied name" : "Name as in file";
+    input.focus();
+  });
+
   // Bulk selection: a header checkbox toggles every row; a label counts the selection.
   const updateCount = (form) => {
     const label = form.querySelector("[data-selected-count]");
