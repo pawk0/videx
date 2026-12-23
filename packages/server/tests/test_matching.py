@@ -293,7 +293,7 @@ def test_file_page_shows_score_and_hides_merge_for_a_contradicting_record(
     page = client.get(f"/files/{collected}").text
     assert "<th>Score</th>" in page
     assert "100%" in page
-    assert "hash or size contradicts the provisional record" in page
+    assert "different hash or size than the provisional record" in page
     merges = page.count('name="action" value="merge_provisional"')
     assert f'name="file_id" value="{matching_record}"' in page
     assert f'name="file_id" value="{contradicting}"' not in page
@@ -344,6 +344,6 @@ def test_file_page_suggests_the_video_of_a_remux(client: TestClient, api: Api) -
     )["file_id"]
     sign_in(client)
     page = client.get(f"/files/{remux}").text
-    assert "same video stream size, probably a remux, same duration" in page
+    assert "same video stream size, same duration" in page
     assert f"v{known}" in page
     assert "912,345" in page
