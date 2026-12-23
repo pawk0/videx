@@ -26,7 +26,7 @@ from videx_collector.renaming import RenameItem
 from videx_collector.trashing import RejectedCheck
 from videx_collector.ui import connection, main_window, tasks
 from videx_collector.ui.connection import check_connection
-from videx_collector.ui.desktop import TRASH_NAME, VIDEO_FILE_FILTER
+from videx_collector.ui.desktop import TRASH_NAME, VIDEO_FILE_FILTER, app_icon
 from videx_collector.ui.dialogs import (
     RenameDialog,
     ReviewDialog,
@@ -53,6 +53,11 @@ pytestmark = pytest.mark.usefixtures("qapp")
 
 def test_entry_point_is_importable() -> None:
     assert callable(app.main)
+
+
+def test_app_icon_has_sizes_for_title_bar_and_taskbar() -> None:
+    sizes = {size.width() for size in app_icon().availableSizes()}
+    assert {16, 24, 32, 48, 256} <= sizes
 
 
 def test_main_window_lists_selected_files(tmp_path: Path) -> None:

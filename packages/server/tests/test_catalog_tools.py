@@ -107,6 +107,16 @@ def test_pages_render_picker_fields(client: TestClient, api: Api) -> None:
     assert client.get("/static/catalog.js").status_code == 200
 
 
+def test_pages_have_a_favicon_before_sign_in(client: TestClient) -> None:
+    link = re.search(
+        r'<link rel="icon" href="(/static/favicon\.ico\?v=\w+)"', client.get("/sign-in").text
+    )
+    assert link is not None
+    icon = client.get(link[1])
+    assert icon.status_code == 200
+    assert icon.content.startswith(b"\0\0\1\0")  # The .ico file signature.
+
+
 # ---------------------------------------------------------------- video list
 
 

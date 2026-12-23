@@ -1,6 +1,7 @@
 """What the collector asks of the desktop: the trash, the file manager, the default player,
-and which files its file pickers offer."""
+which files its file pickers offer, and how its own windows are shown."""
 
+import ctypes
 import os
 import subprocess
 import sys
@@ -8,7 +9,7 @@ from pathlib import Path
 from typing import cast
 
 from PySide6.QtCore import QFile, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QIcon
 
 from videx_collector.collecting import VIDEO_EXTENSIONS
 
@@ -16,6 +17,22 @@ TRASH_NAME = "Recycle Bin" if sys.platform == "win32" else "Trash"
 VIDEO_FILE_FILTER = (
     "Video files (" + " ".join(f"*{ext}" for ext in sorted(VIDEO_EXTENSIONS)) + ");;All files (*)"
 )
+
+ICON_PATH = Path(__file__).with_name("videx.ico")  # Written by scripts/make_icon.py.
+
+
+def app_icon() -> QIcon:
+    return QIcon(str(ICON_PATH))
+
+
+def use_own_taskbar_button() -> None:
+    """Have the Windows taskbar show the collector as its own program, with its own icon, and
+    not as part of the Python that runs it. Call it before the first window is made."""
+    if sys.platform == "win32":
+        set_id = ctypes.WinDLL("shell32").SetCurrentProcessExplicitAppUserModelID
+        set_id.argtypes = (ctypes.c_wchar_p,)
+        set_id.restype = ctypes.c_long
+        set_id("Videx.Collector")  # On failure only the taskbar icon is wrong: carry on.
 
 
 def system_trash(path: Path) -> bool:
