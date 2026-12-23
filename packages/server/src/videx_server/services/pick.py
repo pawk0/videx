@@ -88,12 +88,7 @@ def files(session: Session, text: str) -> list[Choice]:
     tag = parse_identity_tag(text).tag
     prefix = tag.hash_prefix if tag else text.lower() if _HEX_RE.fullmatch(text.lower()) else None
     if prefix:
-        hashed = (
-            select(File)
-            .where(File.full_hash.startswith(prefix, autoescape=True))
-            .order_by(File.id)
-            .limit(LIMIT)
-        )
+        hashed = select(File).where(q.full_hash_starts_with(prefix)).order_by(File.id).limit(LIMIT)
         add(list(session.scalars(hashed)))
     named = (
         select(File)

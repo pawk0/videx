@@ -301,11 +301,7 @@ def list_references(session: Session, video_id: int, page: PageRequest) -> r.Pag
 
 def files_with_prefix(session: Session, prefix: str) -> list[File]:
     return list(
-        session.scalars(
-            select(File)
-            .where(File.full_hash >= prefix, File.full_hash < prefix + "g")
-            .order_by(File.id)
-        )
+        session.scalars(select(File).where(q.full_hash_starts_with(prefix)).order_by(File.id))
     )
 
 

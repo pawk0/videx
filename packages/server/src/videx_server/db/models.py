@@ -144,6 +144,7 @@ class File(Base):
         Index("ix_files_video_id", "video_id"),
         Index("ix_files_assessment", "assessment"),
         Index("ix_files_duration_us", "duration_us"),
+        Index("ix_files_full_hash", "full_hash"),
         {"sqlite_autoincrement": True},
     )
 

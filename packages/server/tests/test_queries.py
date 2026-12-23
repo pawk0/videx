@@ -1,6 +1,14 @@
-"""Batched lookups used by listings: one query for many rows, same answers as one by one."""
+"""Query helpers: batched lookups match single ones, and prefix lookups use an index."""
+
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 from videx_server.db.models import File, FileFilename, FileParent, Video
+from videx_server.services import pick, reads, renames
 from videx_server.services import queries as q
 from videx_server.services.context import Services
 
@@ -47,3 +55,59 @@ def test_batched_lookups_match_single_lookups(services: Services) -> None:
         }
         assert q.first_filenames(session, []) == {}
         assert q.video_names(session, [None]) == {}
+
+
+PREFIX = "ab" * 4
+
+
+def _min_unique_prefix(session: Session) -> None:
+    renames.min_unique_prefix(session, 1, PREFIX * 8)
+
+
+def _files_with_prefix(session: Session) -> None:
+    reads.files_with_prefix(session, PREFIX)
+
+
+def _pick(session: Session) -> None:
+    pick.files(session, PREFIX)
+
+
+@pytest.mark.parametrize("lookup", [_min_unique_prefix, _files_with_prefix, _pick])
+def test_hash_prefix_lookups_use_the_index(
+    services: Services, lookup: Callable[[Session], None]
+) -> None:
+    executed: list[tuple[str, Any]] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, parameters: Any, *_: Any) -> None:
+        if "files.full_hash >= " in statement:
+            executed.append((statement, parameters))
+
+    engine = services.database.read_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        with services.database.read() as session:
+            lookup(session)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    [(statement, parameters)] = executed
+    with engine.connect() as connection:
+        rows = connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters).all()
+    plan = "\n".join(str(row[-1]) for row in rows)
+    assert "INDEX ix_files_full_hash (full_hash>? AND full_hash<?)" in plan
+    assert "SCAN" not in plan
+
+
+def test_full_hash_starts_with_matches_only_the_prefix(services: Services) -> None:
+    hashes = [start.ljust(64, end) for start, end in (("ab", "0"), ("ab", "f"), ("aa", "f"))]
+    hashes.append("ac".ljust(64, "0"))
+    with services.database.write() as session:
+        files = [
+            File(assessment="kept", revision=1, hash_algorithm="blake3", full_hash=full_hash)
+            for full_hash in hashes
+        ]
+        session.add_all([*files, File(assessment="kept", revision=1)])
+        session.flush()
+        ids = [file.id for file in files]
+    with services.database.read() as session:
+        assert [f.id for f in reads.files_with_prefix(session, "ab")] == ids[:2]
+        assert [f.id for f in reads.files_with_prefix(session, hashes[0])] == ids[:1]

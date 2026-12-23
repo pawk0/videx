@@ -50,8 +50,7 @@ def min_unique_prefix(session: Session, file_id: int, full_hash: str) -> int:
     others = session.scalars(
         select(File.full_hash).where(
             File.id != file_id,
-            File.full_hash >= full_hash[:MIN_PREFIX],
-            File.full_hash < full_hash[:MIN_PREFIX] + "g",
+            q.full_hash_starts_with(full_hash[:MIN_PREFIX]),
         )
     )
     length = MIN_PREFIX
