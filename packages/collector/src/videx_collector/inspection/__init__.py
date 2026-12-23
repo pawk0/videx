@@ -38,7 +38,7 @@ be said of it. ``scan_timeline`` runs the read checks for skipped and repeated s
 and the timestamp-gap check, which lists every packet of the file (and for MPEG-TS reads the
 continuity breaks from the same run's debug log), and finds video stored twice in the same
 listing. They are not part of the inspection, since the packet listing reads the whole file and
-so runs only after a full read.
+so runs only when the file is read, while it is hashed.
 The same listing gives the video stream size (``Timeline.video_bytes``): the sum of the primary
 stream's packet sizes, as ffprobe hands them over, so without container overhead.
 

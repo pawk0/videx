@@ -1,9 +1,12 @@
-"""What ``prepare`` leaves of a file whose reading, inspection or cache entry goes wrong."""
+"""How ``prepare`` reads a file, and what it leaves of one whose reading, inspection or cache
+entry goes wrong."""
 
 import os
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,10 +15,13 @@ from videx_collector.cache import CachedFile, CacheError, HashCache
 from videx_collector.collecting import prepare, ready
 from videx_collector.detection.read import Fragments, Gaps, Timeline
 from videx_collector.hashing import FileChangedError, HashCancelled, HashError, HashResult
-from videx_collector.inspection import Inspection, InspectionError
+from videx_collector.inspection import Inspection, InspectionError, ScanCancelled
 from videx_contracts.common import UNKNOWN_TECHNICAL
 
 CHANGED = "The file changed during collection; try again."
+CHANGED_READING = "The file changed while it was read; try again."
+CANCELLED = "Cancelled before it was saved."
+WAIT_S = 10.0  # For the other thread, before a test fails.
 
 
 def old_file(path: Path, content: bytes = b"video") -> Path:
@@ -55,15 +61,14 @@ def done(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.mark.parametrize(
     ("error", "state", "message"),
     [
-        (HashCancelled("cancelled"), "queued", "Cancelled before it was saved."),
-        (FileChangedError("x"), "failed", "The file changed while it was read; try again."),
+        (HashCancelled("cancelled"), "queued", CANCELLED),
+        (FileChangedError("x"), "failed", CHANGED_READING),
         (HashError("no access"), "failed", "Hashing failed: no access"),
     ],
 )
 def test_a_file_that_cannot_be_read_goes_no_further(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    done: list[str],
     error: HashError,
     state: str,
     message: str,
@@ -77,18 +82,116 @@ def test_a_file_that_cannot_be_read_goes_no_further(
     item = prepare(path, cache=cache)
     assert (item.state, item.message) == (state, message)
     assert item.hashed is None and item.inspection is None and not ready(item)
-    assert done == [] and cache.lookup(path) is None
+    assert item.warnings == [] and cache.lookup(path) is None
+
+
+def test_a_file_that_is_gone_is_not_inspected(tmp_path: Path, done: list[str]) -> None:
+    item = prepare(tmp_path / "gone.mkv")
+    assert item.state == "failed" and item.message.startswith("Hashing failed: ")
+    assert done == []
+
+
+def test_a_file_is_hashed_and_scanned_at_the_same_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    both = threading.Barrier(2, timeout=WAIT_S)
+    hash_file = collecting.hash_file
+
+    def hashing(*args: Any) -> HashResult:
+        both.wait()
+        return hash_file(*args)
+
+    def scan(*_args: object) -> Timeline:
+        both.wait()
+        return Timeline(Gaps(), Fragments())
+
+    monkeypatch.setattr(collecting, "hash_file", hashing)
+    monkeypatch.setattr(collecting, "scan_timeline", scan)
+    assert ready(prepare(old_file(tmp_path / "a.mkv")))
+
+
+def scan_until_stopped(*args: Any) -> Timeline:
+    """A packet scan that goes on until its ``cancelled`` argument says so."""
+    deadline = time.monotonic() + WAIT_S
+    while time.monotonic() < deadline:
+        if args[4]():
+            raise ScanCancelled("cancelled")
+        time.sleep(0.01)
+    raise AssertionError("the scan was not stopped")
+
+
+def test_a_failed_hash_stops_the_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing(*_args: object) -> HashResult:
+        raise HashError("bad sector")
+
+    monkeypatch.setattr(collecting, "hash_file", failing)
+    monkeypatch.setattr(collecting, "scan_timeline", scan_until_stopped)
+    item = prepare(old_file(tmp_path / "a.mkv"))
+    assert (item.state, item.message) == ("failed", "Hashing failed: bad sector")
+
+
+def hash_until_stopped(_path: Path, _progress: object, cancelled: Callable[[], bool]) -> HashResult:
+    deadline = time.monotonic() + WAIT_S
+    while time.monotonic() < deadline:
+        if cancelled():
+            raise HashCancelled("cancelled")
+        time.sleep(0.01)
+    raise AssertionError("hashing was not stopped")
+
+
+def test_cancelling_stops_both(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(collecting, "hash_file", hash_until_stopped)
+    monkeypatch.setattr(collecting, "scan_timeline", scan_until_stopped)
+    item = prepare(old_file(tmp_path / "a.mkv"), cancelled=lambda: True)
+    assert (item.state, item.message, item.warnings) == ("queued", CANCELLED, [])
+
+
+def test_an_unexpected_scan_error_stops_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_args: object) -> Timeline:
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(collecting, "hash_file", hash_until_stopped)
+    monkeypatch.setattr(collecting, "scan_timeline", broken)
+    with pytest.raises(RuntimeError, match="a bug"):
+        prepare(old_file(tmp_path / "a.mkv"))
+
+
+def test_a_file_changed_between_inspecting_and_hashing_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = old_file(tmp_path / "a.mkv")
+
+    def changing(_path: Path, _ffprobe: str | None) -> Inspection:
+        path.write_bytes(b"another video")
+        return Inspection(UNKNOWN_TECHNICAL, [], ())
+
+    monkeypatch.setattr(collecting, "inspect", changing)
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    item = prepare(path, cache=cache)
+    assert (item.state, item.message) == ("failed", CHANGED_READING)
+    assert item.hashed is None and not ready(item) and cache.lookup(path) is None
 
 
 def test_a_file_changed_after_hashing_is_neither_sent_nor_remembered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = old_file(tmp_path / "a.mkv")
+    hashed = threading.Event()
+    hash_file = collecting.hash_file
+
+    def hashing(*args: Any) -> HashResult:
+        result = hash_file(*args)
+        hashed.set()
+        return result
 
     def changing(*_args: object) -> Timeline:
+        assert hashed.wait(WAIT_S)
         path.write_bytes(b"another video")
         return Timeline(Gaps(), Fragments())
 
+    monkeypatch.setattr(collecting, "hash_file", hashing)
     monkeypatch.setattr(collecting, "scan_timeline", changing)
     cache = HashCache(tmp_path / "cache.sqlite3")
     item = prepare(path, cache=cache)
@@ -149,7 +252,8 @@ def test_each_step_runs_only_when_the_cache_cannot_spare_it(
         done.clear()
         stored.clear()
         prepare(path, cache=cache, verify=verify)
-        return list(done), len(stored)
+        assert done[:1] in ([], ["inspect"])  # The hash and the scan come after it, in any order.
+        return sorted(done), len(stored)
 
     assert steps() == (["hash", "inspect", "scan"], 1)
     assert steps() == ([], 0)
