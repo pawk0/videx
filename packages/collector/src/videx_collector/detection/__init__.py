@@ -9,8 +9,9 @@ The checks fall in two groups, each in its own module with its own version in
   collection runs them again, also from the hash cache, so raising ``PROBE_CHECKS_VERSION`` only
   inspects known files again.
 - ``read``: found where the whole file is read (zero-filled blocks while hashing, then the
-  timeline: timestamp gaps, fragment numbers, MPEG-TS continuity). Raising
-  ``READ_CHECKS_VERSION`` makes the collector read known files in full again.
+  timeline: timestamp gaps, fragment numbers, MPEG-TS continuity, and video stored twice, in
+  ``repeats``). Raising ``READ_CHECKS_VERSION`` makes the collector read known files in full
+  again.
 
 Each module's docstring specifies its checks, their details, and when to raise its version.
 ``detection_set`` puts together what one collection sends: each group that ran, with whether

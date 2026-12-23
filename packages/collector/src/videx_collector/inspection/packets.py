@@ -1,4 +1,5 @@
-"""The read checks for skipped segments, over every packet of a file (see the package docstring)."""
+"""The read checks for skipped and repeated segments, over every packet of a file (see the
+package docstring)."""
 
 import math
 import subprocess
@@ -19,6 +20,7 @@ from videx_collector.detection.read import (
     Timeline,
     read_fragments,
 )
+from videx_collector.detection.repeats import Repeats, RepeatScan
 from videx_collector.inspection.ffprobe import find_ffprobe, input_options
 
 # Containers in the ISO BMFF family, which can be fragmented MP4 without timestamps per fragment.
@@ -43,16 +45,19 @@ def scan_timeline(
     primary_index: int | None = None,
     declared_us: int | None = None,
 ) -> Timeline:
-    """The read checks for skipped segments (``videx_collector.detection.read``): the fragment
-    walk of an ISO BMFF file, then the timestamp-gap check, which lists every packet of the file
-    and, for MPEG-TS (``container`` ``mpegts``), logs the breaks in its continuity counters.
+    """The read checks for skipped and repeated segments (``videx_collector.detection.read``): the
+    fragment walk of an ISO BMFF file, then the timestamp-gap check, which lists every packet of
+    the file and, for MPEG-TS (``container`` ``mpegts``), logs the breaks in its continuity
+    counters.
 
     ``container``, ``primary_index`` and ``declared_us`` (the duration) are the inspection's; the
-    size of the stream with that index is measured from the same packets. ``progress`` gets how
-    far into the file (in bytes) the packets reached. The timeline's ``gaps`` is None when the
-    timestamp check cannot run: no ffprobe, ffprobe failed, stopped before the end or ran out of
-    time, or fragmented MP4 without ``tfdt``; and both are None when the file's boxes could not
-    be read. Raises ``ScanCancelled`` when ``cancelled``."""
+    size of the stream with that index is measured from the same packets, and the video stored
+    twice (``repeats``) is looked for in it. ``progress`` gets how far into the file (in bytes)
+    the packets reached. The timeline's ``gaps`` is None when the timestamp check cannot run: no
+    ffprobe, ffprobe failed, stopped before the end or ran out of time, or fragmented MP4 without
+    ``tfdt``. ``repeats`` is None in the same cases but the last. When the file's boxes could not
+    be read, ``fragments`` is None and nothing else ran. Raises ``ScanCancelled`` when
+    ``cancelled``."""
     if cancelled is not None and cancelled():
         raise ScanCancelled("cancelled")
     try:
@@ -61,14 +66,17 @@ def scan_timeline(
         return Timeline()
     executable = find_ffprobe(ffprobe)
     if executable is None:
-        return Timeline(None, fragments)
-    scan = _scan_packets(path, executable, container, declared_us, progress, cancelled)
+        return Timeline(None, fragments, repeats=None)
+    scan = _scan_packets(
+        path, executable, container, primary_index, declared_us, progress, cancelled
+    )
     return Timeline(
         # Where the fragments hide gaps, finding none says nothing.
         None if fragments.hides_gaps else scan.gaps,
         fragments,
         scan.continuity,
         None if primary_index is None else scan.stream_bytes.get(primary_index) or None,
+        scan.repeats,
     )
 
 
@@ -77,20 +85,22 @@ class _PacketScan:
     gaps: Gaps | None = None
     continuity: Continuity = field(default_factory=Continuity)
     stream_bytes: dict[int, int] = field(default_factory=dict[int, int])
+    repeats: Repeats | None = None
 
 
 def _scan_packets(
     path: Path,
     executable: str,
     container: str | None,
+    primary_index: int | None,
     declared_us: int | None,
     progress: Callable[[int], None] | None,
     cancelled: Callable[[], bool] | None,
 ) -> _PacketScan:
-    """The timestamp-gap check, the size of each audio and video stream and, for MPEG-TS, the
-    continuity counters from the same run's debug log. When ffprobe failed, stopped early or ran
-    out of time, gaps are None and no size is given; the breaks it logged until then still
-    count."""
+    """The timestamp-gap check, the size of each audio and video stream, the video stored twice in
+    the primary stream and, for MPEG-TS, the continuity counters from the same run's debug log.
+    When ffprobe failed, stopped early or ran out of time, gaps and repeats are None and no size
+    is given; the breaks it logged until then still count."""
     mpegts = container == "mpegts"
     try:
         size = path.stat().st_size
@@ -99,8 +109,10 @@ def _scan_packets(
                 executable,
                 "-v",
                 "debug" if mpegts else "error",
+                "-show_data_hash",
+                "murmur3",  # Far faster than MD5; only equality matters.
                 "-show_entries",
-                "packet=codec_type,stream_index,pts_time,dts_time,size,pos,flags",
+                "packet=codec_type,stream_index,pts_time,dts_time,size,pos,flags,data_hash",
                 "-of",
                 "compact=p=0",
                 *input_options(container),
@@ -115,6 +127,7 @@ def _scan_packets(
     except OSError:
         return _PacketScan()
     scan = GapScan()
+    repeats = RepeatScan()
     stream_bytes = Counter[int]()
     reach = Reach()
     counter = ContinuityLog()
@@ -128,7 +141,15 @@ def _scan_packets(
     with process:  # Closes the pipes and waits for ffprobe.
         assert process.stdout is not None
         finished = _read_packets(
-            process.stdout, scan, stream_bytes, reach, size, progress, cancelled
+            process.stdout,
+            scan,
+            repeats,
+            primary_index,
+            stream_bytes,
+            reach,
+            size,
+            progress,
+            cancelled,
         )
         if not finished:
             process.kill()
@@ -148,21 +169,25 @@ def _scan_packets(
         return _PacketScan(continuity=continuity)
     if progress is not None:
         progress(size)
-    return _PacketScan(scan.result(), continuity, dict(stream_bytes))
+    return _PacketScan(
+        scan.result(), continuity, dict(stream_bytes), repeats.result(scan.origin_us())
+    )
 
 
 def _read_packets(
     lines: Iterable[bytes],
     scan: GapScan,
+    repeats: RepeatScan,
+    primary_index: int | None,
     stream_bytes: Counter[int],
     reach: Reach,
     size: int,
     progress: Callable[[int], None] | None,
     cancelled: Callable[[], bool] | None,
 ) -> bool:
-    """Feed ffprobe's packet lines to ``scan`` and add up each audio and video stream's packet
-    sizes in ``stream_bytes``, and note in ``reach`` how far every packet came; False when
-    cancelled before the end."""
+    """Feed ffprobe's packet lines to ``scan``, and those of the primary stream to ``repeats``,
+    add up each audio and video stream's packet sizes in ``stream_bytes``, and note in ``reach``
+    how far every packet came; False when cancelled before the end."""
     for count, raw in enumerate(lines, 1):
         text = raw.decode("ascii", "replace").strip()
         fields = dict(part.split("=", 1) for part in text.split("|") if "=" in part)
@@ -171,8 +196,14 @@ def _read_packets(
         size_text, position = fields.get("size", ""), fields.get("pos", "")
         packet_size = int(size_text) if size_text.isdigit() else 0
         if fields.get("codec_type") in ("audio", "video") and stream.isdigit():
-            scan.feed(int(stream), pts, dts, "C" in fields.get("flags", ""))
+            flags = fields.get("flags", "")
+            scan.feed(int(stream), pts, dts, "C" in flags)
             stream_bytes[int(stream)] += packet_size
+            if int(stream) == primary_index:
+                payload_hash = fields.get("data_hash", "")
+                repeats.feed(
+                    payload_hash, packet_size, pts if pts is not None else dts, "K" in flags
+                )
         reach.feed(
             int(position) if position.isdigit() else None,
             packet_size,

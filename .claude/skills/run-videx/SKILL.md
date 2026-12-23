@@ -40,11 +40,12 @@ export W=/path/to/scratch/videx-run
 .claude/skills/run-videx/make-media.sh $W/media
 ```
 
-Five 12 s files: `Clean.mkv` (nothing detected), `Silent.mp4` (no audio), `HLS.gap.ts` (raw
-HLS with a segment missing: timestamp gap and MPEG-TS continuity break), `DASH.gap.mp4` (raw
-fragmented MP4 with a fragment missing: timestamp gap and missing fragment) and
-`DASH.untimed-gap.mp4` (the same without `tfdt`: missing fragment only). Their modification
-times are an hour back so the hash cache will trust them.
+Six 12 s files: `Clean.mkv` (nothing detected), `Silent.mp4` (no audio), `HLS.gap.ts` (raw
+HLS with a segment missing: timestamp gap and MPEG-TS continuity break), `HLS.repeat.mp4` (HLS
+with a segment joined twice, remuxed, so 14 s: repeated video), `DASH.gap.mp4` (raw fragmented
+MP4 with a fragment missing: timestamp gap and missing fragment) and `DASH.untimed-gap.mp4` (the
+same without `tfdt`: missing fragment only). Their modification times
+are an hour back so the hash cache will trust them.
 
 ### 2. Server
 

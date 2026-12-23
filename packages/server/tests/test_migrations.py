@@ -172,7 +172,13 @@ def test_splitting_the_checks_version_keeps_each_set_for_both_groups(tmp_path: P
     assert rows == [(1, "audio_missing", "{}", 1), (2, "timestamp_gaps", "{}", 0)]
 
 
-def test_adding_unreadable_keeps_stored_detections(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("before", "revision", "code", "complete_after"),
+    [("0007", "0008", "unreadable", 1), ("0008", "0009", "repeated_video", 0)],
+)
+def test_adding_a_code_keeps_stored_detections(
+    tmp_path: Path, before: str, revision: str, code: str, complete_after: int
+) -> None:
     path = tmp_path / "catalog.sqlite3"
 
     def migrate(revision: str, *, down: bool = False) -> None:
@@ -187,15 +193,20 @@ def test_adding_unreadable_keeps_stored_detections(tmp_path: Path) -> None:
             return connection.execute("SELECT * FROM file_detections ORDER BY code").fetchall()
 
     stored = (1, "truncated", '{"a":1}', 1)
-    migrate("0007")
+    added = (1, code, "{}", 0)
+    migrate(before)
     with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute("INSERT INTO file_detection_sets VALUES (1, 8, 0, 9, 1)")
         connection.execute("INSERT INTO file_detections VALUES (?, ?, ?, ?)", stored)
         with pytest.raises(sqlite3.IntegrityError):
-            connection.execute("INSERT INTO file_detections VALUES (1, 'unreadable', '{}', 0)")
-    migrate("0008")
+            connection.execute("INSERT INTO file_detections VALUES (?, ?, ?, ?)", added)
+    migrate(revision)
     with closing(sqlite3.connect(path)) as connection, connection:
-        connection.execute("INSERT INTO file_detections VALUES (1, 'unreadable', '{}', 0)")
-    assert rows() == [stored, (1, "unreadable", "{}", 0)]
-    migrate("0007", down=True)
+        connection.execute("INSERT INTO file_detections VALUES (?, ?, ?, ?)", added)
+    assert rows() == sorted([stored, added], key=lambda row: row[1])
+    migrate(before, down=True)
     assert rows() == [stored]
+    # Without a finding of its read checks, a set is no longer complete.
+    with closing(sqlite3.connect(path)) as connection:
+        [complete] = connection.execute("SELECT read_complete FROM file_detection_sets").fetchone()
+    assert complete == complete_after

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from videx_collector.detection.read import Continuity, Fragments, Gaps, Timeline
+from videx_collector.detection.repeats import Repeats
 from videx_collector.inspection import (
     InspectionError,
     ScanCancelled,
@@ -17,6 +18,9 @@ from videx_collector.inspection import (
     packets,
     scan_timeline,
 )
+
+# What a scan that did not finish gives.
+FAILED = Timeline(None, Fragments(), repeats=None)
 
 type Standing = Callable[[str], list[list[str]]]
 
@@ -91,9 +95,25 @@ def test_packets_give_gaps_and_the_primary_streams_size(media: Path, standing_in
     assert scan_timeline(media, "matroska", "ffprobe").video_bytes is None
 
 
+def test_the_primary_stream_is_searched_for_repeats(media: Path, standing_in: Standing) -> None:
+    def hashed(stream: int, n: int, at: int) -> str:
+        line = packet(stream, at / 10, size=100 + n, kind="video" if stream == 0 else "audio")
+        return f"{line}|data_hash=murmur3:{n + 1:016x}{0:016x}"
+
+    order = [*range(20), *range(20), *range(20, 40)]
+    lines = [hashed(stream, n, at) for at, n in enumerate(order) for stream in (0, 1)]
+    calls = standing_in(printing(*lines))
+    found = scan_timeline(media, "matroska", "ffprobe", primary_index=0)
+    assert found.repeats == Repeats(1, 0, 2_000_000)
+    [argv] = calls
+    assert argv[argv.index("-show_data_hash") + 1] == "murmur3"
+    # Without a video stream to search there is nothing to find.
+    assert scan_timeline(media, "matroska", "ffprobe").repeats == Repeats()
+
+
 def test_mpegts_is_scanned_past_damage_with_its_log(media: Path, standing_in: Standing) -> None:
     calls = standing_in("sys.exit(1)")
-    assert scan_timeline(media, "mpegts", "ffprobe") == Timeline(None, Fragments())
+    assert scan_timeline(media, "mpegts", "ffprobe") == FAILED
     [argv] = calls
     assert argv[:3] == ["ffprobe", "-v", "debug"]
     assert argv[argv.index("-resync_size") + 1] == str(2**31 - 1)
@@ -105,9 +125,7 @@ def test_a_failed_listing_gives_no_result(media: Path, standing_in: Standing) ->
     assert scan_timeline(media, None, "ffprobe", primary_index=0).video_bytes == 100
     standing_in(f"{listing}\nsys.exit(1)")
     reached: list[int] = []
-    assert scan_timeline(media, None, "ffprobe", reached.append, primary_index=0) == Timeline(
-        None, Fragments()
-    )
+    assert scan_timeline(media, None, "ffprobe", reached.append, primary_index=0) == FAILED
     assert reached == []
 
 
@@ -115,11 +133,11 @@ def test_an_ffprobe_that_does_not_start_gives_no_result(
     tmp_path: Path, media: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     missing = str(tmp_path / "no-such-ffprobe")
-    assert scan_timeline(media, None, missing) == Timeline(None, Fragments())
+    assert scan_timeline(media, None, missing) == FAILED
     with pytest.raises(InspectionError, match="ffprobe could not run: "):
         inspect(media, missing)
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert scan_timeline(media, None) == Timeline(None, Fragments())
+    assert scan_timeline(media, None) == FAILED
     with pytest.raises(InspectionError, match="ffprobe was not found"):
         inspect(media)
 
@@ -140,7 +158,7 @@ def test_a_listing_that_takes_too_long_is_stopped(
     monkeypatch.setattr(packets, "GAP_SCAN_BASE_TIMEOUT", 0.3)
     standing_in(f"{printing(packet(0, 0.0, pos=4900))}\ntime.sleep(60)")
     started = time.monotonic()
-    assert scan_timeline(media, None, "ffprobe", primary_index=0) == Timeline(None, Fragments())
+    assert scan_timeline(media, None, "ffprobe", primary_index=0) == FAILED
     assert time.monotonic() - started < 20
 
 

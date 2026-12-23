@@ -32,7 +32,7 @@ CHECK_GROUPS: tuple[CheckGroup, ...] = ("probe", "read")
 # added no check: it has known files read once more for ``TechnicalMetadata.video_stream_bytes``,
 # which the packet scan of the read checks measures.
 PROBE_CHECKS_VERSION = 8
-READ_CHECKS_VERSION = 9
+READ_CHECKS_VERSION = 10
 CHECKS_VERSIONS: dict[CheckGroup, int] = {
     "probe": PROBE_CHECKS_VERSION,
     "read": READ_CHECKS_VERSION,
@@ -45,6 +45,7 @@ type DetectionCode = Literal[
     "timestamp_gaps",
     "missing_fragments",
     "continuity_breaks",
+    "repeated_video",
     "audio_missing",
     "audio_video_length_mismatch",
     "mixed_interlacing",
@@ -58,6 +59,7 @@ DETECTION_CODES: tuple[str, ...] = (
     "timestamp_gaps",
     "missing_fragments",
     "continuity_breaks",
+    "repeated_video",
     "audio_missing",
     "audio_video_length_mismatch",
     "mixed_interlacing",
@@ -70,6 +72,7 @@ DETECTION_LABELS: dict[str, str] = {
     "timestamp_gaps": "Gaps in the timeline",
     "missing_fragments": "Missing fragments",
     "continuity_breaks": "Broken MPEG-TS continuity",
+    "repeated_video": "Repeated video",
     "audio_missing": "No audio",
     "audio_video_length_mismatch": "Audio and video lengths differ",
     "mixed_interlacing": "Mixed interlacing",
@@ -84,6 +87,7 @@ CODE_GROUPS: dict[str, CheckGroup] = {
     "timestamp_gaps": "read",
     "missing_fragments": "read",
     "continuity_breaks": "read",
+    "repeated_video": "read",
     "audio_missing": "probe",
     "audio_video_length_mismatch": "probe",
     "mixed_interlacing": "probe",
@@ -247,30 +251,12 @@ def describe(code: str, details: Details) -> str:
         return _describe_fragments(details)
     if code == "continuity_breaks":
         return _describe_continuity(details)
+    if code == "repeated_video":
+        return _describe_repeats(details)
     if code == "audio_missing":
         return "The file has no audio track."
     if code == "audio_video_length_mismatch":
-        video, audio = _int(details, "video_ends_at_us"), _int(details, "audio_ends_at_us")
-        before = _int(details, "audio_ends_before_us")
-        video_before = _int(details, "video_ends_before_us")
-        if audio is not None and video is None and video_before is not None:
-            return (
-                f"Video ends before {format_seconds(video_before)}, more than "
-                f"{_gap(audio - video_before)} before the audio, which ends at "
-                f"{format_seconds(audio)}."
-            )
-        if video is not None and audio is None and before is not None:
-            return (
-                f"Audio ends before {format_seconds(before)}, more than "
-                f"{_gap(video - before)} before the video, which ends at {format_seconds(video)}."
-            )
-        if video is None or audio is None:
-            return "Audio and video end at different times."
-        which = "Audio" if audio < video else "Video"
-        return (
-            f"{which} ends {_gap(video - audio)} early: audio ends at {format_seconds(audio)}, "
-            f"video at {format_seconds(video)}."
-        )
+        return _describe_mismatch(details)
     if code == "mixed_interlacing":
         interlaced, sampled = _int(details, "interlaced_frames"), _int(details, "sampled_frames")
         if interlaced is None or sampled is None:
@@ -280,6 +266,30 @@ def describe(code: str, details: Details) -> str:
             "frames are interlaced."
         )
     return DETECTION_LABELS.get(code, code)
+
+
+def _describe_mismatch(details: Details) -> str:
+    video, audio = _int(details, "video_ends_at_us"), _int(details, "audio_ends_at_us")
+    before = _int(details, "audio_ends_before_us")
+    video_before = _int(details, "video_ends_before_us")
+    if audio is not None and video is None and video_before is not None:
+        return (
+            f"Video ends before {format_seconds(video_before)}, more than "
+            f"{_gap(audio - video_before)} before the audio, which ends at "
+            f"{format_seconds(audio)}."
+        )
+    if video is not None and audio is None and before is not None:
+        return (
+            f"Audio ends before {format_seconds(before)}, more than "
+            f"{_gap(video - before)} before the video, which ends at {format_seconds(video)}."
+        )
+    if video is None or audio is None:
+        return "Audio and video end at different times."
+    which = "Audio" if audio < video else "Video"
+    return (
+        f"{which} ends {_gap(video - audio)} early: audio ends at {format_seconds(audio)}, "
+        f"video at {format_seconds(video)}."
+    )
 
 
 def _describe_truncated(details: Details) -> str:
@@ -358,4 +368,21 @@ def _describe_continuity(details: Details) -> str:
     return (
         f"The MPEG-TS continuity counters break {breaks} times{where}: parts of the download may "
         "be missing."
+    )
+
+
+def _describe_repeats(details: Details) -> str:
+    repeats, first = _int(details, "repeats"), _int(details, "first_at_us")
+    longest = _int(details, "longest_us")
+    if repeats is None or first is None or longest is None or repeats < 1:
+        return "Parts of the video are in the file twice in a row: the download may be damaged."
+    if repeats == 1:
+        return (
+            f"{_gap(longest)} of video at {format_seconds(first)} is in the file twice in a row: "
+            "part of the download may have been written twice."
+        )
+    return (
+        f"{repeats} pieces of video are in the file twice in a row, the first at "
+        f"{format_seconds(first)}, up to {_gap(longest)} long: parts of the download may have "
+        "been written twice."
     )

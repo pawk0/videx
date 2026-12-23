@@ -274,11 +274,13 @@ def test_fragment_numbers_complete_the_timeline_only_where_timestamps_cannot() -
 def test_the_timestamp_scan_does_not_run_without_tfdt(tmp_path: Path) -> None:
     path = fragmented(tmp_path, "untimed.mp4", [1, 2, 3, 5])
     found = scan_timeline(path, "mp4", ffprobe=str(tmp_path / "no-ffprobe"))
-    assert found == Timeline(None, read_fragments(path))
-    assert found.complete and codes(found.detections()) == ["missing_fragments"]
+    assert found == Timeline(None, read_fragments(path), repeats=None)
+    # The numbering stands in for the timestamps, but video stored twice was not looked for.
+    assert not found.complete and found.failed
+    assert codes(found.detections()) == ["missing_fragments"]
     # Only ISO BMFF files are walked.
     assert scan_timeline(path, "matroska", ffprobe=str(tmp_path / "no-ffprobe")) == Timeline(
-        None, Fragments()
+        None, Fragments(), repeats=None
     )
     with pytest.raises(ScanCancelled):
         scan_timeline(path, "mp4", cancelled=lambda: True)
@@ -415,7 +417,7 @@ def test_gap_scan_on_real_files(tmp_path: Path) -> None:
     # A file ffprobe cannot read makes no claim.
     broken = tmp_path / "broken.mp4"
     broken.write_bytes(b"not a video" * 100)
-    assert scan_timeline(broken, None) == Timeline(None, Fragments())
+    assert scan_timeline(broken, None) == Timeline(None, Fragments(), repeats=None)
 
 
 @pytest.mark.ffmpeg
