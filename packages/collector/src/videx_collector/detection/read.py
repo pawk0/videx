@@ -77,16 +77,21 @@ or all of them when that line is missing. Some packagers restart the counters in
 so breaks are reported under the same rule as fragment numbers: with a timestamp gap, or when
 the timestamp scan failed. They come from the same ffprobe run, so a scan that failed or ran
 out of time still reports the breaks it logged before stopping.
+
+- ``repeated_video`` (the same packet scan): a piece of the video stored twice in a row, as where
+  a downloader wrote an HLS segment twice, or part of one and then all of it. Specified in
+  ``videx_collector.detection.repeats``. A scan that failed gives no result.
 """
 
 import os
 import re
 import statistics
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
 
+from videx_collector.detection.repeats import Repeats
 from videx_collector.detection.structure import boxes
 from videx_contracts.detections import DetectionInput
 
@@ -209,7 +214,7 @@ class GapScan:
                 self._backward[stream] = self._backward.get(stream, 0) + 1
             self._last_dts[stream] = dts_us
 
-    def _origin(self) -> int | None:
+    def origin_us(self) -> int | None:
         """The earliest timestamp of the streams checked, from which positions count."""
         return min(
             (min(t) for t in self._times.values() if len(t) >= GAP_MIN_PACKETS), default=None
@@ -217,7 +222,7 @@ class GapScan:
 
     def first_corrupt_us(self) -> int | None:
         """Where the first packet marked corrupt starts, measured like the gaps."""
-        origin = self._origin()
+        origin = self.origin_us()
         if self._first_corrupt is None or origin is None:
             return None
         return max(0, self._first_corrupt - origin)
@@ -423,10 +428,11 @@ def _numbering(sequences: list[int | None], offsets: list[int], timed: bool) -> 
 
 @dataclass(frozen=True, slots=True)
 class Timeline:
-    """The checks for segments a downloader skipped, which run after a read: the timestamp-gap
-    scan (``gaps``; None when it could not run), the fragment walk (``fragments``; None when the
-    file's boxes could not be read), and the MPEG-TS continuity counters, read from the same
-    ffprobe run as the gaps, so they need not count towards completeness.
+    """The checks for segments a downloader skipped or repeated, which run after a read: the
+    timestamp-gap scan (``gaps``; None when it could not run), the fragment walk (``fragments``;
+    None when the file's boxes could not be read), the MPEG-TS continuity counters, read from the
+    same ffprobe run as the gaps, so they need not count towards completeness, and the video
+    stored twice (``repeats``; None when that run did not finish).
 
     ``video_bytes`` is no check: the size of the primary video stream, measured from the same
     packets (``TechnicalMetadata.video_stream_bytes``); None when unknown."""
@@ -435,11 +441,12 @@ class Timeline:
     fragments: Fragments | None = None
     continuity: Continuity = Continuity()
     video_bytes: int | None = None
+    repeats: Repeats | None = field(default_factory=Repeats)
 
     @property
     def complete(self) -> bool:
-        """Whether a skipped segment would have been seen."""
-        if self.fragments is None:
+        """Whether a skipped or repeated segment would have been seen."""
+        if self.fragments is None or self.repeats is None:
             return False
         if self.gaps is not None:
             return True
@@ -449,7 +456,7 @@ class Timeline:
     def failed(self) -> bool:
         """Whether a check did not finish that another read could: unlike fragments without
         start times or usable numbers, which no read can check."""
-        if self.fragments is None:
+        if self.fragments is None or self.repeats is None:
             return True
         return self.gaps is None and not self.fragments.hides_gaps
 
@@ -464,4 +471,7 @@ class Timeline:
         for doubtful in (hole, self.continuity.detection()):
             if doubtful is not None and (gap is not None or self.gaps is None):
                 found.append(doubtful)
+        repeat = None if self.repeats is None else self.repeats.detection()
+        if repeat is not None:
+            found.append(repeat)
         return found

@@ -3,6 +3,8 @@
 #   Clean.mkv             nothing to detect
 #   HLS.gap.ts            raw HLS segments joined with segment 2 missing:
 #                         timestamp_gaps + continuity_breaks
+#   HLS.repeat.mp4        the segments with segment 2 joined twice, then remuxed:
+#                         repeated_video
 #   DASH.gap.mp4          raw fragmented MP4 with fragment 2 missing:
 #                         timestamp_gaps + missing_fragments
 #   DASH.untimed-gap.mp4  the same without tfdt boxes: missing_fragments only
@@ -25,6 +27,8 @@ mkdir "$src/hls"
 (cd "$src/hls" && ff "${video[@]}" "${audio[@]}" -c:v libx264 -g 20 -c:a aac -shortest \
   -hls_time 2 -hls_list_size 0 -hls_segment_filename seg%d.ts index.m3u8)
 cat "$src"/hls/seg{0,1,3,4,5}.ts > "$out/HLS.gap.ts"
+cat "$src"/hls/seg{0,1,2,2,3,4,5}.ts > "$src/repeat.ts"
+ff -i "$src/repeat.ts" -map 0 -c copy -bsf:a aac_adtstoasc "$out/HLS.repeat.mp4"
 
 ff "${video[@]}" "${audio[@]}" -c:v libx264 -g 20 -keyint_min 20 -sc_threshold 0 -c:a aac \
   -shortest -movflags +dash -frag_duration 2000000 "$src/dash.mp4"

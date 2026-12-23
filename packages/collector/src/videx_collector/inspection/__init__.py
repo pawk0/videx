@@ -33,11 +33,12 @@ Extraction specification (docs/API.md section 12, first item), using ``ffprobe``
 The probe checks for detected issues (``videx_collector.detection.probe``) run with the
 inspection and are kept with it; one more ffprobe run reads the packets near the end of the
 file. When ffprobe refuses the file for its content, ``UnreadableFile`` carries what can still
-be said of it. ``scan_timeline`` runs the read checks for skipped segments
+be said of it. ``scan_timeline`` runs the read checks for skipped and repeated segments
 (``videx_collector.detection.read``): the fragment walk of an ISO BMFF file,
 and the timestamp-gap check, which lists every packet of the file (and for MPEG-TS reads the
-continuity breaks from the same run's debug log). They are not part of the
-inspection, since the packet listing reads the whole file and so runs only after a full read.
+continuity breaks from the same run's debug log), and finds video stored twice in the same
+listing. They are not part of the inspection, since the packet listing reads the whole file and
+so runs only after a full read.
 The same listing gives the video stream size (``Timeline.video_bytes``): the sum of the primary
 stream's packet sizes, as ffprobe hands them over, so without container overhead.
 

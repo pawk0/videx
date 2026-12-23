@@ -26,6 +26,7 @@ from videx_collector.detection.read import (
     Timeline,
     ZeroBlocks,
 )
+from videx_collector.detection.repeats import Repeats
 from videx_collector.hashing import hash_file
 from videx_collector.inspection import Inspection, ScanCancelled, UnreadableFile
 from videx_contracts.common import UNKNOWN_TECHNICAL, PrimaryVideo, TechnicalMetadata
@@ -130,12 +131,15 @@ def test_cache_keeps_zero_blocks_and_ffprobe_findings(tmp_path: Path) -> None:
             Fragments(True, True, True, 1, 1, 4096),
             Continuity(3, 4_100_000),
             912_345,
+            Repeats(1, 8_000_000, 4_000_000),
         ),
         READ_CHECKS_VERSION,
     )
     cache.store(path, entry)
     assert cache.lookup(path) == entry
-    unnumbered = dataclasses.replace(entry, timeline=Timeline(None, Fragments(fragmented=True)))
+    unnumbered = dataclasses.replace(
+        entry, timeline=Timeline(None, Fragments(fragmented=True), repeats=None)
+    )
     cache.store(path, unnumbered)
     assert cache.lookup(path) == unnumbered
     unscanned = CachedFile(hashed.fingerprint, hashed.snapshot, time.time_ns(), None, None, None)

@@ -219,6 +219,18 @@ def test_describe_uses_details() -> None:
     assert describe("audio_video_length_mismatch", {**ended}) == (
         "Video ends before 4:00, more than 1:00 before the audio, which ends at 5:00."
     )
+    assert describe(
+        "repeated_video", {"repeats": 1, "first_at_us": 24_000_000, "longest_us": 4_000_000}
+    ) == (
+        "4.0 s of video at 0:24 is in the file twice in a row: part of the download may have been "
+        "written twice."
+    )
+    assert describe(
+        "repeated_video", {"repeats": 2, "first_at_us": 24_000_000, "longest_us": 4_000_000}
+    ) == (
+        "2 pieces of video are in the file twice in a row, the first at 0:24, up to 4.0 s long: "
+        "parts of the download may have been written twice."
+    )
     # Missing details still give a sentence.
     for code in DETECTION_CODES:
         assert describe(code, {}).endswith(".")

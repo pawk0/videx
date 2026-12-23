@@ -8,14 +8,14 @@ tick (2 s on FAT/exFAT) could change the content without changing the snapshot.
 
 Entries also remember the detected issues found then (``videx_collector.detection``): the read
 checks' findings, which are the zero-block result of the read and the timeline checked after it
-(timestamp gaps, fragment numbers and MPEG-TS continuity, with the video stream size measured
-from the same packets), and the probe checks' findings with the inspection. Each group carries
-the version it was found under and is reused only under the current one:
-``probe_checks_version`` (``PROBE_CHECKS_VERSION``) for the probe checks, which run again with
-the inspection, and ``read_checks_version`` (``READ_CHECKS_VERSION``) for the read checks, which
-need a full read. A collection that reuses the fingerprint without reading the file updates the
-first but not the second, so the cache tells which files were last read under an older read
-version.
+(timestamp gaps, fragment numbers, MPEG-TS continuity and video stored twice, with the video
+stream size measured from the same packets), and the probe checks' findings with the
+inspection. Each group carries the version it was found under and is reused only under the
+current one: ``probe_checks_version`` (``PROBE_CHECKS_VERSION``) for the probe checks, which
+run again with the inspection, and ``read_checks_version`` (``READ_CHECKS_VERSION``) for the
+read checks, which need a full read. A collection that reuses the fingerprint without reading
+the file updates the first but not the second, so the cache tells which files were last read
+under an older read version.
 
 The cache never stops a collection: an unreadable or broken database is treated as empty, and
 a failed write is reported to the caller as ``CacheError``. It lives on this computer only and
@@ -30,6 +30,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from videx_collector.detection.read import Continuity, Fragments, Gaps, Timeline, ZeroBlocks
+from videx_collector.detection.repeats import Repeats
 from videx_collector.hashing import LocalSnapshot
 from videx_collector.inspection import INSPECTION_VERSION, Inspection
 from videx_contracts.common import Fingerprint, TechnicalMetadata
@@ -62,6 +63,7 @@ _ADDED_COLUMNS = {
     "continuity": "TEXT",
     "read_checks_version": "INTEGER",
     "video_stream_bytes": "INTEGER",
+    "repeats": "TEXT",
 }
 
 # The versions' names up to 0.19.0, from when one version covered every check; their values
@@ -164,7 +166,7 @@ class HashCache:
                     "SELECT size, mtime_ns, hash_algorithm, full_hash, hashed_at_ns,"
                     " inspection_version, technical, warnings, probe_checks_version, zero_blocks,"
                     " zero_first_offset, detections, gaps, fragments, continuity,"
-                    " read_checks_version, video_stream_bytes"
+                    " read_checks_version, video_stream_bytes, repeats"
                     " FROM files WHERE key = ?",
                     (cache_key(path, snapshot),),
                 ).fetchone()
@@ -183,7 +185,7 @@ class HashCache:
             counters,
         ) = row[8:15]
         current = probe_version == PROBE_CHECKS_VERSION  # The probe checks with the inspection.
-        full_read_version, video_bytes = row[15:17]
+        full_read_version, video_bytes, repeats = row[15:18]
         read = full_read_version == READ_CHECKS_VERSION  # The read checks of the last full read.
         if (size, mtime_ns) != (snapshot.size, snapshot.mtime_ns):
             return None
@@ -210,6 +212,7 @@ class HashCache:
                     None if fragment_walk is None else Fragments(**json.loads(fragment_walk)),
                     Continuity() if counters is None else Continuity(**json.loads(counters)),
                     video_bytes,
+                    None if repeats is None else Repeats(**json.loads(repeats)),
                 )
         except ValueError, TypeError:
             return None  # A damaged row is a miss; the next store replaces it.
@@ -229,8 +232,8 @@ class HashCache:
                     "INSERT OR REPLACE INTO files (key, size, mtime_ns, hash_algorithm,"
                     " full_hash, hashed_at_ns, inspection_version, technical, warnings,"
                     " probe_checks_version, zero_blocks, zero_first_offset, detections, gaps,"
-                    " fragments, continuity, read_checks_version, video_stream_bytes)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " fragments, continuity, repeats, read_checks_version, video_stream_bytes)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         cache_key(path, entry.snapshot),
                         entry.snapshot.size,
@@ -256,14 +259,15 @@ class HashCache:
             raise CacheError(str(exc)) from exc
 
 
-def _timeline_columns(timeline: Timeline | None) -> tuple[str | None, str | None, str | None]:
-    """The ``gaps``, ``fragments`` and ``continuity`` columns; a timeline with neither gaps nor
-    fragments reads back as None."""
+def _timeline_columns(timeline: Timeline | None) -> tuple[str | None, ...]:
+    """The ``gaps``, ``fragments``, ``continuity`` and ``repeats`` columns; a timeline with
+    neither gaps nor fragments reads back as None."""
     if timeline is None:
-        return None, None, None
-    gaps, fragments = timeline.gaps, timeline.fragments
+        return None, None, None, None
+    gaps, fragments, repeats = timeline.gaps, timeline.fragments, timeline.repeats
     return (
         None if gaps is None else json.dumps(asdict(gaps)),
         None if fragments is None else json.dumps(asdict(fragments)),
         json.dumps(asdict(timeline.continuity)),
+        None if repeats is None else json.dumps(asdict(repeats)),
     )

@@ -10,10 +10,10 @@ identify and save). The server part sends several prepared files per request, bu
 keeps its own command, so its outcome and any retry are its own.
 
 Preparing also runs the checks for detected issues (``videx_collector.detection``): the read
-checks, which are the zero-block check while hashing and the checks for skipped segments (the
-timeline) after it, and the probe checks with the inspection. A file whose fingerprint came
-from the cache was not read, so its read checks ran only if the cache remembers the
-zero-block check and the timeline from a read under the current read version.
+checks, which are the zero-block check while hashing and the checks for skipped and repeated
+segments (the timeline) after it, and the probe checks with the inspection. A file whose
+fingerprint came from the cache was not read, so its read checks ran only if the cache
+remembers the zero-block check and the timeline from a read under the current read version.
 """
 
 import dataclasses
@@ -419,7 +419,8 @@ def _scan_timeline(
     reading: _ReadProgress,
     cancelled: Callable[[], bool] | None,
 ) -> Timeline:
-    """The checks for skipped segments after a read, with a warning when they are incomplete."""
+    """The checks for skipped and repeated segments after a read, with a warning when they are
+    incomplete."""
     assert item.hashed is not None
     timeline = scan_timeline(
         item.path,
@@ -432,7 +433,7 @@ def _scan_timeline(
     )
     if not timeline.complete:
         item.warnings.append(
-            "Gaps left by skipped download segments could not be checked, so the detected "
+            "Skipped or repeated download segments could not be checked, so the detected "
             "issues of this file are incomplete."
         )
     return timeline
