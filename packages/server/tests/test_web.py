@@ -1025,7 +1025,7 @@ def test_compare_panel_marks_files_with_the_same_video_stream(client: TestClient
         panel = client.get(f"/videos/{video}").text.split('id="compare"', 1)[1]
         cells = re.findall(r"<th>Video stream</th>(.*?)</tr>", panel)[0]
         ids = [int(i) for i in re.findall(r'<th><a href="/files/(\d+)">', panel)]
-        texts = [re.sub(r"<[^>]+>", "", t) for t in re.findall(r"<td>(.*?)</td>", cells)]
+        texts = [re.sub(r"<[^>]+>", "", t) for t in re.findall(r"<td[^>]*>(.*?)</td>", cells)]
         return dict(zip(ids, texts, strict=True))
 
     video = api.mutate("POST", "/videos", name="Streams")["video_id"]
@@ -1037,14 +1037,34 @@ def test_compare_panel_marks_files_with_the_same_video_stream(client: TestClient
     unmeasured, unmeasured_too = add(video, 6, None), add(video, 7, None)
     sign_in(client)
     assert row(video) == {
-        kept: "2.0 KiB",  # Only unreviewed files are marked.
-        a: f"2.0 KiB = same as #{kept}, #{b}",
-        b: f"2.0 KiB = same as #{kept}, #{a}",
+        kept: "A 2.0 KiB",  # Only unreviewed files name the others.
+        a: f"A 2.0 KiB = same as #{kept}, #{b}",
+        b: f"A 2.0 KiB = same as #{kept}, #{a}",
         other_size: "2.0 KiB",
         other_codec: "2.0 KiB",
         unmeasured: "—",
         unmeasured_too: "—",
     }
+
+    # Each group has its own letter and colour, in the order the groups are shown.
+    groups = api.mutate("POST", "/videos", name="Groups")["video_id"]
+    c, d, e, f = (
+        add(groups, n, size) for n, size in ((8, 4096), (9, 3072), (10, 4096), (11, 3072))
+    )
+    assert row(groups) == {
+        c: f"A 4.0 KiB = same as #{e}",
+        d: f"B 3.0 KiB = same as #{f}",
+        e: f"A 4.0 KiB = same as #{c}",
+        f: f"B 3.0 KiB = same as #{d}",
+    }
+    page = client.get(f"/videos/{groups}").text
+    assert re.findall(r'<td class="stream stream-(\d)">', page) == ["0", "1", "0", "1"]
+
+    # Two accepted files with one stream are not a decision left to make, so are not marked.
+    decided = api.mutate("POST", "/videos", name="Decided")["video_id"]
+    g, h = add(decided, 12, 2048, "kept"), add(decided, 13, 2048, "kept")
+    new = add(decided, 14, 4096)
+    assert row(decided) == {g: "2.0 KiB", h: "2.0 KiB", new: "4.0 KiB"}
 
 
 def test_compare_panel_lists_unreviewed_files_best_first(client: TestClient, api: Api) -> None:
