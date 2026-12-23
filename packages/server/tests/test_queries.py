@@ -111,3 +111,17 @@ def test_full_hash_starts_with_matches_only_the_prefix(services: Services) -> No
     with services.database.read() as session:
         assert [f.id for f in reads.files_with_prefix(session, "ab")] == ids[:2]
         assert [f.id for f in reads.files_with_prefix(session, hashes[0])] == ids[:1]
+
+
+def test_picker_finds_a_hash_prefix_typed_in_any_case(services: Services) -> None:
+    with services.database.write() as session:
+        file = File(
+            assessment="kept", revision=1, hash_algorithm="blake3", full_hash="abcdef12" * 8
+        )
+        session.add(file)
+        session.flush()
+        expected = [f"#{file.id}"]
+    with services.database.read() as session:
+        for text in ("abcdef12", "ABCDEF12", " AbCdEf ", "[vx-v1-abcdef12]", "ABCDEF12" * 8):
+            assert [choice.value for choice in pick.files(session, text)] == expected, text
+        assert pick.files(session, "abcdef13") == []
