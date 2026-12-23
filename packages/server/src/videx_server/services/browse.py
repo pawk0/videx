@@ -5,9 +5,7 @@ for people browsing the catalog, where jumping back and seeing totals matter mor
 stability under concurrent edits.
 """
 
-import json
 import math
-from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -21,8 +19,6 @@ from sqlalchemy import (
     cast,
     exists,
     func,
-    literal,
-    null,
     or_,
     select,
 )
@@ -506,131 +502,28 @@ def video_file_order(session: Session, video_id: int, listing: Listing) -> list[
     return list(session.scalars(_ordered(stmt, listing, FILE_SORTS[listing.sort], File.id)))
 
 
-@dataclass(frozen=True, slots=True)
-class QueuePosition:
-    """Where an item sits in a review queue, for going through a list one by one.
-
-    ``index`` is 1-based and ``None`` when the item no longer needs review; ``total`` counts
-    the items that still do.
-    """
-
-    index: int | None
-    total: int
-    previous_id: int | None
-    next_id: int | None
+def unidentified_ids(
+    session: Session, filters: FileFilters, listing: Listing | None = None
+) -> list[int]:
+    """The unidentified files matching ``filters``, all pages, sorted when ``listing`` is given."""
+    stmt = filters.apply(select(File.id)).where(UNIDENTIFIED)
+    if listing is not None:
+        stmt = _ordered(stmt, listing, FILE_SORTS[listing.sort], File.id)
+    return list(session.scalars(stmt))
 
 
-def _position(rows: list[tuple[int, bool]], item_id: int) -> QueuePosition:
-    """The neighbours of ``item_id`` among ``rows`` of (id, still needs review), in order.
-
-    The item itself is kept in the rows even once it is done, so the items around it stay the
-    same after a decision and "next" still means the one that followed it.
-    """
-    ids = [i for i, pending in rows if pending]
-    at = next((n for n, (i, _) in enumerate(rows) if i == item_id), None)
-    if at is None:
-        return QueuePosition(None, len(ids), None, ids[0] if ids else None)
-    before = [i for i, pending in rows[:at] if pending]
-    after = [i for i, pending in rows[at + 1 :] if pending]
-    return QueuePosition(
-        index=len(before) + 1 if rows[at][1] else None,
-        total=len(ids),
-        previous_id=before[-1] if before else None,
-        next_id=after[0] if after else None,
-    )
-
-
-def unidentified_queue(
-    session: Session, file_id: int, listing: Listing, filters: FileFilters
-) -> QueuePosition:
-    """The neighbours of ``file_id`` in the unidentified list as sorted and filtered.
-
-    Takes the same filters as the list, so going through it one by one visits the files that
-    list showed. A file that no longer matches them, once assigned or assessed, stays in the
-    rows as done, so "next" is still the file that followed it.
-    """
-    matching = filters.apply(select(File.id)).where(UNIDENTIFIED).correlate(None)
-    pending = File.id.in_(matching)
-    stmt = select(File.id, pending).where(or_(pending, File.id == file_id))
-    ordered = session.execute(_ordered(stmt, listing, FILE_SORTS[listing.sort], File.id))
-    return _position([(i, p) for i, p in ordered], file_id)
-
-
-@dataclass(frozen=True, slots=True)
-class Anchor:
-    """The sort value a video had when the compare queue opened it.
-
-    Deciding on a video's files can change its own sort value (its easy-call score above all),
-    which would move it to another place in the queue while it is being reviewed: "next" would
-    no longer be the video that followed it in the list. The queue places the video by this
-    value instead, also once the queue has moved on, or a video left with files still to compare
-    could come up again later. It travels in the URL as JSON, which keeps numbers, text and null
-    apart.
-    """
-
-    value: float | int | str | None
-
-    def __str__(self) -> str:
-        return json.dumps(self.value)
-
-    @classmethod
-    def parse(cls, text: str | None) -> Anchor | None:
-        """Lenient parsing: anything but a finite number, a string or null is ignored."""
-        if not text:
-            return None
-        try:
-            return cls.of(json.loads(text))
-        except ValueError:
-            return None
-
-    @classmethod
-    def of(cls, value: object) -> Anchor | None:
-        """The anchor for a value read from JSON, or ``None`` when it cannot be a sort value."""
-        match value:
-            case None | str():
-                return cls(value)
-            case bool():
-                return None
-            case int() | float() if math.isfinite(value):
-                return cls(value)
-            case _:
-                return None
-
-
-def queue_anchor(session: Session, video_id: int, listing: Listing) -> Anchor:
-    """``video_id``'s current value of the column ``listing`` sorts by."""
-    column = VIDEO_SORTS[listing.sort]
-    return Anchor(session.scalar(select(column).select_from(Video).where(Video.id == video_id)))
-
-
-def compare_queue(
+def to_compare_ids(
     session: Session,
-    video_id: int,
-    listing: Listing,
     text: str | None = None,
     clip: str | None = None,
-    anchors: Mapping[int, Anchor] | None = None,
-) -> QueuePosition:
-    """The neighbours of ``video_id`` among videos with files to compare, sorted and filtered.
-
-    Takes the same filters as the video list it was opened from, so going through it one by
-    one visits the videos that list showed. Videos in ``anchors`` sort by the value there rather
-    than their current one.
-    """
-    stmt = _filter_clip(select(Video.id, _TO_COMPARE), text, clip).where(
-        or_(_TO_COMPARE, Video.id == video_id)
-    )
-    column = VIDEO_SORTS[listing.sort]
-    if anchors:
-        column = case(
-            *(
-                (Video.id == held_id, null() if anchor.value is None else literal(anchor.value))
-                for held_id, anchor in anchors.items()
-            ),
-            else_=column,
-        )
-    ordered = session.execute(_ordered(stmt, listing, column, Video.id))
-    return _position([(i, p) for i, p in ordered], video_id)
+    listing: Listing | None = None,
+) -> list[int]:
+    """The videos with files to compare that match the video list's search and clip filter, all
+    pages, sorted when ``listing`` is given."""
+    stmt = _filter_clip(select(Video.id), text, clip).where(_TO_COMPARE)
+    if listing is not None:
+        stmt = _ordered(stmt, listing, VIDEO_SORTS[listing.sort], Video.id)
+    return list(session.scalars(stmt))
 
 
 def browse_videos(

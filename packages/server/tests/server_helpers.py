@@ -1,5 +1,7 @@
 """Shared helpers for server tests (importable because tests/ is on pythonpath)."""
 
+import html
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -105,6 +107,23 @@ class Api:
         assert response.status_code == 200, response.text
         data: dict[str, Any] = response.json()
         return data
+
+
+def start_queue(client: TestClient, list_url: str, item_id: int | None = None) -> str:
+    """Go through a list one by one, from ``item_id`` or its first item: the page it opens."""
+    page = client.get(list_url).text
+    form = re.search(r'<form [^>]*id="start-queue".*?</form>', page, re.DOTALL)
+    assert form, page
+    fields = {
+        html.unescape(name): html.unescape(value)
+        for name, value in re.findall(r'name="([^"]+)" value="([^"]*)"', form.group())
+    }
+    if item_id is not None:
+        fields["start"] = str(item_id)
+    response = client.post("/queues", data=fields, follow_redirects=False)
+    assert response.status_code == 303, response.text
+    location: str = response.headers["location"]
+    return location
 
 
 def fingerprint(full_hash: str = HASH_A, size: int = 1000) -> dict[str, Any]:

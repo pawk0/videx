@@ -10,12 +10,21 @@ from fastapi.staticfiles import StaticFiles
 
 from videx_server.errors import ApiError
 from videx_server.web.requests import SignInRequired, see_other, services_of
-from videx_server.web.routes import actions, catalog, files, identify, origins, sign_in, videos
+from videx_server.web.routes import (
+    actions,
+    catalog,
+    files,
+    identify,
+    origins,
+    queues,
+    sign_in,
+    videos,
+)
 from videx_server.web.session import current_user
 from videx_server.web.templating import HERE, render
 
 router = APIRouter(include_in_schema=False)
-for part in (sign_in, catalog, videos, files, identify, origins, actions):
+for part in (sign_in, catalog, videos, files, identify, origins, actions, queues):
     router.include_router(part.router)
 
 

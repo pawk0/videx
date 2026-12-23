@@ -17,7 +17,6 @@ from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.web.forms import Form, field_error
 from videx_server.web.listings import (
-    UnidentifiedQueue,
     file_filter_params,
     file_filters,
     file_list_title,
@@ -25,6 +24,7 @@ from videx_server.web.listings import (
     listing_params,
 )
 from videx_server.web.matches import suggested_matches
+from videx_server.web.queues import UnidentifiedFiles, queue_param
 from videx_server.web.requests import (
     checked_form,
     local_path,
@@ -91,7 +91,9 @@ async def files_page(request: Request) -> Response:
             "checks_filters": browse.CHECKS_FILTERS,
             "listing": listing,
             "params": listing_params(listing, filter_params),
-            "queue": UnidentifiedQueue(listing, filters).params if filters.queues else None,
+            "start_queue": UnidentifiedFiles(listing, filters).start_fields
+            if filters.queues
+            else None,
             **context,
         },
     )
@@ -128,11 +130,11 @@ async def file_create(request: Request) -> Response:
 @router.get("/files/{file_id}")
 async def file_page(request: Request, file_id: int) -> Response:
     user = await run_in_threadpool(require_user, request)
-    queue = UnidentifiedQueue.parse(request.query_params.get)
     done_id = int_param(request.query_params.get("done"))
 
     def load(session: Session) -> dict[str, object]:
         file = q.get_file(session, file_id)
+        queue = queue_param(session, request.query_params.get, UnidentifiedFiles)
         done = None if done_id is None else session.get(File, done_id)
         detail = s.file_detail(session, file)
         parents = [
@@ -155,8 +157,7 @@ async def file_page(request: Request, file_id: int) -> Response:
                 new_video_name = titles.suggested_title(names[0])
                 plain_video_name = titles.plain_title(names[0])
         return {
-            "queue": None if queue is None else queue.params,
-            "queue_list_url": None if queue is None else queue.list_url,
+            "queue": queue,
             "position": None if queue is None else queue.position(session, file_id),
             # The note for a file just assigned from the queue, while it is still assigned.
             "done": None

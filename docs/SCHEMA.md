@@ -1,6 +1,6 @@
 # Videx — database schema
 
-Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, the video stream size by `0007`, the `unreadable` code by `0008`, the `repeated_video` code by `0009`, and the `full_hash` index by `0010`.
+Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, the video stream size by `0007`, the `unreadable` code by `0008`, the `repeated_video` code by `0009`, the `full_hash` index by `0010`, and saved review queues by `0011`.
 
 Last updated: 2026-12-23
 
@@ -228,7 +228,7 @@ Require different nonempty names. Index `(file_id, completed_at, event_id)` for 
 
 Restoration is another successful rename event. There is no prepared-rename table or persistent collector queue.
 
-## 5. Retry receipts
+## 5. Operational records
 
 ### `operation_receipts`
 
@@ -242,6 +242,20 @@ Restoration is another successful rename event. There is no prepared-rename tabl
 Which commands get a receipt, when it is looked up, and what a replay returns are defined in the [API contracts](API.md#3-mutation-acknowledgments-retries-and-revisions). In the database, the receipt is created in the same transaction as the successful mutation, so none remains after rollback, and concurrent retries serialize through the write transaction and PK uniqueness.
 
 Receipts are operational deduplication records, kept indefinitely, not an encounter log or general audit trail: store neither raw request bodies nor per-encounter timestamps. No foreign keys from historical result JSON: deleting a record must not permit an old retry to recreate it.
+
+### `review_queues`
+
+[Saved queues](DESIGN.md#catalog-views) of the browser catalog, for going through a list one by one.
+
+| Column | Type | Meaning / constraint |
+|---|---|---|
+| `id` | integer PK | Queue number, never reused, so an old address cannot open another queue |
+| `kind` | text | `unidentified` (files) or `compare` (videos), enforced by CHECK |
+| `list_query` | text | The list's search, filters and sort, as its page's query string |
+| `item_ids_json` | text | JSON array of file or video numbers, in the list's order |
+| `created_at` | timestamp | When the queue was started |
+
+A queue is written once and always read whole, so its items are one JSON value rather than rows. They are not foreign keys: the numbers of deleted records are never reused, so a deleted item simply no longer matches the list. Starting a queue deletes all but the latest 200. Queues are working state, not catalog data: no receipts, no revisions, and nothing lost when they are deleted.
 
 ## 6. Enforcement and transaction boundaries
 

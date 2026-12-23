@@ -5,7 +5,6 @@ import uuid
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,6 +17,7 @@ from server_helpers import (
     Clock,
     fingerprint,
     make_settings,
+    start_queue,
     technical,
 )
 from videx_server.app import build_services, create_app
@@ -407,17 +407,23 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     csrf = sign_in(client)
 
     listing = client.get("/files?video=unidentified&q=clip").text
-    assert f'href="/files/{a}?queue=unidentified&amp;q=clip"' in listing
     assert "Review one by one" in listing
+    # A click on a file's number starts the queue at that file (catalog.js).
+    assert f'<a href="/files/{b}" data-start-queue="{b}" hx-boost="false">' in listing
+    assert "data-start-queue" not in client.get("/files").text
     assert "Review one by one" not in client.get("/files").text
 
-    page = client.get(f"/files/{b}?queue=unidentified&q=clip").text
+    assert start_queue(client, "/files?video=unidentified&q=clip") == f"/files/{a}?queue=1"
+    opened = start_queue(client, "/files?video=unidentified&q=clip", b)
+    assert opened == f"/files/{b}?queue=2"
+    page = client.get(opened).text
     assert "Unidentified · 4 left" in page
+    assert 'href="/files?video=unidentified&amp;q=clip">Back to list' in page
     assert '<code class="wrap">clip b.mkv</code>' in page  # The filename sits under the title.
     assert 'class="inline new-video"' in page
-    assert f'href="/files/{a}?queue=unidentified&amp;q=clip">' in page  # Prev
-    assert f'href="/files/{c}?queue=unidentified&amp;q=clip">' in page  # Skip
-    plain = client.get(f"/files/{b}").text  # Without the queue parameters: no bar.
+    assert f'href="/files/{a}?queue=2">' in page  # Prev
+    assert f'href="/files/{c}?queue=2">Skip' in page
+    plain = client.get(f"/files/{b}").text  # Without the queue's number: no bar.
     assert 'class="queue' not in plain
 
     def post(path: str, file_id: int, **data: str) -> str:
@@ -430,18 +436,16 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
         assert response.status_code == 303, response.text
         return response.headers["location"]
 
-    queue = {"queue": "unidentified", "q": "clip"}
+    queue = {"queue": "2"}
     after = post(f"/files/{b}/assign", b, video_id=str(video), **queue)
-    assert after == f"/files/{c}?queue=unidentified&q=clip&done={b}"
+    assert after == f"/files/{c}?queue=2&done={b}"
     page = client.get(after).text
     assert "Unidentified · 3 left" in page  # b dropped out; c took its place.
     assert f"#{b}</a> assigned to" in page
-    assert f'value="/files/{b}?queue=unidentified&amp;q=clip"' in page  # Undo returns to b.
+    assert f'value="/files/{b}?queue=2"' in page  # Undo returns to b.
 
-    undone = post(
-        f"/videos/{video}/files/{b}/unassign", b, back=f"/files/{b}?queue=unidentified&q=clip"
-    )
-    assert undone == f"/files/{b}?queue=unidentified&q=clip"
+    undone = post(f"/videos/{video}/files/{b}/unassign", b, back=f"/files/{b}?queue=2")
+    assert undone == f"/files/{b}?queue=2"
     assert api.file(b)["video_id"] is None
     # An off-site back address falls back to the video page.
     post(f"/files/{b}/assign", b, video_id=str(video))
@@ -450,14 +454,16 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     )
 
     # The queue follows the list's sort order.
-    descending = client.get(f"/files/{c}?queue=unidentified&q=clip&dir=desc").text
-    assert f'href="/files/{b}?queue=unidentified&amp;q=clip&amp;dir=desc">' in descending  # Skip
+    descending = client.get(
+        start_queue(client, "/files?video=unidentified&q=clip&dir=desc", c)
+    ).text
+    assert f'href="/files/{b}?queue=3">Skip' in descending
 
     # Creating a video moves on too; the last file stays put and says so.
     after = post(f"/files/{c}/assign-new", c, name="New one", **queue)
-    assert after == f"/files/{d}?queue=unidentified&q=clip&done={c}"
+    assert after == f"/files/{d}?queue=2&done={c}"
     last = post(f"/files/{d}/assign", d, video_id=str(video), **queue)
-    assert last == f"/files/{d}?queue=unidentified&q=clip&done={d}"
+    assert last == f"/files/{d}?queue=2&done={d}"
     assert "End of the list" in client.get(last).text
     # Without the queue, assigning stays on the file as before.
     assert post(f"/files/{a}/assign", a, video_id=str(video)) == f"/files/{a}"
@@ -478,9 +484,9 @@ def test_rejected_files_do_not_wait_to_be_identified(client: TestClient, api: Ap
     assert f'href="/files/{junk}' not in listing
     assert "1 rejected file without a video is left out" in listing
     assert "rejected file" not in client.get("/files").text  # Only the unidentified list says so.
-    page = client.get(f"/files/{a}?queue=unidentified").text
+    page = client.get(start_queue(client, "/files?video=unidentified")).text
     assert "Unidentified · 2 left" in page
-    assert f'href="/files/{b}?queue=unidentified">Skip' in page  # Past the rejected file.
+    assert f'href="/files/{b}?queue=1">Skip' in page  # Past the rejected file.
 
     # Rejecting a file from the queue keeps the queue; the file drops out of it.
     response = client.post(
@@ -490,15 +496,15 @@ def test_rejected_files_do_not_wait_to_be_identified(client: TestClient, api: Ap
             "operation_id": str(uuid.uuid4()),
             "expected_revision": str(api.file(b)["revision"]),
             "assessment": "rejected",
-            "back": f"/files/{b}?queue=unidentified",
+            "back": f"/files/{b}?queue=1",
         },
         follow_redirects=False,
     )
     assert response.status_code == 303, response.text
     page = client.get(response.headers["location"]).text
     assert "Unidentified · 1 left" in page
-    assert f'href="/files/{a}?queue=unidentified">' in page  # Prev
-    assert f'value="/files/{b}?queue=unidentified"' in page  # The form keeps the queue.
+    assert f'href="/files/{a}?queue=1">' in page  # Prev
+    assert f'value="/files/{b}?queue=1"' in page  # The form keeps the queue.
 
 
 def test_unidentified_queue_keeps_every_filter(client: TestClient, api: Api) -> None:
@@ -514,20 +520,17 @@ def test_unidentified_queue_keeps_every_filter(client: TestClient, api: Api) -> 
     last = unidentified(4, fingerprint=fingerprint(f"{4:064x}"))
     csrf = sign_in(client)
 
-    listing = client.get("/files?video=unidentified&assessment=unreviewed").text
-    queue = "queue=unidentified&amp;queue_assessment=unreviewed"
-    assert f'href="/files/{first}?{queue}">' in listing  # Review one by one
-    page = client.get(f"/files/{first}?queue=unidentified&queue_assessment=unreviewed").text
+    listing = "/files?video=unidentified&assessment=unreviewed"
+    opened = start_queue(client, listing)
+    assert opened == f"/files/{first}?queue=1"
+    page = client.get(opened).text
     assert "Unidentified · 3 left" in page  # Not the kept one.
-    assert f'href="/files/{provisional}?{queue}">Skip' in page
+    assert f'href="/files/{provisional}?queue=1">Skip' in page
     assert 'href="/files?video=unidentified&amp;assessment=unreviewed">Back to list' in page
-    page = client.get(
-        f"/files/{first}?queue=unidentified&queue_assessment=unreviewed&fingerprint=complete"
-    ).text
+    page = client.get(start_queue(client, listing + "&fingerprint=complete")).text
     assert "Unidentified · 2 left" in page  # Nor the provisional one.
 
-    # "Assign & keep" posts an assessment of its own beside the queue's fields; the queue keeps
-    # its filter, and the decision does not change it.
+    # The queue's filter and the assessment that "Assign & keep" posts do not mix.
     response = client.post(
         f"/files/{first}/assign-decide",
         data={
@@ -536,18 +539,13 @@ def test_unidentified_queue_keeps_every_filter(client: TestClient, api: Api) -> 
             "expected_revision": str(api.file(first)["revision"]),
             "video_id": str(video),
             "assessment": "kept",
-            "queue": "unidentified",
-            "queue_assessment": "unreviewed",
-            "fingerprint": "complete",
+            "queue": "2",
         },
         follow_redirects=False,
     )
     assert response.status_code == 303, response.text
     assert api.file(first)["assessment"] == "kept"
-    assert response.headers["location"] == (
-        f"/files/{last}?queue=unidentified&queue_assessment=unreviewed&fingerprint=complete"
-        f"&done={first}"
-    )
+    assert response.headers["location"] == f"/files/{last}?queue=2&done={first}"
 
 
 def _reviewable_video(api: Api, name: str, *assessments: str) -> tuple[int, list[int]]:
@@ -577,7 +575,7 @@ def test_identifying_keeps_and_rejects_beside_unreviewed_files(
     )
     csrf = sign_in(client)
 
-    page = client.get(f"/files/{loose}?queue=unidentified").text
+    page = client.get(start_queue(client, "/files?video=unidentified")).text
     assert f'action="/files/{loose}/assign-decide"' in page
     assert "Assign &amp; keep, reject the others" in page
     assert f'name="reject" value="{first}:1"' in page
@@ -605,9 +603,9 @@ def test_identifying_keeps_and_rejects_beside_unreviewed_files(
     assert decide(loose, assessment="rejected", reject=[f"{first}:1"]).status_code == 422
 
     revisions = [f"{f}:{api.file(f)['revision']}" for f in (first, second)]
-    kept = decide(loose, assessment="kept", reject=revisions, queue="unidentified")
+    kept = decide(loose, assessment="kept", reject=revisions, queue="1")
     assert kept.status_code == 303, kept.text
-    assert kept.headers["location"] == f"/files/{later}?queue=unidentified&done={loose}"
+    assert kept.headers["location"] == f"/files/{later}?queue=1&done={loose}"
     assert (api.file(loose)["video_id"], api.file(loose)["assessment"]) == (video, "kept")
     assert [api.file(f)["assessment"] for f in (first, second)] == ["rejected", "rejected"]
     note = client.get(kept.headers["location"]).text
@@ -630,7 +628,7 @@ def test_identifying_replaces_an_accepted_file_through_the_preview(
     )
     csrf = sign_in(client)
 
-    page = client.get(f"/files/{loose}?queue=unidentified").text
+    page = client.get(start_queue(client, "/files?video=unidentified")).text
     assert f'name="old_file_id" value="{old}"' in page
     assert f"Assign &amp; keep, reject #{old}…" in page
     assert "reject the others" not in page
@@ -642,7 +640,7 @@ def test_identifying_replaces_an_accepted_file_through_the_preview(
             "expected_revision": str(api.file(file_id)["revision"]),
             "video_id": str(video),
             "old_file_id": str(old),
-            "queue": "unidentified",
+            "queue": "1",
         }
         return client.post(f"/files/{file_id}/assign-replace", data=body, follow_redirects=False)
 
@@ -652,9 +650,9 @@ def test_identifying_replaces_an_accepted_file_through_the_preview(
     assert "Review: replace" in preview.text
     assert (api.file(loose)["video_id"], api.file(loose)["assessment"]) == (video, "unreviewed")
     assert api.file(old)["assessment"] == "kept"
-    back = f"/files/{later}?queue=unidentified&amp;done={loose}"
+    back = f"/files/{later}?queue=1&amp;done={loose}"
     assert f'name="back" value="{back}"' in preview.text  # After confirming: the next file.
-    assert f'<a href="/files/{loose}?queue=unidentified">Cancel</a>' in preview.text
+    assert f'<a href="/files/{loose}?queue=1">Cancel</a>' in preview.text
 
     token = re.search(r'name="preview_token" value="([^"]+)"', preview.text)
     assert token, preview.text
@@ -669,7 +667,7 @@ def test_identifying_replaces_an_accepted_file_through_the_preview(
         follow_redirects=False,
     )
     assert committed.status_code == 303, committed.text
-    assert committed.headers["location"] == f"/files/{later}?queue=unidentified&done={loose}"
+    assert committed.headers["location"] == f"/files/{later}?queue=1&done={loose}"
     assert api.file(loose)["assessment"] == "kept"
     assert api.file(old)["assessment"] == "rejected"
 
@@ -1118,14 +1116,15 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
 
     listing = client.get("/videos?files=to_compare").text
     assert "Compare one by one" in listing
-    assert f'href="/videos/{a}?queue=compare"' in listing
     assert "Compare one by one" not in client.get("/videos").text
 
-    page = client.get(f"/videos/{a}?queue=compare").text
+    opened = start_queue(client, "/videos?files=to_compare")
+    assert opened == f"/videos/{a}?queue=1"
+    page = client.get(opened).text
     assert "Files to compare · 2 left" in page
-    assert f'href="/videos/{b}?queue=compare">Skip' in page
-    advance = f"/videos/{a}?queue=compare&advance=1"
-    assert f'value="/videos/{a}?queue=compare&amp;advance=1"' in page
+    assert f'href="/videos/{b}?queue=1">Skip' in page
+    advance = f"/videos/{a}?queue=1&advance=1"
+    assert f'value="/videos/{a}?queue=1&amp;advance=1"' in page
     assert 'class="queue' not in client.get(f"/videos/{a}").text
 
     def reject(file_id: int, back: str) -> str:
@@ -1153,13 +1152,13 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     reject(a_other, advance)
     moved = client.get(advance, follow_redirects=False)
     assert moved.status_code == 303
-    assert moved.headers["location"] == f"/videos/{b}?queue=compare&done={a}"
+    assert moved.headers["location"] == f"/videos/{b}?queue=1&done={a}"
     page = client.get(moved.headers["location"]).text
     assert "Files to compare · 1 left" in page
     assert "has no files left to compare" in page
 
     # Keeping b's new file through the replace preview finishes the queue.
-    back = f"/videos/{b}?queue=compare&advance=1"
+    back = f"/videos/{b}?queue=1&advance=1"
     preview = client.post(
         "/actions/preview",
         data={
@@ -1221,26 +1220,21 @@ def test_compare_queue_keeps_the_list_filters(client: TestClient, api: Api) -> N
         _compare_file(api, video, 2 * n + 2)
     sign_in(client)
 
-    queue = "queue=compare&amp;clip=not_clip"
-    listing = client.get("/videos?files=to_compare&clip=not_clip").text
-    assert f'href="/videos/{full}?{queue}"' in listing
-    assert f"/videos/{clip}?" not in listing
-
-    page = client.get(f"/videos/{full}?queue=compare&clip=not_clip").text
+    opened = start_queue(client, "/videos?files=to_compare&clip=not_clip")
+    assert opened == f"/videos/{full}?queue=1"
+    page = client.get(opened).text
     assert "Files to compare · 2 left" in page
-    assert f'href="/videos/{other}?{queue}">Skip' in page
+    assert f'href="/videos/{other}?queue=1">Skip' in page
     assert 'href="/videos?clip=not_clip&amp;files=to_compare">Back to list' in page
-    # Decisions come back to the same filtered queue.
-    assert f'value="/videos/{full}?{queue}&amp;advance=1"' in page
     # The last video of the filtered list ends the queue, though the clip still waits.
-    last = client.get(f"/videos/{other}?queue=compare&clip=not_clip").text
+    last = client.get(f"/videos/{other}?queue=1").text
     assert "End of the list" in last
 
-    clips = client.get(f"/videos/{clip}?queue=compare&clip=without_source").text
+    clips = client.get(start_queue(client, "/videos?files=to_compare&clip=without_source")).text
     assert "Files to compare · 1 left" in clips
     assert "Back to list" in clips and "clip=without_source" in clips
     # An unknown clip filter is ignored rather than matching nothing.
-    assert "· 3 left" in client.get(f"/videos/{clip}?queue=compare&clip=x").text
+    assert "· 3 left" in client.get(start_queue(client, "/videos?files=to_compare&clip=x")).text
 
 
 def test_compare_list_ranks_easy_calls_first(client: TestClient, api: Api) -> None:
@@ -1298,10 +1292,9 @@ def test_compare_list_ranks_easy_calls_first(client: TestClient, api: Api) -> No
     assert order[:4] == [sharper, big, fresh, close]
     assert set(order[4:]) == {trade, codecs, same}
     # Going one by one follows the ranking.
-    queue = "queue=compare&amp;sort=gap&amp;dir=desc"
-    assert f'href="/videos/{sharper}?{queue}"' in ranked
-    page = client.get(f"/videos/{sharper}?queue=compare&sort=gap&dir=desc").text
-    assert f'href="/videos/{big}?{queue}">Skip' in page
+    opened = start_queue(client, "/videos?files=to_compare&sort=gap&dir=desc")
+    assert opened == f"/videos/{sharper}?queue=1"
+    assert f'href="/videos/{big}?queue=1">Skip' in client.get(opened).text
 
 
 def test_compare_list_shows_and_sorts_what_is_left_to_decide(client: TestClient, api: Api) -> None:
@@ -1351,10 +1344,9 @@ def test_compare_list_shows_and_sorts_what_is_left_to_decide(client: TestClient,
     assert order("sort=unreviewed_size&dir=desc") == [pair, many, unknown]
     assert order("sort=unreviewed_size") == [many, pair, unknown]
     # Going one by one follows the sort.
-    page = client.get(f"/videos/{pair}?queue=compare&sort=unreviewed_size&dir=desc").text
-    assert f'href="/videos/{many}?queue=compare&amp;sort=unreviewed_size&amp;dir=desc">Skip' in (
-        page
-    )
+    opened = start_queue(client, "/videos?files=to_compare&sort=unreviewed_size&dir=desc")
+    assert opened == f"/videos/{pair}?queue=1"
+    assert f'href="/videos/{many}?queue=1">Skip' in client.get(opened).text
 
 
 def test_compare_list_counts_files_with_the_same_video_stream(client: TestClient, api: Api) -> None:
@@ -1436,146 +1428,8 @@ def test_compare_list_counts_files_with_the_same_video_stream(client: TestClient
     assert set(order("sort=same_stream&dir=desc")[-4:]) == blank
     assert set(order("sort=same_stream")[-4:]) == blank
     # Going one by one follows the sort.
-    page = client.get(f"/videos/{pair}?queue=compare&sort=same_stream&dir=desc").text
-    assert "queue=compare&amp;sort=same_stream&amp;dir=desc" in page
-
-
-def test_compare_queue_keeps_its_order_as_decisions_change_the_easy_call(
-    client: TestClient, api: Api
-) -> None:
-    def video(name: str) -> int:
-        return api.mutate("POST", "/videos", name=name)["video_id"]
-
-    first, second, third = video("First"), video("Second"), video("Third")
-    _compare_file(api, first, 1, "kept", bitrate=8_000_000)
-    worst = _compare_file(api, first, 2, bitrate=2_000_000)  # x4.0
-    close = _compare_file(api, first, 3, bitrate=7_000_000)  # Then x1.1 once the worst goes.
-    _compare_file(api, second, 4, "kept", bitrate=6_000_000)
-    _compare_file(api, second, 5, bitrate=2_000_000)  # x3.0
-    _compare_file(api, third, 6, "kept", bitrate=4_000_000)
-    _compare_file(api, third, 7, bitrate=2_000_000)  # x2.0
-    csrf = sign_in(client)
-    queue = "queue=compare&sort=gap&dir=desc"
-
-    def back_of(page: str) -> str:
-        found = re.search(r'name="back" value="([^"]+)"', page)
-        assert found, page
-        return html.unescape(found.group(1))
-
-    def reject(file_id: int, back: str) -> None:
-        response = client.post(
-            f"/files/{file_id}/assessment",
-            data={
-                "csrf_token": csrf,
-                "operation_id": str(uuid.uuid4()),
-                "expected_revision": str(api.file(file_id)["revision"]),
-                "assessment": "rejected",
-                "back": back,
-            },
-            follow_redirects=False,
-        )
-        assert response.status_code == 303, response.text
-
-    # Decisions come back with the score the video had when the queue opened it.
-    back = back_of(client.get(f"/videos/{first}?{queue}").text)
-    assert back == f"/videos/{first}?{queue}&advance=1&at=4.0"
-
-    # Rejecting the worst file drops the score below the others', but the video keeps its
-    # place: the next one is still the second, not the third as before it.
-    reject(worst, back)
-    page = client.get(back, follow_redirects=False)
-    assert page.status_code == 200
-    skip = f"/videos/{second}?{queue}&held=" + quote_plus(f"[[{first},4.0]]")
-    assert f'href="{html.escape(skip)}">Skip' in page.text
-    assert "Prev" in page.text and "Prev</a>" not in page.text
-    assert back_of(page.text) == back
-
-    # Done, with no score left (which sorts last): on to the second all the same.
-    reject(close, back)
-    moved = client.get(back, follow_redirects=False)
-    assert moved.status_code == 303
-    assert moved.headers["location"] == f"/videos/{second}?{queue}&done={first}"
-    # Without an anchor the video sorts by its live score, and an invalid one is ignored.
-    for live in (f"/videos/{first}?{queue}", f"/videos/{first}?{queue}&at=nope"):
-        assert "End of the list" in client.get(live).text
-
-
-def test_compare_queue_does_not_return_to_a_video_skipped_after_a_decision(
-    client: TestClient, api: Api
-) -> None:
-    """Rejecting one of two files with the same stream drops the video's count to nothing, which
-    sorts last: skipped with files still to compare, it must not come up again at the end."""
-    number = iter(range(1, 100))
-
-    def video(name: str, *streams: int) -> tuple[int, list[int]]:
-        video_id = api.mutate("POST", "/videos", name=name)["video_id"]
-        ids = []
-        for size in streams:
-            n = next(number)
-            result = api.mutate(
-                "POST",
-                "/files",
-                fingerprint=fingerprint(f"{n:064x}", 1000 * n),
-                technical={**technical(), "video_stream_bytes": size},
-                filenames=[f"f{n}.mkv"],
-                video_id=video_id,
-            )
-            ids.append(result["file_id"])
-        return video_id, ids
-
-    plain, _ = video("Plain", 1, 2)
-    second, second_files = video("Second", 500, 500, 10, 11, 12)
-    first, first_files = video("First", 700, 700, 20, 21, 22)
-    csrf = sign_in(client)
-    queue = "queue=compare&sort=same_stream&dir=desc"
-
-    def link(page: str, label: str) -> str:
-        found = re.search(rf'<a href="([^"]+)">(?:. )?{label}', page)
-        assert found, page
-        return html.unescape(found.group(1))
-
-    def reject(file_id: int, page: str) -> str:
-        """Reject on ``page``; the page it comes back to."""
-        back = re.search(r'name="back" value="([^"]+)"', page)
-        assert back, page
-        response = client.post(
-            f"/files/{file_id}/assessment",
-            data={
-                "csrf_token": csrf,
-                "operation_id": str(uuid.uuid4()),
-                "expected_revision": str(api.file(file_id)["revision"]),
-                "assessment": "rejected",
-                "back": html.unescape(back.group(1)),
-            },
-        )
-        assert response.status_code == 200, response.text
-        return response.text
-
-    page = client.get(f"/videos/{first}?{queue}").text
-    page = reject(first_files[0], page)
-    to_second = link(page, "Skip")
-    assert to_second.startswith(f"/videos/{second}?")
-    page = reject(second_files[0], client.get(to_second).text)
-
-    # On to the video that followed in the list, not back to the first; then the list ends.
-    to_plain = link(page, "Skip")
-    assert to_plain.startswith(f"/videos/{plain}?")
-    last = client.get(to_plain).text
-    assert "End of the list" in last and "3 left" in last
-    # Back the way we came, and on again; a decision there does not move the video either.
-    page = client.get(link(last, "Prev")).text
-    assert f"v{second}</span> Second" in page
-    page = client.get(link(page, "Prev")).text
-    assert f"v{first}</span> First" in page and "Prev</a>" not in page
-    page = reject(first_files[2], page)
-    assert link(page, "Skip").startswith(f"/videos/{second}?")
-    # The list itself, and a queue started from it, go by the current values.
-    assert link(page, "Back to list") == "/videos?sort=same_stream&dir=desc&files=to_compare"
-
-    # An invalid parameter is ignored.
-    for held in ("nope", "3", "[1,[2],[3,[]],[true,1]]", '[["1",2]]'):
-        url = f"/videos/{plain}?{queue}&held={quote_plus(held)}"
-        assert client.get(url).status_code == 200
+    opened = start_queue(client, "/videos?files=to_compare&sort=same_stream&dir=desc")
+    assert opened == f"/videos/{pair}?queue=1"
 
 
 def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -> None:
@@ -1590,7 +1444,9 @@ def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -
     assert page.index("<h2>Files</h2>") < page.index('id="compare"')
     assert "<summary>All files" not in page
 
-    queued = client.get(f"/videos/{video}?queue=compare").text
+    opened = start_queue(client, "/videos?files=to_compare")
+    assert opened == f"/videos/{video}?queue=1"
+    queued = client.get(opened).text
     assert "<h2>Files</h2>" not in queued
     compare_at = queued.index('id="compare"')
     assert compare_at < queued.index("<summary>All files (3)</summary>")
@@ -1603,7 +1459,7 @@ def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -
     assert "danger" not in decide
     # Once nothing is left to compare, the page is laid out as usual.
     nothing = api.mutate("POST", "/videos", name="Empty")["video_id"]
-    assert "<h2>Files</h2>" in client.get(f"/videos/{nothing}?queue=compare").text
+    assert "<h2>Files</h2>" in client.get(f"/videos/{nothing}?queue=1").text
 
 
 def test_a_browser_form_and_the_api_share_one_receipt(client: TestClient, api: Api) -> None:
@@ -1626,7 +1482,7 @@ def test_a_browser_form_and_the_api_share_one_receipt(client: TestClient, api: A
 
 @pytest.mark.parametrize(
     "value",
-    ["/files", "/videos/3?queue=compare&advance=1", "/files?q=a%2Fb#compare"],
+    ["/files", "/videos/3?queue=1&advance=1", "/files?q=a%2Fb#compare"],
 )
 def test_local_path_keeps_paths_on_this_site(value: str) -> None:
     assert local_path(value, "/default") == value
@@ -1694,7 +1550,7 @@ def test_sorting_files_keeps_the_compare_queue(client: TestClient, api: Api) -> 
     _compare_file(api, video, 2)
     sign_in(client)
     path = f"/videos/{video}"
-    page = client.get(f"{path}?queue=compare&sort=gap&dir=desc").text
+    page = client.get(start_queue(client, "/videos?files=to_compare&sort=gap&dir=desc")).text
     closed, opened = (
         f'<details class="panel"{state}>\n  <summary>All files' for state in ("", " open")
     )
@@ -1702,8 +1558,7 @@ def test_sorting_files_keeps_the_compare_queue(client: TestClient, api: Api) -> 
     match = re.search(r'href="([^"]*files_sort=size[^"]*)"', page)
     assert match
     link = html.unescape(match.group(1))
-    assert link.startswith(f"{path}?queue=compare&sort=gap&dir=desc&at=")
-    assert link.endswith("&files_sort=size#files")
+    assert link == f"{path}?queue=1&files_sort=size#files"
     # The table folds away in the queue; sorting it leaves it open, and the queue carries on.
     page = client.get(link.removesuffix("#files")).text
     assert opened in page

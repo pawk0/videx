@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, issue_list, origin_warnings, picker, sort_th with context %}
+{% from "macros.html" import hidden, issue_list, origin_warnings, picker, queue_nav, sort_th with context %}
 {% block title %}v{{ video.id }} {{ video.name }}{% endblock %}
 {% block content %}
 <h1><span class="muted">v{{ video.id }}</span> {{ video.name }}</h1>
@@ -11,25 +11,18 @@
 {% if video.notes %}<p class="notes">{{ video.notes }}</p>{% endif %}
 
 {% if position %}
-<nav class="queue panel" aria-label="Videos with files to compare, one by one">
-  <strong>Files to compare · {{ position.total }} left</strong>
-  {% if position.previous_id %}<a href="{{ query_url('/videos/' ~ position.previous_id, leaving) }}">‹ Prev</a>{% else %}<span class="muted">‹ Prev</span>{% endif %}
-  {% if position.next_id %}<a href="{{ query_url('/videos/' ~ position.next_id, leaving) }}">{{ "Skip" if position.index else "Next" }} ›</a>
-  {% elif position.total %}<span class="muted">End of the list</span>
-  {% else %}<span>No more videos to compare</span>{% endif %}
-  <a href="{{ query_url('/videos', queue, queue=none, held=none, files='to_compare') }}">Back to list</a>
-</nav>
+{{ queue_nav(queue, position, "Videos with files to compare", "Files to compare", "No more videos to compare") }}
 {% endif %}
 {% if done %}
 <div class="note">
-  ✓ <a href="{{ query_url('/videos/' ~ done.id, queue or {}) }}">v{{ done.id }} {{ done.name }}</a> has no files left to compare.
+  ✓ <a href="{{ queue.item_url(done.id) if queue else '/videos/' ~ done.id }}">v{{ done.id }} {{ done.name }}</a> has no files left to compare.
 </div>
 {% endif %}
 
 {# In the compare queue the Compare panel leads: it already shows the files to decide on, so
    the full file table and the rest of the video fold away below it. #}
 {% set focused = queue and compare %}
-{% set files_params = dict(queue or {}, at=anchor and anchor | string) %}
+{% set files_params = queue.params if queue else {} %}
 {% set files_table %}
 <table id="files">
   <thead><tr>{% for key, label in [("id", "File"), ("assessment", "Assessment"), ("resolution", "Resolution"), ("bitrate", "Bitrate"), ("codec", "Codec"), ("duration", "Duration"), ("size", "Size")] %}{{ sort_th("/videos/" ~ video.id, files_params, listing, key, label, prefix="files_", fragment="#files") }}{% endfor %}<th>Flaws</th><th></th></tr></thead>
@@ -58,7 +51,7 @@
 
 {% set compare_panel %}
 {% if compare %}
-{% set decided = query_url('/videos/' ~ video.id, queue, advance=1, at=anchor and anchor | string) if queue else '/videos/' ~ video.id ~ '#compare' %}
+{% set decided = queue.item_url(video.id, advance=1) if queue else '/videos/' ~ video.id ~ '#compare' %}
 <section class="panel compare" id="compare">
   <h2>Compare</h2>
   <p class="muted">{{ "Unreviewed files beside the accepted ones." if compare.accepted else "Unreviewed files, none accepted yet." }} ▲ marks the highest value; higher is not always better, so check before deciding. ⚠ marks a duration more than 2 seconds away from, or a codec or scan type unlike, every file it is compared with, and a warning set on a file's origin. = marks a video stream of the same size as another file's; files that share one have the same letter and colour.</p>
