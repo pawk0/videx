@@ -2,12 +2,16 @@
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from fastapi.testclient import TestClient
 
+from videx_server.app import build_services
 from videx_server.config import Settings
+from videx_server.services.context import Services
 
 API_KEY = "k" * 40
 HASH_A = "a1" * 32
@@ -32,6 +36,26 @@ def make_settings(path: Path, api_key: str = API_KEY) -> Settings:
         preview_keys={"k1": b"s" * 32},
         database_path=path,
     )
+
+
+@cache
+def _migrated_catalog() -> bytes:
+    """An empty catalog database at the newest schema, migrated once per test process."""
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "catalog.sqlite3"
+        # Disposing closes the last connection, which moves the write-ahead log into the file.
+        build_services(make_settings(path)).database.dispose()
+        return path.read_bytes()
+
+
+def new_services(path: Path) -> Services:
+    """Services over a new catalog at ``path``.
+
+    Starts from a copy of a migrated database, because running every migration for each test
+    takes a large part of the suite's time; test_migrations.py covers the migrations.
+    """
+    path.write_bytes(_migrated_catalog())
+    return build_services(make_settings(path))
 
 
 def env(tmp_path: Path, **extra: str) -> dict[str, str]:

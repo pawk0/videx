@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from server_helpers import API_KEY, Clock, make_settings
+from server_helpers import API_KEY, Clock, new_services
 from videx_collector import cache as cache_module
 from videx_collector import collecting
 from videx_collector.batch import (
@@ -49,12 +49,12 @@ from videx_contracts.common import (
 from videx_contracts.detections import READ_CHECKS_VERSION
 from videx_contracts.wire import to_wire
 from videx_server.api.v1 import routes
-from videx_server.app import build_services, create_app
+from videx_server.app import create_app
 
 
 @pytest.fixture
 def server(tmp_path: Path) -> Iterator[TestClient]:
-    services = build_services(make_settings(tmp_path / "catalog.sqlite3"))
+    services = new_services(tmp_path / "catalog.sqlite3")
     services.clock = Clock()
     yield TestClient(create_app(services))
     services.database.dispose()
