@@ -20,7 +20,7 @@
   {% for o in origins %}
   <tr>
     <td>{{ o.kind }}</td>
-    <td class="wrap">{% if o.kind == "url" %}<a href="{{ o.value }}" rel="noreferrer noopener" target="_blank">{{ o.value }}</a>{% else %}{{ o.value }}{% endif %} <a class="small" href="/origins/{{ o.origin_id }}" title="Every file recorded from this origin">all files</a></td>
+    <td class="wrap locator"><div><span>{% if o.kind == "url" %}<a href="{{ o.value }}" rel="noreferrer noopener" target="_blank">{{ o.value }}</a>{% else %}{{ o.value }}{% endif %}</span> <a class="small nowrap" href="/origins/{{ o.origin_id }}" title="Every file recorded from this origin">all files</a></div></td>
     <td>{{ o.label or "" }}</td>
     <td class="wrap">{{ o.notes or "" }}</td>
     <td>{{ o.added_at | ts }}</td>

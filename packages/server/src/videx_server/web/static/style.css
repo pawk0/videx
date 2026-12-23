@@ -99,6 +99,11 @@ tr.origin-manage summary { cursor: pointer; font-size: .9em; color: var(--muted,
 .origin-forms { display: grid; gap: 1rem; margin: .6rem 0 1rem; }
 .origin-forms h3 { margin: 0; font-size: 1em; }
 .nowrap { white-space: nowrap; }
+/* "all files" stays on the first line, beside the locator, however little room other columns leave. */
+@media (min-width: 600px) {
+  td.locator { min-width: 12rem; }
+  td.locator > div { display: flex; gap: .5rem; align-items: baseline; }
+}
 th a.sort { color: inherit; text-decoration: none; }
 th a.sort:hover, th a.sort.active { color: var(--fg); text-decoration: underline; }
 .pager { display: flex; flex-wrap: wrap; gap: .4rem .9rem; align-items: center; margin: .5rem 0; font-size: .9rem; }
