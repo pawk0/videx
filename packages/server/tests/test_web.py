@@ -1003,6 +1003,50 @@ def test_compare_panel_flags_scan_types_unlike_every_file_compared_with(
     assert flags(fresh) == {a: f"#{b} is progressive", b: f"#{a} is interlaced"}
 
 
+def test_compare_panel_marks_files_with_the_same_video_stream(client: TestClient, api: Api) -> None:
+    def add(
+        video: int,
+        n: int,
+        stream: int | None,
+        assessment: str = "unreviewed",
+        **values: Any,
+    ) -> int:
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            technical={**technical(**values), "video_stream_bytes": stream},
+            filenames=[f"f{n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    def row(video: int) -> dict[int, str]:
+        panel = client.get(f"/videos/{video}").text.split('id="compare"', 1)[1]
+        cells = re.findall(r"<th>Video stream</th>(.*?)</tr>", panel)[0]
+        ids = [int(i) for i in re.findall(r'<th><a href="/files/(\d+)">', panel)]
+        texts = [re.sub(r"<[^>]+>", "", t) for t in re.findall(r"<td>(.*?)</td>", cells)]
+        return dict(zip(ids, texts, strict=True))
+
+    video = api.mutate("POST", "/videos", name="Streams")["video_id"]
+    kept = add(video, 1, 2048, "kept")
+    a = add(video, 2, 2048)
+    b = add(video, 3, 2048, codec="HEVC", duration=120_500_000)
+    other_size = add(video, 4, 2049)
+    other_codec = add(video, 5, 2048, codec="h264")
+    unmeasured, unmeasured_too = add(video, 6, None), add(video, 7, None)
+    sign_in(client)
+    assert row(video) == {
+        kept: "2.0 KiB",  # Only unreviewed files are marked.
+        a: f"2.0 KiB = same as #{kept}, #{b}",
+        b: f"2.0 KiB = same as #{kept}, #{a}",
+        other_size: "2.0 KiB",
+        other_codec: "2.0 KiB",
+        unmeasured: "—",
+        unmeasured_too: "—",
+    }
+
+
 def test_compare_panel_lists_unreviewed_files_best_first(client: TestClient, api: Api) -> None:
     def add(
         video: int, n: int, size: tuple[int, int] | None, bitrate: int | None, assessment: str
@@ -1290,6 +1334,89 @@ def test_compare_list_shows_and_sorts_what_is_left_to_decide(client: TestClient,
     assert f'href="/videos/{many}?queue=compare&amp;sort=unreviewed_size&amp;dir=desc">Skip' in (
         page
     )
+
+
+def test_compare_list_counts_files_with_the_same_video_stream(client: TestClient, api: Api) -> None:
+    minute = 60_000_000
+    number = iter(range(1, 100))
+
+    def video(name: str, *streams: tuple[int | None, str | None, int | None, str]) -> int:
+        """A video with a file per (stream size, codec, duration, assessment)."""
+        video_id = api.mutate("POST", "/videos", name=name)["video_id"]
+        for size, codec, duration, assessment in streams:
+            n = next(number)
+            api.mutate(
+                "POST",
+                "/files",
+                fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+                technical={
+                    **technical(codec=codec, duration=duration),
+                    "video_stream_bytes": size,
+                },
+                filenames=[f"f{n}.mkv"],
+                video_id=video_id,
+                assessment=assessment,
+            )
+        return video_id
+
+    new = "unreviewed"
+    base = (500, "hevc", 60 * minute, "kept")
+    one = video("One", base, (500, "HEVC", 60 * minute, new), (501, "hevc", 60 * minute, new))
+    pair = video("Pair", (700, "h264", minute, new), (700, "h264", minute, new))
+    unknown = video("Unknown codec, duration", base, (500, None, None, new))
+    # 2% of the longer duration is the limit, and 2 seconds for short videos.
+    near = video("Near", base, (500, "hevc", 60 * minute - 72_000_000, new))
+    far = video("Far", base, (500, "hevc", 60 * minute - 72_000_001, new))
+    longer = video("Longer", (500, "hevc", 98 * minute, "kept"), (500, "hevc", 100 * minute, new))
+    short = video("Short", (5, "hevc", 10_000_000, "kept"), (5, "hevc", 12_000_000, new))
+    codec = video("Codec", base, (500, "h264", 60 * minute, new))
+    unmeasured = video("None", (None, "hevc", minute, "kept"), (None, "hevc", minute, new))
+    # A rejected file is not compared with.
+    rejected = video(
+        "Rejected",
+        base,
+        (900, "hevc", minute, "rejected"),
+        (900, "hevc", minute, new),
+    )
+    sign_in(client)
+
+    listing = client.get("/videos?files=to_compare").text
+    assert "sort=same_stream&amp;dir=desc" in listing
+    shown: dict[int, str] = {}
+    for video_id, row in re.findall(
+        r'<td><a href="/videos/(\d+)">v\d+</a></td>(.*?)</tr>', listing, re.DOTALL
+    ):
+        last = re.findall(r"<td[^>]*>(.*?)</td>", row, re.DOTALL)[-1]
+        shown[int(video_id)] = re.sub(r"<[^>]+>", "", last)
+        # The Compare panel marks files in exactly the videos counted here.
+        panel = client.get(f"/videos/{video_id}").text.split('id="compare"', 1)[1]
+        assert str(panel.count("same as #") or "") == shown[int(video_id)].split(" of ")[0]
+    assert shown == {
+        one: "1 of 2",
+        pair: "2 of 2",
+        unknown: "1 of 1",
+        near: "1 of 1",
+        far: "",
+        longer: "1 of 1",
+        short: "1 of 1",
+        codec: "",
+        unmeasured: "",
+        rejected: "",
+    }
+    assert "Same stream" not in client.get("/videos").text
+
+    def order(query: str) -> list[int]:
+        page = client.get(f"/videos?files=to_compare&{query}").text
+        return [int(m) for m in re.findall(r'<td><a href="/videos/(\d+)">v', page)]
+
+    blank = {far, codec, unmeasured, rejected}
+    assert order("sort=same_stream&dir=desc")[0] == pair
+    # Videos without a match come last either way.
+    assert set(order("sort=same_stream&dir=desc")[-4:]) == blank
+    assert set(order("sort=same_stream")[-4:]) == blank
+    # Going one by one follows the sort.
+    page = client.get(f"/videos/{pair}?queue=compare&sort=same_stream&dir=desc").text
+    assert "queue=compare&amp;sort=same_stream&amp;dir=desc" in page
 
 
 def test_compare_queue_keeps_its_order_as_decisions_change_the_easy_call(

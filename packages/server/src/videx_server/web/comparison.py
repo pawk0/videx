@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from videx_contracts.common import ACCEPTED_ASSESSMENTS
 from videx_server.services import browse
 from videx_server.services import queries as q
+from videx_server.services.matching import VideoStream
 from videx_server.web.templating import short_duration
 
 # Columns of the comparison panel that are marked where a file has the highest value.
@@ -66,6 +67,31 @@ def _primary_mismatches(
     return out
 
 
+def _same_streams(unreviewed: list[Any], shown: list[Any]) -> dict[int, str]:
+    """For each unreviewed file, the other files shown whose video stream matches its own, by the
+    test possible matches use (``VideoStream.same_encode``). Files without a measured stream are
+    not judged."""
+
+    def stream(f: Any) -> VideoStream | None:
+        tech = f.technical
+        if tech.video_stream_bytes is None:
+            return None
+        return VideoStream(
+            tech.video_stream_bytes, tech.primary_video.video_codec, tech.duration_us
+        )
+
+    streams = {f.id: s for f in shown if (s := stream(f)) is not None}
+    out: dict[int, str] = {}
+    for f in unreviewed:
+        mine = streams.get(f.id)
+        if mine is None:
+            continue
+        same = [g for g, theirs in streams.items() if g != f.id and mine.same_encode(theirs)]
+        if same:
+            out[f.id] = ", ".join(f"#{g}" for g in same)
+    return out
+
+
 def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | None:
     """Unreviewed files beside the accepted ones, or each other, for deciding which to keep.
 
@@ -76,7 +102,8 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
     to compare with is not marked. ``mismatch`` says how an unreviewed file's duration differs
     from the files it is compared with, when it differs from all of them; ``codec_mismatch`` and
     ``scan_mismatch`` say what they have instead when its video codec or scan type matches
-    none of theirs.
+    none of theirs. ``same_stream`` names the files shown that have the same video stream as an
+    unreviewed one.
     """
 
     def values(f: Any) -> dict[str, int | None]:
@@ -120,5 +147,6 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
         "mismatch": _duration_mismatches(unreviewed, watch, by_id),
         "codec_mismatch": _primary_mismatches("video_codec", unreviewed, watch, by_id),
         "scan_mismatch": _primary_mismatches("scan_type", unreviewed, watch, by_id),
+        "same_stream": _same_streams(unreviewed, shown),
         "names": q.first_filenames(session, (f.id for f in shown)),
     }
