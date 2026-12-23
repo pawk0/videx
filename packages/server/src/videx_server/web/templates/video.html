@@ -13,11 +13,11 @@
 {% if position %}
 <nav class="queue panel" aria-label="Videos with files to compare, one by one">
   <strong>Files to compare · {{ position.total }} left</strong>
-  {% if position.previous_id %}<a href="{{ query_url('/videos/' ~ position.previous_id, queue) }}">‹ Prev</a>{% else %}<span class="muted">‹ Prev</span>{% endif %}
-  {% if position.next_id %}<a href="{{ query_url('/videos/' ~ position.next_id, queue) }}">{{ "Skip" if position.index else "Next" }} ›</a>
+  {% if position.previous_id %}<a href="{{ query_url('/videos/' ~ position.previous_id, leaving) }}">‹ Prev</a>{% else %}<span class="muted">‹ Prev</span>{% endif %}
+  {% if position.next_id %}<a href="{{ query_url('/videos/' ~ position.next_id, leaving) }}">{{ "Skip" if position.index else "Next" }} ›</a>
   {% elif position.total %}<span class="muted">End of the list</span>
   {% else %}<span>No more videos to compare</span>{% endif %}
-  <a href="{{ query_url('/videos', queue, queue=none, files='to_compare') }}">Back to list</a>
+  <a href="{{ query_url('/videos', queue, queue=none, held=none, files='to_compare') }}">Back to list</a>
 </nav>
 {% endif %}
 {% if done %}
