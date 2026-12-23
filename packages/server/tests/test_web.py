@@ -1003,6 +1003,50 @@ def test_compare_panel_flags_scan_types_unlike_every_file_compared_with(
     assert flags(fresh) == {a: f"#{b} is progressive", b: f"#{a} is interlaced"}
 
 
+def test_compare_panel_marks_files_with_the_same_video_stream(client: TestClient, api: Api) -> None:
+    def add(
+        video: int,
+        n: int,
+        stream: int | None,
+        assessment: str = "unreviewed",
+        **values: Any,
+    ) -> int:
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            technical={**technical(**values), "video_stream_bytes": stream},
+            filenames=[f"f{n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    def row(video: int) -> dict[int, str]:
+        panel = client.get(f"/videos/{video}").text.split('id="compare"', 1)[1]
+        cells = re.findall(r"<th>Video stream</th>(.*?)</tr>", panel)[0]
+        ids = [int(i) for i in re.findall(r'<th><a href="/files/(\d+)">', panel)]
+        texts = [re.sub(r"<[^>]+>", "", t) for t in re.findall(r"<td>(.*?)</td>", cells)]
+        return dict(zip(ids, texts, strict=True))
+
+    video = api.mutate("POST", "/videos", name="Streams")["video_id"]
+    kept = add(video, 1, 2048, "kept")
+    a = add(video, 2, 2048)
+    b = add(video, 3, 2048, codec="HEVC", duration=120_500_000)
+    other_size = add(video, 4, 2049)
+    other_codec = add(video, 5, 2048, codec="h264")
+    unmeasured, unmeasured_too = add(video, 6, None), add(video, 7, None)
+    sign_in(client)
+    assert row(video) == {
+        kept: "2.0 KiB",  # Only unreviewed files are marked.
+        a: f"2.0 KiB = same as #{kept}, #{b}",
+        b: f"2.0 KiB = same as #{kept}, #{a}",
+        other_size: "2.0 KiB",
+        other_codec: "2.0 KiB",
+        unmeasured: "—",
+        unmeasured_too: "—",
+    }
+
+
 def test_compare_panel_lists_unreviewed_files_best_first(client: TestClient, api: Api) -> None:
     def add(
         video: int, n: int, size: tuple[int, int] | None, bitrate: int | None, assessment: str
