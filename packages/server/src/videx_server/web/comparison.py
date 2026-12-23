@@ -67,7 +67,7 @@ def _primary_mismatches(
     return out
 
 
-def _same_streams(unreviewed: list[Any], shown: list[Any]) -> dict[int, str]:
+def _same_streams(unreviewed: list[Any], shown: list[Any]) -> dict[int, list[int]]:
     """For each unreviewed file, the other files shown whose video stream matches its own, by the
     test possible matches use (``VideoStream.same_encode``). Files without a measured stream are
     not judged."""
@@ -81,14 +81,35 @@ def _same_streams(unreviewed: list[Any], shown: list[Any]) -> dict[int, str]:
         )
 
     streams = {f.id: s for f in shown if (s := stream(f)) is not None}
-    out: dict[int, str] = {}
+    out: dict[int, list[int]] = {}
     for f in unreviewed:
         mine = streams.get(f.id)
         if mine is None:
             continue
         same = [g for g, theirs in streams.items() if g != f.id and mine.same_encode(theirs)]
         if same:
-            out[f.id] = ", ".join(f"#{g}" for g in same)
+            out[f.id] = same
+    return out
+
+
+def _stream_groups(same_stream: dict[int, list[int]], shown: list[Any]) -> dict[int, int]:
+    """For each file shown that is in ``same_stream`` or named there, the number of its group of
+    files with the same video stream, from 0 in the order the groups appear. Durations need only
+    be similar, so two files of a group may match only through a third."""
+    groups: list[set[int]] = []
+    for fid, others in same_stream.items():
+        group = {fid, *others}
+        for g in [g for g in groups if g & group]:
+            group |= g
+            groups.remove(g)
+        groups.append(group)
+    out: dict[int, int] = {}
+    numbered = 0
+    for f in shown:
+        group = next((g for g in groups if f.id in g), None)
+        if group is not None and f.id not in out:
+            out.update(dict.fromkeys(group, numbered))
+            numbered += 1
     return out
 
 
@@ -132,8 +153,9 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
     from the files it is compared with, when it differs from all of them; ``codec_mismatch`` and
     ``scan_mismatch`` say what they have instead when its video codec or scan type matches
     none of theirs. ``same_stream`` names the files shown that have the same video stream as an
-    unreviewed one. ``check_notes`` says of every file whose detected issues may not be all it
-    has, why.
+    unreviewed one, and ``stream_group`` numbers the groups of files they make, accepted files
+    included, so that each group can be shown alike. ``check_notes`` says of every file whose
+    detected issues may not be all it has, why.
     """
 
     def values(f: Any) -> dict[str, int | None]:
@@ -168,6 +190,7 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
     # "Comparing local copies"): the accepted ones, or the other unreviewed ones if none is.
     watch = {f.id: [g.id for g in (accepted or unreviewed) if g.id != f.id] for f in unreviewed}
     by_id = {f.id: f for f in shown}
+    same_stream = _same_streams(unreviewed, shown)
     return {
         "accepted": accepted,
         "unreviewed": unreviewed,
@@ -177,7 +200,8 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
         "mismatch": _duration_mismatches(unreviewed, watch, by_id),
         "codec_mismatch": _primary_mismatches("video_codec", unreviewed, watch, by_id),
         "scan_mismatch": _primary_mismatches("scan_type", unreviewed, watch, by_id),
-        "same_stream": _same_streams(unreviewed, shown),
+        "same_stream": same_stream,
+        "stream_group": _stream_groups(same_stream, shown),
         "check_notes": {f.id: _check_notes(f) for f in shown},
         "names": q.first_filenames(session, (f.id for f in shown)),
     }
