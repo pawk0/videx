@@ -46,13 +46,13 @@ case $(uname -s) in
   *) echo "no FFmpeg install for $(uname -s); see .github/ffmpeg/install.sh" >&2; exit 1 ;;
 esac
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 # On Windows, paths as D:/a/b, which both bash and micromamba.exe read (CI passes D:\a\b).
-if [ "$platform" = win-64 ]; then
-  prefix=$(cygpath --mixed "$prefix")
-  work=$(cygpath --mixed "$work")
-fi
+[ "$platform" = win-64 ] && prefix=$(cygpath --mixed "$prefix")
+# Next to PREFIX, not in the system's temporary folder: micromamba hard-links files from its
+# package cache into PREFIX, and has to copy them when the two are on different drives.
+mkdir -p "$(dirname "$prefix")"
+work=$(mktemp -d "$(dirname "$prefix")/ffmpeg-install.XXXXXX")
+trap 'rm -rf "$work"' EXIT
 package=micromamba-$micromamba_version-$micromamba_build.tar.bz2
 curl -fsSL --retry 3 -o "$work/$package" "https://conda.anaconda.org/conda-forge/$platform/$package"
 echo "$package_sha256  $work/$package" | sha256sum --check --quiet
