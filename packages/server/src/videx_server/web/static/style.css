@@ -147,5 +147,6 @@ th.select, td.select { width: 1.5rem; padding-right: 0; }
 .stream-1 { --stream: var(--stream-1); }
 .stream-2 { --stream: var(--stream-2); }
 .stream-3 { --stream: var(--stream-3); }
+.compare td.stream { background: color-mix(in srgb, var(--stream) 5%, transparent); }
 .stream-group { display: inline-block; min-width: 1.4em; padding: 0 .3em; border-radius: 4px; background: color-mix(in srgb, var(--stream) 16%, transparent); color: var(--stream); font-size: .8rem; font-weight: 600; text-align: center; }
 .decide { display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; }
