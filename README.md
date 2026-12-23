@@ -21,6 +21,7 @@ One [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/) with
 | `packages/contracts` | `videx-contracts` | Pydantic request/response models, enums, error codes, identity-tag parsing. Depends only on Pydantic. |
 | `packages/server` | `videx-server` | FastAPI JSON API, browser catalog (Jinja + HTMX), services, SQLAlchemy models, Alembic migrations, receipts, preview tokens, naming. |
 | `packages/collector` | `videx-collector` | PySide6 desktop app: hashing, media inspection, API client, rename flow, credential storage. |
+| `scripts/` | — | Development scripts: `make_icon.py` draws the application icon. |
 | `fixtures/` | — | Language-neutral JSON test cases (canonicalization digests, filename matching), used by the server tests. |
 
 Import boundaries are enforced by `lint-imports`: contracts imports neither application, and the server and collector never import each other. Database models stay inside the server.
@@ -41,6 +42,8 @@ uv run pytest --cov    # with a branch coverage report
 ```
 
 Run the applications with `uv run videx-server` and `uv run videx-collector`.
+
+The icon of the collector and the browser catalog is drawn by `scripts/make_icon.py`. To change it, edit the drawing there, run `uv run python scripts/make_icon.py`, and commit the `.ico` files it writes.
 
 The tests marked `ffmpeg` run real `ffmpeg` and `ffprobe` and are skipped where they are not on `PATH`. CI runs them on the oldest FFmpeg the collector supports and on the newest, both pinned in `.github/ffmpeg/versions`. To run them on either release locally (Linux, or Git Bash on Windows):
 
