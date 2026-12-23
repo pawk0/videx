@@ -165,6 +165,8 @@ async def video_page(request: Request, video_id: int) -> Response:
             "references": refs.items,
             "ref_names": ref_names,
             "queue": None if queue is None else queue.params,
+            # For Prev and Skip, which leave this video, perhaps with files still to compare.
+            "leaving": None if queue is None else queue.leaving(session, video_id, anchor).params,
             "position": None if queue is None else queue.position(session, video_id, anchor),
             "anchor": None if queue is None else anchor or queue.anchor(session, video_id),
             "done": None if done_id is None else session.get(Video, done_id),

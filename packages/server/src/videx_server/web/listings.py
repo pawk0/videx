@@ -1,8 +1,9 @@
 """What a listing shows, to and from query parameters: sorting, filters, and review queues."""
 
-from collections.abc import Callable
-from dataclasses import dataclass, replace
-from typing import ClassVar, Self
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, ClassVar, Self, cast
 
 from sqlalchemy.orm import Session
 
@@ -144,21 +145,51 @@ class UnidentifiedQueue:
         return browse.unidentified_queue(session, item_id, self.listing, self.filters)
 
 
+# How many videos the compare queue holds in place. They travel in every link of the queue, so
+# this keeps its URLs well within what servers and proxies accept; the latest ones are kept.
+MAX_HELD = 100
+
+
+def _held_param(value: str | None) -> dict[int, browse.Anchor]:
+    """``CompareQueue.held`` from its query parameter; anything invalid is ignored."""
+    try:
+        entries: Any = json.loads(value or "[]")
+    except ValueError:
+        return {}
+    held: dict[int, browse.Anchor] = {}
+    if isinstance(entries, list):
+        for entry in cast(list[Any], entries):
+            match entry:
+                case [int(video_id), sort_value]:
+                    anchor = browse.Anchor.of(cast(object, sort_value))
+                    if anchor is not None:
+                        held[video_id] = anchor
+                case _:
+                    pass
+    return dict(list(held.items())[-MAX_HELD:])
+
+
 @dataclass(frozen=True, slots=True)
 class CompareQueue:
-    """Videos with files to compare: once a video has none left, it moves on to the next."""
+    """Videos with files to compare: once a video has none left, it moves on to the next.
+
+    ``held`` has the videos already gone past whose sort value the decisions made on them
+    changed, with the value each had when the queue opened it (``browse.Anchor``). They keep
+    their place, so going on never leads back to one of them.
+    """
 
     NAME: ClassVar[str] = "compare"
     listing: browse.Listing
     text: str | None
     clip: str | None = None
+    held: Mapping[int, browse.Anchor] = field(default_factory=dict)
 
     @classmethod
     def parse(cls, get: Callable[[str], str | None]) -> Self | None:
         if get("queue") != cls.NAME:
             return None
         listing = browse.Listing.parse(browse.VIDEO_SORTS, get("sort"), get("dir"), None, None)
-        return cls(listing, get("q") or None, clip_param(get("clip")))
+        return cls(listing, get("q") or None, clip_param(get("clip")), _held_param(get("held")))
 
     @property
     def params(self) -> dict[str, object]:
@@ -168,22 +199,42 @@ class CompareQueue:
             "q": self.text,
             "clip": self.clip,
             **sort_params(self.listing),
+            "held": self._held_text,
         }
 
     def position(
         self, session: Session, item_id: int, anchor: browse.Anchor | None = None
     ) -> browse.QueuePosition:
+        anchors = self.held if anchor is None else {**self.held, item_id: anchor}
         return browse.compare_queue(
             session,
             item_id,
             self.listing,
             self.text,
             self.clip,
-            anchor,
+            anchors,
         )
 
+    @property
+    def _held_text(self) -> str | None:
+        if not self.held:
+            return None
+        entries = [[video_id, anchor.value] for video_id, anchor in self.held.items()]
+        return json.dumps(entries, separators=(",", ":"))
+
     def anchor(self, session: Session, video_id: int) -> browse.Anchor | None:
-        """Where the video sorts now, to hold its place while deciding (none by number)."""
+        """Where the video sorts, to hold its place while deciding (none by number): where it
+        is held if the queue already went past it, else where it sorts now."""
         if self.listing.sort == "id":
             return None
-        return browse.queue_anchor(session, video_id, self.listing)
+        return self.held.get(video_id) or browse.queue_anchor(session, video_id, self.listing)
+
+    def leaving(self, session: Session, video_id: int, anchor: browse.Anchor | None) -> Self:
+        """The queue to go on with from ``video_id``, opened at ``anchor``: it holds the video's
+        place when the decisions made on it changed where it sorts."""
+        if anchor is None or self.listing.sort == "id":
+            return self
+        if browse.queue_anchor(session, video_id, self.listing) == anchor:
+            return self
+        others = [(i, a) for i, a in self.held.items() if i != video_id]
+        return replace(self, held=dict([*others, (video_id, anchor)][-MAX_HELD:]))

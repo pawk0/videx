@@ -7,6 +7,7 @@ stability under concurrent edits.
 
 import json
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -562,7 +563,9 @@ class Anchor:
     Deciding on a video's files can change its own sort value (its easy-call score above all),
     which would move it to another place in the queue while it is being reviewed: "next" would
     no longer be the video that followed it in the list. The queue places the video by this
-    value instead. It travels in the URL as JSON, which keeps numbers, text and null apart.
+    value instead, also once the queue has moved on, or a video left with files still to compare
+    could come up again later. It travels in the URL as JSON, which keeps numbers, text and null
+    apart.
     """
 
     value: float | int | str | None
@@ -576,9 +579,13 @@ class Anchor:
         if not text:
             return None
         try:
-            value = json.loads(text)
+            return cls.of(json.loads(text))
         except ValueError:
             return None
+
+    @classmethod
+    def of(cls, value: object) -> Anchor | None:
+        """The anchor for a value read from JSON, or ``None`` when it cannot be a sort value."""
         match value:
             case None | str():
                 return cls(value)
@@ -602,21 +609,26 @@ def compare_queue(
     listing: Listing,
     text: str | None = None,
     clip: str | None = None,
-    anchor: Anchor | None = None,
+    anchors: Mapping[int, Anchor] | None = None,
 ) -> QueuePosition:
     """The neighbours of ``video_id`` among videos with files to compare, sorted and filtered.
 
     Takes the same filters as the video list it was opened from, so going through it one by
-    one visits the videos that list showed. With an ``anchor``, ``video_id`` sorts by that
-    value rather than its current one.
+    one visits the videos that list showed. Videos in ``anchors`` sort by the value there rather
+    than their current one.
     """
     stmt = _filter_clip(select(Video.id, _TO_COMPARE), text, clip).where(
         or_(_TO_COMPARE, Video.id == video_id)
     )
     column = VIDEO_SORTS[listing.sort]
-    if anchor is not None:
-        held = null() if anchor.value is None else literal(anchor.value)
-        column = case((Video.id == video_id, held), else_=column)
+    if anchors:
+        column = case(
+            *(
+                (Video.id == held_id, null() if anchor.value is None else literal(anchor.value))
+                for held_id, anchor in anchors.items()
+            ),
+            else_=column,
+        )
     ordered = session.execute(_ordered(stmt, listing, column, Video.id))
     return _position([(i, p) for i, p in ordered], video_id)
 

@@ -5,6 +5,7 @@ import uuid
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote_plus
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1484,8 +1485,9 @@ def test_compare_queue_keeps_its_order_as_decisions_change_the_easy_call(
     reject(worst, back)
     page = client.get(back, follow_redirects=False)
     assert page.status_code == 200
-    skip = f'href="/videos/{second}?{html.escape(queue)}">Skip'
-    assert skip in page.text and "Prev" in page.text and "Prev</a>" not in page.text
+    skip = f"/videos/{second}?{queue}&held=" + quote_plus(f"[[{first},4.0]]")
+    assert f'href="{html.escape(skip)}">Skip' in page.text
+    assert "Prev" in page.text and "Prev</a>" not in page.text
     assert back_of(page.text) == back
 
     # Done, with no score left (which sorts last): on to the second all the same.
@@ -1496,6 +1498,84 @@ def test_compare_queue_keeps_its_order_as_decisions_change_the_easy_call(
     # Without an anchor the video sorts by its live score, and an invalid one is ignored.
     for live in (f"/videos/{first}?{queue}", f"/videos/{first}?{queue}&at=nope"):
         assert "End of the list" in client.get(live).text
+
+
+def test_compare_queue_does_not_return_to_a_video_skipped_after_a_decision(
+    client: TestClient, api: Api
+) -> None:
+    """Rejecting one of two files with the same stream drops the video's count to nothing, which
+    sorts last: skipped with files still to compare, it must not come up again at the end."""
+    number = iter(range(1, 100))
+
+    def video(name: str, *streams: int) -> tuple[int, list[int]]:
+        video_id = api.mutate("POST", "/videos", name=name)["video_id"]
+        ids = []
+        for size in streams:
+            n = next(number)
+            result = api.mutate(
+                "POST",
+                "/files",
+                fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+                technical={**technical(), "video_stream_bytes": size},
+                filenames=[f"f{n}.mkv"],
+                video_id=video_id,
+            )
+            ids.append(result["file_id"])
+        return video_id, ids
+
+    plain, _ = video("Plain", 1, 2)
+    second, second_files = video("Second", 500, 500, 10, 11, 12)
+    first, first_files = video("First", 700, 700, 20, 21, 22)
+    csrf = sign_in(client)
+    queue = "queue=compare&sort=same_stream&dir=desc"
+
+    def link(page: str, label: str) -> str:
+        found = re.search(rf'<a href="([^"]+)">(?:. )?{label}', page)
+        assert found, page
+        return html.unescape(found.group(1))
+
+    def reject(file_id: int, page: str) -> str:
+        """Reject on ``page``; the page it comes back to."""
+        back = re.search(r'name="back" value="([^"]+)"', page)
+        assert back, page
+        response = client.post(
+            f"/files/{file_id}/assessment",
+            data={
+                "csrf_token": csrf,
+                "operation_id": str(uuid.uuid4()),
+                "expected_revision": str(api.file(file_id)["revision"]),
+                "assessment": "rejected",
+                "back": html.unescape(back.group(1)),
+            },
+        )
+        assert response.status_code == 200, response.text
+        return response.text
+
+    page = client.get(f"/videos/{first}?{queue}").text
+    page = reject(first_files[0], page)
+    to_second = link(page, "Skip")
+    assert to_second.startswith(f"/videos/{second}?")
+    page = reject(second_files[0], client.get(to_second).text)
+
+    # On to the video that followed in the list, not back to the first; then the list ends.
+    to_plain = link(page, "Skip")
+    assert to_plain.startswith(f"/videos/{plain}?")
+    last = client.get(to_plain).text
+    assert "End of the list" in last and "3 left" in last
+    # Back the way we came, and on again; a decision there does not move the video either.
+    page = client.get(link(last, "Prev")).text
+    assert f"v{second}</span> Second" in page
+    page = client.get(link(page, "Prev")).text
+    assert f"v{first}</span> First" in page and "Prev</a>" not in page
+    page = reject(first_files[2], page)
+    assert link(page, "Skip").startswith(f"/videos/{second}?")
+    # The list itself, and a queue started from it, go by the current values.
+    assert link(page, "Back to list") == "/videos?sort=same_stream&dir=desc&files=to_compare"
+
+    # An invalid parameter is ignored.
+    for held in ("nope", "3", "[1,[2],[3,[]],[true,1]]", '[["1",2]]'):
+        url = f"/videos/{plain}?{queue}&held={quote_plus(held)}"
+        assert client.get(url).status_code == 200
 
 
 def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -> None:
