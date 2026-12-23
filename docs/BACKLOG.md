@@ -28,10 +28,14 @@ that proves too slow.
 ## Keep the match index in memory
 
 Every page that shows possible matches (an unassigned file's page in the browser) rebuilds
-`matching.Index` by loading and normalizing every video name and filename; scoring one file
-then takes a few milliseconds. On a synthetic 5,000-video catalog that is about 0.2 s per build
-(0.05 s at 1,000 videos). API identification no longer scores possible matches, so the
-collector never builds it.
+`matching.Index` by loading every video name and filename; scoring one file then takes a few
+milliseconds. Normalized names are remembered between builds (`matching.name_forms`), so on
+synthetic catalogs only the first build after a restart is slow: about 0.45 s, then 0.1 s, at
+5,000 videos (17,000 names), and about 2 s, then 0.6 s, at 20,000 videos (67,000 names). API
+identification no longer scores possible matches, so the collector never builds it.
+
+Keeping the whole index gains less when files are reviewed one by one, since each assignment
+changes the data and forces a rebuild.
 
 Keep the built index in the server process and rebuild it only when data that affects matching
 changed: video names, filenames, durations and technical metadata of assigned files, video
@@ -64,21 +68,6 @@ SQLite's write lock on the server (`server_busy` after 5 s), so keep the pool sm
 `CollectJob.bytes_to_read()` looks up every file in the hash cache to size the progress bar,
 and `collecting.prepare` looks it up again: two `stat` calls and two SQLite queries per file
 where one would do. Pass the first lookup through, rechecking the snapshot before trusting it.
-
-## Index files by hash prefix
-
-Three queries look files up by hash prefix: `renames.min_unique_prefix` (every rename preview
-and rename check), `reads.files_with_prefix` (identity hints), and the file picker
-(`services/pick.py`). No index starts with `full_hash`, so each one reads the whole `files`
-table. `uq_files_fingerprint` is on `(hash_algorithm, full_hash, byte_size)` and cannot serve a
-range on `full_hash` alone. Server work for one rename preview is about 1.3 ms with 5,000 files
-and 4.4 ms with 50,000, almost all of it that scan. This only matters for large catalogs.
-
-Add `Index("ix_files_full_hash", "full_hash")` to `File` and a migration that creates it.
-The first two queries already use a `>= prefix AND < prefix + "g"` range. The picker uses
-`startswith`, which becomes a `LIKE` that SQLite will not run on the index (`LIKE` ignores case),
-so change it to the same range too. Check each query with `EXPLAIN QUERY PLAN`: it should say
-`SEARCH files USING INDEX ix_files_full_hash` and no longer `SCAN files`.
 
 ## More detected-issue checks
 
@@ -125,12 +114,12 @@ files and the join in the `detection` filter.
 
 ## Older-collector filter when versions differ
 
-The file list's "Checked by an older collector" filter (`_checks_condition` in
-`services/browse.py`) compares each file's probe and read versions with the server's
-`PROBE_CHECKS_VERSION` and `READ_CHECKS_VERSION` (`videx_contracts.detections`). Server and
-collector ship together, but between upgrading one and the other the filter is wrong. With a
-newer collector it misses files checked by the previous one. With a newer server it lists files
-that collecting with the installed collector cannot update, until the collector is upgraded too.
+The file list's "Checked by an older collector" filter and the file page's note
+(`_checks_condition` and `checked_by_older` in `services/browse.py`) compare each file's probe
+and read versions with the server's `PROBE_CHECKS_VERSION` and `READ_CHECKS_VERSION`
+(`videx_contracts.detections`). Server and collector ship together, but between upgrading one and
+the other both are wrong. With a newer collector they miss files checked by the previous one.
+With a newer server they include files that collecting with the installed collector cannot update, until the collector is upgraded too.
 
 For each group, compare against the newer of the server's version and the highest version of
 that group stored in `file_detection_sets`. A newer collector's first complete run, from a new

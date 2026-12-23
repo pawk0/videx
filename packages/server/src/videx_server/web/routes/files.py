@@ -166,6 +166,7 @@ async def file_page(request: Request, file_id: int) -> Response:
             "new_video_name": new_video_name,
             "plain_video_name": plain_video_name,
             "file": detail,
+            "checked_by_older": browse.checked_by_older(detail),
             "video": None if file.video_id is None else q.get_video(session, file.video_id),
             "parents": parents,
             "children": children,

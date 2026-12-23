@@ -16,6 +16,7 @@ CUT = {"code": "truncated", "details": {"declared_us": 120_000_000, "ends_at_us"
 CUT_SENTENCE = (
     "The video ends at 1:30, 30.0 s before the 2:00 the file declares: it may be cut off."
 )
+OLDER_NOTE = "Checked by an older collector; collect the file again to run the current checks."
 
 
 def run(version: int = 1, complete: bool = True) -> dict[str, Any]:
@@ -282,12 +283,16 @@ def test_file_list_finds_files_checked_by_an_older_collector(client: TestClient,
         name: collect(api, f"{n:064x}", runs=runs)
         for n, (name, runs) in enumerate({**listed_files, **unlisted_files}.items(), start=1)
     }
-    api.mutate("POST", "/files", filenames=["Manual.mkv"])  # Not checked at all.
+    # Not checked at all.
+    manual = api.mutate("POST", "/files", filenames=["Manual.mkv"])["file_id"]
     sign_in(client)
     page = client.get("/files?checks=older").text
     for name in listed_files:
         assert f'href="/files/{ids[name]}"' in page, name
+        assert OLDER_NOTE in client.get(f"/files/{ids[name]}").text, name
     for name in unlisted_files:
         assert f'href="/files/{ids[name]}"' not in page, name
+        assert OLDER_NOTE not in client.get(f"/files/{ids[name]}").text, name
     assert "Manual.mkv" not in page
+    assert OLDER_NOTE not in client.get(f"/files/{manual}").text
     assert '<option value="older" selected>Checked by an older collector</option>' in page

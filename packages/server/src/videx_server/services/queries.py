@@ -4,7 +4,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.orm import Session
 
 from videx_contracts.api.resources import VideoReferenceKind
@@ -45,6 +45,14 @@ def check_revision(owner: File | Video, expected: int) -> None:
     if owner.revision != expected:
         kind = "file" if isinstance(owner, File) else "video"
         raise revision_conflict(kind, owner.id, owner.revision)
+
+
+def full_hash_starts_with(prefix: str) -> ColumnElement[bool]:
+    """Match a lowercase hex prefix as a range, which can use the index on ``full_hash``.
+
+    ``startswith`` would become a ``LIKE``, which ignores case and so cannot use it.
+    """
+    return and_(File.full_hash >= prefix, File.full_hash < prefix + "g")
 
 
 def file_by_fingerprint(session: Session, algorithm: str, full_hash: str, size: int) -> File | None:

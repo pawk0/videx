@@ -159,6 +159,7 @@
     </div>
     {% else %}<p class="muted">None found.</p>{% endfor %}
     {% if not file.detections_complete %}<p class="muted small">Some checks could not run when it was last collected; collect it with “Re-read known files” and FFmpeg available to run them all.</p>{% endif %}
+    {% if checked_by_older %}<p class="muted small">Checked by an older collector; collect the file again to run the current checks.</p>{% endif %}
     {% endif %}
     {% if file.notes %}<h3>Notes</h3><p class="notes">{{ file.notes }}</p>{% endif %}
   </section>

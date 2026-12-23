@@ -38,7 +38,8 @@ Scoring, one combined score compared with ``THRESHOLD``:
 Resolution and codec are not compared otherwise: another encode of the same video often
 differs in them, and unrelated videos often share them.
 
-The index loads the catalog once, so many files can be scored against one load.
+The index loads the catalog once, so many files can be scored against one load. Normalized names
+are remembered between loads (``name_forms``), since normalizing is most of the work of a load.
 """
 
 import math
@@ -46,6 +47,7 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Literal
 
 from rapidfuzz import fuzz
@@ -62,6 +64,9 @@ NAME_FLOOR = 0.5
 CHARACTER_SHARE = 0.35
 TYPO_MIN_LENGTH = 4
 TYPO_SIMILARITY = 85
+# Normalized names remembered between index loads, at 1 to 2 KB each. Every load goes through all
+# names in the catalog, so a catalog with more names than this gains almost nothing.
+NAME_CACHE_SIZE = 131_072
 
 DURATION_BONUS = 0.2
 # Durations this close, or within this share of the longer one, count as the same video's.
@@ -221,12 +226,14 @@ def _loose_words(token: str) -> tuple[str, ...]:
     return ()
 
 
-def name_forms(name: str, *, has_extension: bool = True) -> list[Name]:
+@lru_cache(maxsize=NAME_CACHE_SIZE)
+def name_forms(name: str, *, has_extension: bool = True) -> tuple[Name, ...]:
     """A name normalized for comparison, in one or two forms.
 
     Words joined by a hyphen or apostrophe give two forms, with the parts separate and joined
     ("spider man", "spiderman"; "don t", "dont"), so that either spelling elsewhere matches.
-    Callers compare every form and keep the best.
+    Callers compare every form and keep the best. The result depends only on the arguments, so a
+    remembered one never goes stale.
     """
     stem = split_extension(name)[0] if has_extension else name
     stem = _COPY_SUFFIX_RE.sub("", _TAG_RE.sub(" ", stem))
@@ -239,7 +246,7 @@ def name_forms(name: str, *, has_extension: bool = True) -> list[Name]:
     for variant in variants:
         form = _normalize_stem(variant)
         forms.setdefault(form.text, form)
-    return [f for f in forms.values() if f.text] or list(forms.values())[:1]
+    return tuple(f for f in forms.values() if f.text) or tuple(forms.values())[:1]
 
 
 def normalize(name: str, *, has_extension: bool = True) -> Name:
@@ -248,9 +255,10 @@ def normalize(name: str, *, has_extension: bool = True) -> Name:
 
 
 def _normalize_stem(stem: str) -> Name:
-    stem = unicodedata.normalize("NFKD", stem)
-    stem = "".join(c for c in stem if not unicodedata.combining(c)).casefold()
-    raw: list[str] = _TOKEN_RE.findall(stem.replace("'", ""))
+    if not stem.isascii():  # ASCII has nothing to decompose.
+        stem = unicodedata.normalize("NFKD", stem)
+        stem = "".join(c for c in stem if not unicodedata.combining(c))
+    raw: list[str] = _TOKEN_RE.findall(stem.casefold().replace("'", ""))
 
     tokens: list[str] = []
     episode: tuple[int | None, int] | None = None
@@ -433,13 +441,13 @@ class Candidate:
     def all_names(self) -> list[Name]:
         return [*self.names.values(), *self.titles.values()]
 
-    def add_title(self, forms: list[Name]) -> None:
+    def add_title(self, forms: tuple[Name, ...]) -> None:
         self._add(self.titles, forms)
 
-    def add_name(self, forms: list[Name]) -> None:
+    def add_name(self, forms: tuple[Name, ...]) -> None:
         self._add(self.names, forms)
 
-    def _add(self, target: dict[str, Name], forms: list[Name]) -> None:
+    def _add(self, target: dict[str, Name], forms: tuple[Name, ...]) -> None:
         new = [f for f in forms if f.text and f.text not in target]
         if not new:
             return

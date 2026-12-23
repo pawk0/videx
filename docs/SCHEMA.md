@@ -1,8 +1,8 @@
 # Videx — database schema
 
-Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, the video stream size by `0007`, the `unreadable` code by `0008`, and the `repeated_video` code by `0009`.
+Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, the video stream size by `0007`, the `unreadable` code by `0008`, the `repeated_video` code by `0009`, and the `full_hash` index by `0010`.
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 This document translates [DESIGN.md](DESIGN.md) into tables, constraints, and transaction boundaries. It states how rules are stored and enforced; the rules themselves are in DESIGN.md, which takes precedence, and are linked rather than repeated. Agreed decisions are listed in section 9. SQLAlchemy defines persistence models, Pydantic defines separate API contracts, and Alembic manages schema changes.
 
@@ -107,7 +107,7 @@ Provisional status is computed from missing hash or size, not stored. A complete
 
 Primary stream metadata stays on the file; there is no table of streams. How the stream is selected and its final width and height computed is in [DESIGN.md](DESIGN.md#file-and-fingerprint); encoded dimensions, pixel aspect ratio, and rotation are temporary inspection inputs, not database columns or retained API metadata. Treat codec, width, height, and scan type as a coherent metadata group when reviewing conflicts; do not fill fields from a conflicting stream selection.
 
-Index `video_id`, `assessment`, and `duration_us`. The fingerprint unique index serves exact fingerprint lookup. It does not serve hash-prefix lookup, whose queries leave out `hash_algorithm`, the first column of the index, and so read the whole table ([backlog](BACKLOG.md#index-files-by-hash-prefix)). Prefix hints must still be verified against the full fingerprint. No stored identity-tag string or prefix length is necessary: tags are generated from current data and the selected filename ([Identity tags](DESIGN.md#identity-tags)).
+Index `video_id`, `assessment`, `duration_us`, and `full_hash`. The fingerprint unique index serves exact fingerprint lookup. It does not serve hash-prefix lookup, whose queries leave out `hash_algorithm`, the first column of the index; the index on `full_hash` does. Those queries compare a range (`>= prefix AND < prefix + "g"`), because SQLite does not use the index for `LIKE`, which ignores case. Prefix hints must still be verified against the full fingerprint. No stored identity-tag string or prefix length is necessary: tags are generated from current data and the selected filename ([Identity tags](DESIGN.md#identity-tags)).
 
 ### `file_video_streams`
 
