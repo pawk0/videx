@@ -46,8 +46,8 @@ their own copy.
 `collect_batch` (`packages/collector/src/videx_collector/batch.py`) prepares files and sends
 them to the server on the same thread, so a group's identify and save requests wait while
 nothing is read, and the next read waits for them. Send each group from a second thread while
-the next file is hashed. Keep reading on one thread: parallel reads of large files make a hard
-disk seek back and forth and gain little on SSDs, and BLAKE3 already hashes each file on all
+the next file is hashed. Keep reading one file at a time: parallel reads of large files make a
+hard disk seek back and forth and gain little on SSDs, and BLAKE3 already hashes each file on all
 cores. Needs a shared progress counter, `Collected` events from the sender thread, and
 cancellation that stops both.
 

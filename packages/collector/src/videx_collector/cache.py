@@ -3,11 +3,11 @@
 Entries are keyed by filesystem identity (device and file ID), so a file renamed or moved on the
 same volume still matches. Filesystems that report no file ID fall back to the resolved path.
 An entry is used only when the file's size and modification time are unchanged, and only when
-the file was last modified well before hashing began: otherwise a write in the same timestamp
+the file was last modified well before collecting it began: otherwise a write in the same timestamp
 tick (2 s on FAT/exFAT) could change the content without changing the snapshot.
 
 Entries also remember the detected issues found then (``videx_collector.detection``): the read
-checks' findings, which are the zero-block result of the read and the timeline checked after it
+checks' findings, which are the zero-block result of the read and the timeline checked with it
 (timestamp gaps, fragment numbers, MPEG-TS continuity and video stored twice, with the video
 stream size measured from the same packets), and the probe checks' findings with the
 inspection. Each group carries the version it was found under and is reused only under the
@@ -36,7 +36,7 @@ from videx_collector.inspection import INSPECTION_VERSION, Inspection
 from videx_contracts.common import Fingerprint, TechnicalMetadata
 from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION, DetectionInput
 
-# A file modified less than this long before hashing began is hashed again next time.
+# A file modified less than this long before it was collected is hashed again next time.
 RACY_WINDOW_NS = 3_000_000_000
 
 _SCHEMA = """
@@ -89,7 +89,8 @@ class CacheError(Exception):
 class CachedFile:
     """A fingerprint known for one version of a file, with its inspection if one succeeded.
 
-    ``hashed_at_ns`` is the wall-clock time at which hashing began."""
+    ``hashed_at_ns`` is the wall-clock time at which collecting began, before the
+    inspection and hashing."""
 
     fingerprint: Fingerprint
     snapshot: LocalSnapshot

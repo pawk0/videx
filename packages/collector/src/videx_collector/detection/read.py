@@ -4,9 +4,9 @@ shared with the server) whenever a change here, or in what the checks read, can 
 different result for the same bytes; the collector then reads known files in full again
 (unless "Read files with outdated checks" is off).
 
-They run in two passes: the zero-block check during hashing (``videx_collector.hashing``),
-which reads every byte, and the timeline checks (``Timeline``) after it, from one more ffprobe
-run over every packet and a walk of the file's boxes (``videx_collector.inspection``). The hash
+They run side by side: the zero-block check during hashing (``videx_collector.hashing``), which
+reads every byte, and the timeline checks (``Timeline``), from one more ffprobe run over every
+packet and a walk of the file's boxes (``videx_collector.inspection``). The hash
 cache remembers both, with the read version they ran under.
 
 Checks and their details:
@@ -23,8 +23,9 @@ Checks and their details:
   ``in_all_streams`` (every stream checked has a gap), ``backward_jumps``.
 
 The timestamp-gap scan lists every packet of the file (``-show_entries
-packet=codec_type,stream_index,pts_time,dts_time,size,pos,flags``), so it reads the whole file
-once more, like hashing: it runs after a read and is remembered in the hash cache like the
+packet=codec_type,stream_index,pts_time,dts_time,size,pos,flags``), so it reads the whole file,
+like hashing: it runs while the file is hashed, so that the disk is read once for both
+(``videx_collector.collecting``), and is remembered in the hash cache like the
 zero-block check. Each audio or video stream with at least ``GAP_MIN_PACKETS`` timestamped
 packets is checked: its ``pts`` (else ``dts``) values are sorted, since B-frames are stored out
 of display order, and a step larger than both ``GAP_MIN_US`` and ``GAP_FACTOR`` times the
@@ -428,7 +429,7 @@ def _numbering(sequences: list[int | None], offsets: list[int], timed: bool) -> 
 
 @dataclass(frozen=True, slots=True)
 class Timeline:
-    """The checks for segments a downloader skipped or repeated, which run after a read: the
+    """The checks for segments a downloader skipped or repeated, which run while it is hashed: the
     timestamp-gap scan (``gaps``; None when it could not run), the fragment walk (``fragments``;
     None when the file's boxes could not be read), the MPEG-TS continuity counters, read from the
     same ffprobe run as the gaps, so they need not count towards completeness, and the video

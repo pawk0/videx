@@ -5,20 +5,22 @@ same command and operation ID.
 With a ``HashCache``, a file unchanged since it was last collected on this computer is not read
 again: its fingerprint and inspection come from the cache. ``verify`` reads every file anyway.
 
-Collecting has a local part (``prepare``: hash and inspect) and a server part (``submit_many``:
+Collecting has a local part (``prepare``: inspect and hash) and a server part (``submit_many``:
 identify and save). The server part sends several prepared files per request, but each file
 keeps its own command, so its outcome and any retry are its own.
 
 Preparing also runs the checks for detected issues (``videx_collector.detection``): the read
 checks, which are the zero-block check while hashing and the checks for skipped and repeated
-segments (the timeline) after it, and the probe checks with the inspection. A file whose
-fingerprint came from the cache was not read, so its read checks ran only if the cache
-remembers the zero-block check and the timeline from a read under the current read version.
+segments (the timeline) at the same time, and the probe checks with the inspection before both.
+A file whose fingerprint came from the cache was not read, so its read checks ran only if the
+cache remembers the zero-block check and the timeline from a read under the current read version.
 """
 
 import dataclasses
+import threading
 import time
 from collections.abc import Callable, Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -39,6 +41,7 @@ from videx_collector.hashing import (
     HashCancelled,
     HashError,
     HashResult,
+    LocalSnapshot,
     hash_file,
 )
 from videx_collector.inspection import (
@@ -47,7 +50,6 @@ from videx_collector.inspection import (
     InspectionError,
     ScanCancelled,
     UnreadableFile,
-    find_ffprobe,
     inspect,
     scan_timeline,
 )
@@ -240,8 +242,10 @@ def prepare(
     `verify` reads the file even if the cache knows it; `read_outdated` reads it only when its
     last read was under an older read version, so the checks that need a read run again.
 
-    `progress` gets (bytes, file size) as the file is read. With ffprobe the file is read
-    twice, for hashing and for the timestamp-gap scan, and each pass fills half of it.
+    A file to read is inspected first: the packet scan needs what the inspection finds, and runs
+    while the file is hashed (``_read``).
+
+    `progress` gets (bytes, file size) as the file is read.
 
     The result is ``ready`` to submit, or already final (failed, or cancelled and queued)."""
     item = CollectedFile(path)
@@ -250,16 +254,17 @@ def prepare(
         spared = None
     else:
         spared = cached  # Stands in for reading the file.
-    reading = _ReadProgress.of(progress, ffprobe)
+    before: LocalSnapshot | None = None  # A file to read, as it was before its inspection.
     if spared is not None:
         hashed_at_ns = spared.hashed_at_ns
         item.hashed = HashResult(spared.fingerprint, spared.snapshot, spared.zero_blocks)
         item.from_cache = True
     else:
         hashed_at_ns = time.time_ns()
-        item.hashed = _hash(item, cached, reading, cancelled)
-        if item.hashed is None:
-            return item
+        try:
+            before = LocalSnapshot.of(path)
+        except OSError as exc:
+            return _read_failure(item, HashError(str(exc)))
 
     inspected = None if spared is None else spared.inspection
     unreadable: tuple[DetectionInput, ...] = ()
@@ -269,15 +274,16 @@ def prepare(
         inspected, unreadable = _inspect(item, ffprobe)
 
     timeline = None if spared is None else spared.timeline
-    if spared is None:
-        if inspected is not None:
-            try:
-                timeline = _scan_timeline(item, inspected, ffprobe, reading, cancelled)
-            except ScanCancelled:
-                item.hashed = None
-                item.message = CANCELLED
-                return item
-        reading.finished(item.hashed.snapshot.size)  # Also when the packet scan did not run.
+    if before is not None:
+        try:
+            hashed, timeline = _read(path, before.size, inspected, ffprobe, progress, cancelled)
+            if hashed.snapshot != before:
+                raise FileChangedError("the file changed between inspecting and hashing it")
+        except HashError as exc:
+            return _read_failure(item, exc)
+        item.hashed = hashed
+        _add_read_warnings(item, hashed, cached, timeline)
+    assert item.hashed is not None
 
     item.inspection = _with_stream_size(UNKNOWN if inspected is None else inspected, timeline)
     item.warnings.extend(item.inspection.warnings)
@@ -303,36 +309,73 @@ def prepare(
     return item
 
 
-def _hash(
-    item: CollectedFile,
-    cached: CachedFile | None,
-    reading: _ReadProgress,
+def _read(
+    path: Path,
+    size: int,
+    inspected: Inspection | None,
+    ffprobe: str | None,
+    progress: Callable[[int, int], None] | None,
     cancelled: Callable[[], bool] | None,
-) -> HashResult | None:
-    """The file's fingerprint from reading it, with a warning when it differs from the
-    ``cached`` one although the file looks unchanged; None when the read did not finish, which
-    ``item`` then says."""
-    try:
-        hashed = hash_file(item.path, reading.hashing, cancelled)
-    except HashCancelled:
+) -> tuple[HashResult, Timeline | None]:
+    """Read the whole file, of ``size`` bytes: hash it and, when it was ``inspected``, scan its
+    packets.
+
+    Both run at the same time, so the disk is read once: whichever is behind finds what the
+    other just read still in the system's file cache. One after the other, the second would
+    read a file larger than that cache from the disk again. Each reads the whole file itself,
+    so how far apart they are changes only the speed. When one fails, the other stops.
+
+    Raises ``HashError`` when the file was not hashed completely (``HashCancelled`` when either
+    was cancelled)."""
+    if inspected is None:  # Without an inspection there is no container to scan by.
+        return hash_file(path, progress, cancelled), None
+    stop = threading.Event()
+
+    def stopped() -> bool:
+        return stop.is_set() or (cancelled is not None and cancelled())
+
+    def hashing_ended(future: Future[HashResult]) -> None:
+        if future.exception() is not None:
+            stop.set()
+
+    reading = _ReadProgress(progress, size)
+    with ThreadPoolExecutor(1, thread_name_prefix="hash") as pool:
+        hashing = pool.submit(hash_file, path, reading.hashing, stopped)
+        hashing.add_done_callback(hashing_ended)
+        timeline = None
+        try:
+            timeline = scan_timeline(
+                path,
+                inspected.technical.container,
+                ffprobe,
+                reading.scanning,
+                stopped,
+                inspected.primary_index,
+                inspected.technical.duration_us,
+            )
+            reading.scanning(size)  # Also when it could not finish.
+        except ScanCancelled:
+            stop.set()
+        except BaseException:
+            stop.set()
+            raise
+        hashed = hashing.result()  # Its error says why the scan was stopped, if it was.
+    if timeline is None:
+        raise HashCancelled("cancelled")
+    return hashed, timeline
+
+
+def _read_failure(item: CollectedFile, error: HashError) -> CollectedFile:
+    """``item`` after a read that did not finish: it says only why, as nothing else found about
+    the file is kept."""
+    item.warnings.clear()
+    if isinstance(error, HashCancelled):
         item.message = CANCELLED
-        return None
-    except FileChangedError:
+    elif isinstance(error, FileChangedError):
         item.move_to("failed", "The file changed while it was read; try again.")
-        return None
-    except HashError as exc:
-        item.move_to("failed", f"Hashing failed: {exc}")
-        return None
-    if (
-        cached is not None
-        and cached.snapshot == hashed.snapshot
-        and cached.fingerprint != hashed.fingerprint
-    ):
-        item.warnings.append(
-            "The content differs from when this file was last collected, although its size "
-            "and modification time did not change. The new fingerprint is used."
-        )
-    return hashed
+    else:
+        item.move_to("failed", f"Hashing failed: {error}")
+    return item
 
 
 def _inspect(
@@ -353,6 +396,27 @@ def _remember(cache: HashCache, item: CollectedFile, entry: CachedFile) -> None:
         cache.store(item.path, entry)
     except CacheError as exc:
         item.warnings.append(f"The local hash cache could not be updated: {exc}")
+
+
+def _add_read_warnings(
+    item: CollectedFile, hashed: HashResult, cached: CachedFile | None, timeline: Timeline | None
+) -> None:
+    """Warn when the content differs from the ``cached`` one although the file looks unchanged,
+    and when the checks for skipped and repeated segments are incomplete."""
+    if (
+        cached is not None
+        and cached.snapshot == hashed.snapshot
+        and cached.fingerprint != hashed.fingerprint
+    ):
+        item.warnings.append(
+            "The content differs from when this file was last collected, although its size "
+            "and modification time did not change. The new fingerprint is used."
+        )
+    if timeline is not None and not timeline.complete:
+        item.warnings.append(
+            "Skipped or repeated download segments could not be checked, so the detected "
+            "issues of this file are incomplete."
+        )
 
 
 def _with_stream_size(inspection: Inspection, timeline: Timeline | None) -> Inspection:
@@ -384,59 +448,29 @@ def _add_detections(
         )
 
 
-@dataclass(frozen=True, slots=True)
 class _ReadProgress:
-    """A file's progress while it is read: with ffprobe, hashing fills the first half and the
-    timestamp-gap scan the second."""
+    """A file's progress while it is hashed and its packets are scanned at the same time, each
+    on its own thread: the average of how far the two are."""
 
-    report: Callable[[int, int], None] | None
-    passes: int
+    def __init__(self, report: Callable[[int, int], None] | None, size: int) -> None:
+        self._report = report
+        self._size = size
+        self._hashed = self._scanned = 0
+        self._lock = threading.Lock()  # Held while reporting, so progress never goes back.
 
-    @classmethod
-    def of(cls, report: Callable[[int, int], None] | None, ffprobe: str | None) -> _ReadProgress:
-        return cls(report, 2 if find_ffprobe(ffprobe) is not None else 1)
+    def hashing(self, done: int, _size: int) -> None:
+        with self._lock:
+            self._hashed = done
+            self._send()
 
-    def hashing(self, done: int, size: int) -> None:
-        if self.report is not None:
-            self.report(done // self.passes, size)
+    def scanning(self, position: int) -> None:
+        with self._lock:
+            self._scanned = position
+            self._send()
 
-    def finished(self, size: int) -> None:
-        if self.report is not None:
-            self.report(size, size)
-
-    def scanning(self, size: int) -> Callable[[int], None]:
-        def reached(position: int) -> None:
-            if self.report is not None:
-                self.report((size + position) // 2, size)
-
-        return reached
-
-
-def _scan_timeline(
-    item: CollectedFile,
-    inspected: Inspection,
-    ffprobe: str | None,
-    reading: _ReadProgress,
-    cancelled: Callable[[], bool] | None,
-) -> Timeline:
-    """The checks for skipped and repeated segments after a read, with a warning when they are
-    incomplete."""
-    assert item.hashed is not None
-    timeline = scan_timeline(
-        item.path,
-        inspected.technical.container,
-        ffprobe,
-        reading.scanning(item.hashed.snapshot.size),
-        cancelled,
-        inspected.primary_index,
-        inspected.technical.duration_us,
-    )
-    if not timeline.complete:
-        item.warnings.append(
-            "Skipped or repeated download segments could not be checked, so the detected "
-            "issues of this file are incomplete."
-        )
-    return timeline
+    def _send(self) -> None:
+        if self._report is not None:
+            self._report((self._hashed + self._scanned) // 2, self._size)
 
 
 NEEDS_READ_WARNING = (

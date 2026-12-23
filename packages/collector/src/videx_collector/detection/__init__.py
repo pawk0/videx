@@ -8,7 +8,7 @@ The checks fall in two groups, each in its own module with its own version in
   lengths, mixed interlacing), with ``structure`` reading the sizes the container declares. Any
   collection runs them again, also from the hash cache, so raising ``PROBE_CHECKS_VERSION`` only
   inspects known files again.
-- ``read``: found where the whole file is read (zero-filled blocks while hashing, then the
+- ``read``: found where the whole file is read (zero-filled blocks while hashing, and the
   timeline: timestamp gaps, fragment numbers, MPEG-TS continuity, and video stored twice, in
   ``repeats``). Raising ``READ_CHECKS_VERSION`` makes the collector read known files in full
   again.

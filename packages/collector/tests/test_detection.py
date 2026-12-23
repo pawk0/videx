@@ -472,7 +472,7 @@ def test_an_unreadable_file_is_reported_in_an_incomplete_set(
 
 
 @pytest.mark.usefixtures("silent_inspection")
-def test_prepare_reports_gaps_and_splits_progress_between_the_reads(
+def test_prepare_reports_gaps_and_splits_progress_between_hash_and_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     found = Gaps(1, 4_000_000, 2_000_000, True, 0)
@@ -493,11 +493,6 @@ def test_prepare_reports_gaps_and_splits_progress_between_the_reads(
         return Timeline(found, Fragments())
 
     monkeypatch.setattr(collecting, "scan_timeline", scan)
-
-    def found_ffprobe(_configured: str | None) -> str:
-        return "ffprobe"
-
-    monkeypatch.setattr(collecting, "find_ffprobe", found_ffprobe)
     path = old_file(tmp_path / "a.mkv", data_block(2))
     size = path.stat().st_size
     seen: list[int] = []
@@ -522,11 +517,6 @@ def test_fragment_numbers_complete_a_set_the_timestamps_cannot(
         return Timeline(None, holes)
 
     monkeypatch.setattr(collecting, "scan_timeline", untimed)
-
-    def found_ffprobe(_configured: str | None) -> str:
-        return "ffprobe"
-
-    monkeypatch.setattr(collecting, "find_ffprobe", found_ffprobe)
     cache = HashCache(tmp_path / "cache.sqlite3")
     path = old_file(tmp_path / "a.mp4", data_block(2))
     seen: list[int] = []

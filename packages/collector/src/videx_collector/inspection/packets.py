@@ -25,9 +25,11 @@ from videx_collector.inspection.ffprobe import find_ffprobe, input_options
 
 # Containers in the ISO BMFF family, which can be fragmented MP4 without timestamps per fragment.
 ISO_CONTAINERS = frozenset({"mp4", "mov", "m4a", "3gp", "3g2", "mj2"})
-# The timestamp-gap scan reads the whole file, so its time limit grows with the file's size.
+# The timestamp-gap scan reads the whole file, so its time limit grows with the file's size. The
+# file is hashed meanwhile, and where the system's file cache does not serve both, each gets
+# about half of the disk's speed.
 GAP_SCAN_BASE_TIMEOUT = 120.0
-GAP_SCAN_MIN_RATE = 4 * 1024 * 1024  # bytes per second
+GAP_SCAN_MIN_RATE = 2 * 1024 * 1024  # bytes per second
 # Packet lines read between progress reports.
 GAP_SCAN_REPORT_EVERY = 2048
 
