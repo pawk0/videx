@@ -28,10 +28,14 @@ that proves too slow.
 ## Keep the match index in memory
 
 Every page that shows possible matches (an unassigned file's page in the browser) rebuilds
-`matching.Index` by loading and normalizing every video name and filename; scoring one file
-then takes a few milliseconds. On a synthetic 5,000-video catalog that is about 0.2 s per build
-(0.05 s at 1,000 videos). API identification no longer scores possible matches, so the
-collector never builds it.
+`matching.Index` by loading every video name and filename; scoring one file then takes a few
+milliseconds. Normalized names are remembered between builds (`matching.name_forms`), so on
+synthetic catalogs only the first build after a restart is slow: about 0.45 s, then 0.1 s, at
+5,000 videos (17,000 names), and about 2 s, then 0.6 s, at 20,000 videos (67,000 names). API
+identification no longer scores possible matches, so the collector never builds it.
+
+Keeping the whole index gains less when files are reviewed one by one, since each assignment
+changes the data and forces a rebuild.
 
 Keep the built index in the server process and rebuild it only when data that affects matching
 changed: video names, filenames, durations and technical metadata of assigned files, video

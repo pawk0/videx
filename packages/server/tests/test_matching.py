@@ -273,6 +273,20 @@ def test_file_suggestions_return_scores_best_first(api: Api, services: Services)
     ]
 
 
+def test_later_loads_reuse_names_and_see_a_renamed_video(api: Api, services: Services) -> None:
+    video_id = api.mutate("POST", "/videos", name="Quiet Harbour")["video_id"]
+    query = m.Query(["Loud Mountain.mkv"])
+    m.name_forms.cache_clear()
+    with services.database.read() as session:
+        assert m.load_index(session).suggest(query) == []
+        normalized = m.name_forms.cache_info().misses
+        assert m.load_index(session).suggest(query) == []
+        assert m.name_forms.cache_info().misses == normalized
+    api.mutate("PATCH", f"/videos/{video_id}", expected_revision=1, name="Loud Mountain")
+    with services.database.read() as session:
+        assert [s.id for s in m.load_index(session).suggest(query)] == [video_id]
+
+
 def test_file_page_shows_score_and_hides_merge_for_a_contradicting_record(
     client: TestClient, api: Api
 ) -> None:
