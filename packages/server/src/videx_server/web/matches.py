@@ -10,7 +10,7 @@ from videx_server.services import reads
 MATCH_REASONS = {
     "title_similarity": "similar to the video title",
     "filename_similarity": "similar to a known filename",
-    "video_stream_match": "same video stream size, probably a remux",
+    "video_stream_match": "same video stream size",
     "duration_match": "same duration",
     "duration_similarity": "similar duration",
     "duration_mismatch": "very different duration",

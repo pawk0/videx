@@ -344,6 +344,6 @@ def test_file_page_suggests_the_video_of_a_remux(client: TestClient, api: Api) -
     )["file_id"]
     sign_in(client)
     page = client.get(f"/files/{remux}").text
-    assert "same video stream size, probably a remux, same duration" in page
+    assert "same video stream size, same duration" in page
     assert f"v{known}" in page
     assert "912,345" in page
