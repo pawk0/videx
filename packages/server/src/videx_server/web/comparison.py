@@ -92,6 +92,35 @@ def _same_streams(unreviewed: list[Any], shown: list[Any]) -> dict[int, str]:
     return out
 
 
+def _check_notes(f: Any) -> list[tuple[str, str]]:
+    """Why a file may have more issues than the detected ones listed, each reason with a longer
+    explanation: the collector never checked it, could not run every check, or was an older one.
+    Empty when every current check ran, so only then does no listed issue mean none found."""
+    if f.detections_complete is None:
+        return [
+            (
+                "Not checked",
+                "The file has not been collected since the collector began checking for issues",
+            )
+        ]
+    notes: list[tuple[str, str]] = []
+    if not f.detections_complete:
+        notes.append(
+            (
+                "Some checks didn't run",
+                "Collect the file with “Re-read known files” and FFmpeg available to run them all",
+            )
+        )
+    if browse.checked_by_older(f):
+        notes.append(
+            (
+                "Checked by an older collector",
+                "Collect the file again to run the current checks",
+            )
+        )
+    return notes
+
+
 def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | None:
     """Unreviewed files beside the accepted ones, or each other, for deciding which to keep.
 
@@ -103,7 +132,8 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
     from the files it is compared with, when it differs from all of them; ``codec_mismatch`` and
     ``scan_mismatch`` say what they have instead when its video codec or scan type matches
     none of theirs. ``same_stream`` names the files shown that have the same video stream as an
-    unreviewed one.
+    unreviewed one. ``check_notes`` says of every file whose detected issues may not be all it
+    has, why.
     """
 
     def values(f: Any) -> dict[str, int | None]:
@@ -148,5 +178,6 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
         "codec_mismatch": _primary_mismatches("video_codec", unreviewed, watch, by_id),
         "scan_mismatch": _primary_mismatches("scan_type", unreviewed, watch, by_id),
         "same_stream": _same_streams(unreviewed, shown),
+        "check_notes": {f.id: _check_notes(f) for f in shown},
         "names": q.first_filenames(session, (f.id for f in shown)),
     }

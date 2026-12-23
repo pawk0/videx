@@ -76,7 +76,7 @@
       <tr><th>Size</th>{% for f in compare.files %}<td class="{{ 'best' if 'size' in best[f.id] }}">{{ f.fingerprint.byte_size | short_size }}{% if 'size' in best[f.id] %} ▲{% endif %}</td>{% endfor %}</tr>
       <tr><th>Video stream</th>{% for f in compare.files %}<td>{{ f.technical.video_stream_bytes | short_size }}{% if f.id in compare.same_stream %} <span title="The video streams have exactly the same size, the same codec and a similar duration, so the picture is probably identical: compare the audio, the container and the flaws instead">= same as {{ compare.same_stream[f.id] }}</span>{% endif %}</td>{% endfor %}</tr>
       <tr><th>Flaws</th>{% for f in compare.files %}<td class="wrap">{{ f.flaws or "—" }}</td>{% endfor %}</tr>
-      <tr><th>Detected issues</th>{% for f in compare.files %}<td class="wrap">{{ issue_list(f) or "—" }}</td>{% endfor %}</tr>
+      <tr><th>Detected issues</th>{% for f in compare.files %}<td class="wrap">{{ issue_list(f) or ("—" if not compare.check_notes[f.id]) }}{% for note, why in compare.check_notes[f.id] %}<div class="muted small" title="{{ why }}">{{ note }}</div>{% endfor %}</td>{% endfor %}</tr>
       {# Only when a compared file has a warned origin: shown once, on the first such file. #}
       {% for warned in compare.files if flagged[warned.id] %}{% if loop.first %}
       <tr><th>Origin warnings</th>{% for f in compare.files %}<td class="wrap">{{ origin_warnings(flagged[f.id]) or "—" }}</td>{% endfor %}</tr>

@@ -114,9 +114,9 @@ files and the join in the `detection` filter.
 
 ## Older-collector filter when versions differ
 
-The file list's "Checked by an older collector" filter and the file page's note
-(`_checks_condition` and `checked_by_older` in `services/browse.py`) compare each file's probe
-and read versions with the server's `PROBE_CHECKS_VERSION` and `READ_CHECKS_VERSION`
+The file list's "Checked by an older collector" filter and the notes on the file page and in the
+Compare panel (`_checks_condition` and `checked_by_older` in `services/browse.py`) compare each
+file's probe and read versions with the server's `PROBE_CHECKS_VERSION` and `READ_CHECKS_VERSION`
 (`videx_contracts.detections`). Server and collector ship together, but between upgrading one and
 the other both are wrong. With a newer collector they miss files checked by the previous one.
 With a newer server they include files that collecting with the installed collector cannot update, until the collector is upgraded too.
