@@ -9,8 +9,26 @@
 {% macro origin_warnings(flagged) -%}
 {% for o in flagged %}<div class="warn small" title="A warning set on this origin; it is shown with every file from it">⚠ <a href="/origins/{{ o.origin_id }}" class="wrap">{{ o.name }}</a>: {{ o.warning }}</div>{% endfor %}
 {%- endmacro %}
-{% macro queue_fields(queue) -%}
-{% if queue %}{% for k, v in queue.items() if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}{% endif %}
+{% macro start_queue_form(user, fields, first, label) -%}
+{# Not boosted: catalog.js submits it too, for a click on an item, and HTMX would not see which. #}
+<form method="post" action="/queues" id="start-queue" class="inline" hx-boost="false">
+  <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+  {% for k, v in fields.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+  <button type="submit" name="start" value="{{ first }}">{{ label }} ›</button>
+</form>
+{%- endmacro %}
+{% macro queue_field(queue) -%}
+{% if queue %}<input type="hidden" name="queue" value="{{ queue.id }}">{% endif %}
+{%- endmacro %}
+{% macro queue_nav(queue, position, label, title, finished) -%}
+<nav class="queue panel" aria-label="{{ label }}, one by one">
+  <strong>{{ title }} · {{ position.total }} left</strong>
+  {% if position.previous_id %}<a href="{{ queue.item_url(position.previous_id) }}">‹ Prev</a>{% else %}<span class="muted">‹ Prev</span>{% endif %}
+  {% if position.next_id %}<a href="{{ queue.item_url(position.next_id) }}">{{ "Skip" if position.index else "Next" }} ›</a>
+  {% elif position.total %}<span class="muted">End of the list</span>{% if position.previous_id %} <a href="/queues/{{ queue.id }}">Back to the first one left</a>{% endif %}
+  {% else %}<span>{{ finished }}</span>{% endif %}
+  <a href="{{ queue.list_url }}">Back to list</a>
+</nav>
 {%- endmacro %}
 {% macro origin_list(file_id, revision, origins, user, editable=True, all_filenames=[]) -%}
 {% if origins %}

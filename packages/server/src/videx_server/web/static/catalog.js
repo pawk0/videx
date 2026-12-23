@@ -1,5 +1,6 @@
-// Record pickers and bulk selection for the catalog. Everything here is an enhancement:
-// without it, picker fields still accept typed record numbers and checkboxes still submit.
+// Record pickers, bulk selection and review queues for the catalog. Everything here is an
+// enhancement: without it, picker fields still accept typed record numbers, checkboxes still
+// submit, and a list still starts its queue with the button above it.
 (() => {
   "use strict";
 
@@ -59,6 +60,20 @@
     [input.value, button.dataset.swapName] = [button.dataset.swapName, input.value];
     button.textContent = button.classList.toggle("swapped") ? "Tidied name" : "Name as in file";
     input.focus();
+  });
+
+  // A list to go through one by one: a plain click on an item's number starts the queue at it.
+  // Opening it in a new tab or window follows the link, to the item alone.
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("a[data-start-queue]");
+    if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    // A button of its own: the one shown keeps its value for when the page is gone back to.
+    const start = document.createElement("button");
+    [start.name, start.value, start.hidden] = ["start", link.dataset.startQueue, true];
+    const form = document.getElementById("start-queue");
+    form.append(start);
+    form.requestSubmit(start);
   });
 
   // Bulk selection: a header checkbox toggles every row; a label counts the selection.

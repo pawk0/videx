@@ -15,7 +15,8 @@ from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.web.comparison import comparison
 from videx_server.web.forms import Form, field_error
-from videx_server.web.listings import CompareQueue, clip_param, int_param, listing_params
+from videx_server.web.listings import clip_param, int_param, listing_params
+from videx_server.web.queues import VideosToCompare, queue_param
 from videx_server.web.requests import (
     checked_form,
     local_path,
@@ -24,7 +25,7 @@ from videx_server.web.requests import (
     see_other,
     submit,
 )
-from videx_server.web.templating import query_url, render
+from videx_server.web.templating import render
 
 router = APIRouter()
 
@@ -94,7 +95,7 @@ async def videos_page(request: Request) -> Response:
             "gaps": gaps,
             "unreviewed_sizes": sizes,
             "same_streams": same_streams,
-            "queue": CompareQueue(listing, text, clip).params if comparing else None,
+            "start_queue": VideosToCompare(listing, text, clip).start_fields if comparing else None,
         },
     )
 
@@ -118,24 +119,28 @@ async def video_create(request: Request) -> Response:
 async def video_page(request: Request, video_id: int) -> Response:
     user = await run_in_threadpool(require_user, request)
     params = request.query_params
-    queue = CompareQueue.parse(params.get)
     done_id = int_param(params.get("done"))
-    # Decisions made in the compare queue come back with ``advance``: once this video has no
-    # files left to compare, go on to the next one. They also come back with ``at``, the sort
-    # value the video had when the queue opened it, so a decision that changes it (such as its
-    # easy-call score) does not move the video to another place in the queue.
-    anchor = browse.Anchor.parse(params.get("at"))
-    # The files table's own sort; ``sort`` and ``dir`` are the queue's.
     listing = browse.Listing.parse(
         browse.FILE_SORTS, params.get("files_sort"), params.get("files_dir"), None, None
     )
-    if queue is not None and params.get("advance"):
-        position = await read(request, lambda session: queue.position(session, video_id, anchor))
-        if position.index is None and position.next_id is not None:
-            return see_other(query_url(f"/videos/{position.next_id}", queue.params, done=video_id))
+
+    def next_url(session: Session) -> str | None:
+        """The next video's page, once this one has no files left to compare."""
+        queue = queue_param(session, params.get, VideosToCompare)
+        if queue is None:
+            return None
+        position = queue.position(session, video_id)
+        if position.index is not None or position.next_id is None:
+            return None
+        return queue.item_url(position.next_id, done=video_id)
+
+    # Decisions made in the compare queue come back with ``advance``.
+    if params.get("advance") and (url := await read(request, next_url)) is not None:
+        return see_other(url)
 
     def load(session: Session) -> dict[str, object]:
         video = q.get_video(session, video_id)
+        queue = queue_param(session, params.get, VideosToCompare)
         detail = s.video_detail(session, video)
         names = {
             video.id: video.name,
@@ -164,11 +169,8 @@ async def video_page(request: Request, video_id: int) -> Response:
             "compare": comparison(session, video_files),
             "references": refs.items,
             "ref_names": ref_names,
-            "queue": None if queue is None else queue.params,
-            # For Prev and Skip, which leave this video, perhaps with files still to compare.
-            "leaving": None if queue is None else queue.leaving(session, video_id, anchor).params,
-            "position": None if queue is None else queue.position(session, video_id, anchor),
-            "anchor": None if queue is None else anchor or queue.anchor(session, video_id),
+            "queue": queue,
+            "position": None if queue is None else queue.position(session, video_id),
             "done": None if done_id is None else session.get(Video, done_id),
         }
 

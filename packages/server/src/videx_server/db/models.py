@@ -391,3 +391,19 @@ class BrowserSession(Base):
     credential_generation: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UtcMicros)
     expires_at: Mapped[datetime] = mapped_column(UtcMicros)
+
+
+class ReviewQueue(Base):
+    """A list being gone through one by one, in the order it had when that began."""
+
+    __tablename__ = "review_queues"
+    __table_args__ = (
+        CheckConstraint("kind IN ('unidentified', 'compare')", name="kind"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(Text)
+    list_query: Mapped[str] = mapped_column(Text)
+    item_ids_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UtcMicros)

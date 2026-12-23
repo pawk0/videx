@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from server_helpers import HASH_A, HASH_B, Api, fingerprint
+from server_helpers import HASH_A, HASH_B, Api, fingerprint, start_queue
 from test_web import sign_in
 from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
 
@@ -182,13 +182,13 @@ def test_unidentified_queue_keeps_the_issue_filter(client: TestClient, api: Api)
     last = collect(api, "c" * 64, SILENT, CUT)
     csrf = sign_in(client)
     listing = client.get("/files?video=unidentified&issue=audio_missing").text
-    assert f'href="/files/{clean}' not in listing
-    assert f'href="/files/{first}?queue=unidentified&amp;issue=audio_missing">' in listing
-    assert "Review one by one" in listing
+    assert f">#{first}</a>" in listing and f">#{clean}</a>" not in listing
 
-    page = client.get(f"/files/{first}?queue=unidentified&issue=audio_missing").text
+    opened = start_queue(client, "/files?video=unidentified&issue=audio_missing")
+    assert opened == f"/files/{first}?queue=1"
+    page = client.get(opened).text
     assert "Unidentified · 2 left" in page
-    assert f'href="/files/{last}?queue=unidentified&amp;issue=audio_missing">Skip' in page
+    assert f'href="/files/{last}?queue=1">Skip' in page
     assert 'href="/files?video=unidentified&amp;issue=audio_missing">Back to list' in page
 
     # Assigning moves on to the next file in the filtered list, skipping the clean one.
@@ -200,19 +200,16 @@ def test_unidentified_queue_keeps_the_issue_filter(client: TestClient, api: Api)
             "operation_id": str(uuid.uuid4()),
             "expected_revision": str(api.file(first)["revision"]),
             "video_id": str(video),
-            "queue": "unidentified",
-            "issue": "audio_missing",
+            "queue": "1",
         },
         follow_redirects=False,
     )
     assert response.status_code == 303, response.text
-    assert response.headers["location"] == (
-        f"/files/{last}?queue=unidentified&issue=audio_missing&done={first}"
-    )
+    assert response.headers["location"] == f"/files/{last}?queue=1&done={first}"
     # "Any issue" is carried too, and an unknown value is dropped.
-    page = client.get(f"/files/{last}?queue=unidentified&issue=any").text
+    page = client.get(start_queue(client, "/files?video=unidentified&issue=any")).text
     assert "Unidentified · 1 left" in page
-    page = client.get(f"/files/{last}?queue=unidentified&issue=made_up").text
+    page = client.get(start_queue(client, "/files?video=unidentified&issue=made_up")).text
     assert "Unidentified · 2 left" in page  # The clean file and this one.
 
 
@@ -287,7 +284,7 @@ def test_file_list_filters_by_checks(client: TestClient, api: Api) -> None:
 
     def listed(query: str) -> set[int]:
         body = client.get(f"/files?{query}").text.split("<tbody>", 1)[1]
-        return {int(m) for m in re.findall(r'<td><a href="/files/(\d+)(?:\?[^"]*)?">#', body)}
+        return {int(m) for m in re.findall(r'<td><a href="/files/(\d+)">#', body)}
 
     assert listed("checks=not_checked") == {manual}
     # A group that never ran, or did not run every check, leaves the file incomplete.
@@ -299,7 +296,7 @@ def test_file_list_filters_by_checks(client: TestClient, api: Api) -> None:
 
     page = client.get("/files?video=unidentified&checks=incomplete").text
     assert '<option value="incomplete" selected>Some checks didn&#39;t run</option>' in page
-    assert f'href="/files/{partial}?queue=unidentified&amp;checks=incomplete">' in page
+    assert f">#{partial}</a>" in page
     assert '<a href="/files">Clear filters</a>' in page
 
 
