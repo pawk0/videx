@@ -16,7 +16,7 @@ MATCH_REASONS = {
     "duration_mismatch": "very different duration",
     "partial_hash_match": "same hash as the provisional record",
     "size_match": "same size as the provisional record",
-    "fingerprint_conflict": "hash or size contradicts the provisional record",
+    "fingerprint_conflict": "different hash or size than the provisional record",
 }
 
 
