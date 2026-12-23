@@ -36,6 +36,7 @@ from videx_server.db.models import (
     FileFilename,
     FileOrigin,
     FileOriginFilename,
+    FileVideoStream,
     Origin,
     OriginWarning,
     Video,
@@ -43,6 +44,7 @@ from videx_server.db.models import (
 from videx_server.errors import not_found
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
+from videx_server.services.matching import DURATION_TOLERANCE_SHARE, DURATION_TOLERANCE_US
 from videx_server.services.reads import filter_files, filter_videos
 
 PER_PAGE_CHOICES = (25, 50, 100, 200)
@@ -174,6 +176,44 @@ _UNREVIEWED_SIZE = (
     .scalar_subquery()
 )
 
+# How many of a video's unreviewed files have the same video stream as another of its files that
+# is accepted or unreviewed, so their picture need not be judged; null when none has. This is
+# ``matching.VideoStream.same_encode`` in SQL, over the files the Compare panel shows.
+_Mine, _Other = aliased(File), aliased(File)
+_MyStream, _OtherStream = aliased(FileVideoStream), aliased(FileVideoStream)
+_duration_difference = func.abs(_Mine.duration_us - _Other.duration_us)
+_SAME_STREAM = (
+    exists()
+    .where(
+        _Other.video_id == _Mine.video_id,
+        _Other.id != _Mine.id,
+        _Other.assessment.in_(_CONSIDERED),
+        _OtherStream.file_id == _Other.id,
+        _OtherStream.byte_size == _MyStream.byte_size,
+        # An unknown codec or duration on either side does not rule a match out.
+        or_(
+            func.coalesce(_Mine.video_codec, "") == "",
+            func.coalesce(_Other.video_codec, "") == "",
+            func.lower(_Mine.video_codec) == func.lower(_Other.video_codec),
+        ),
+        or_(
+            _duration_difference.is_(None),
+            _duration_difference <= DURATION_TOLERANCE_US,
+            _duration_difference <= DURATION_TOLERANCE_SHARE * _Mine.duration_us,
+            _duration_difference <= DURATION_TOLERANCE_SHARE * _Other.duration_us,
+        ),
+    )
+    .correlate(_Mine, _MyStream)
+)
+SAME_STREAM_COUNT = (
+    select(func.nullif(func.count(_Mine.id), 0))
+    .select_from(_Mine)
+    .join(_MyStream, _MyStream.file_id == _Mine.id)
+    .where(_Mine.video_id == Video.id, _Mine.assessment == "unreviewed", _SAME_STREAM)
+    .correlate(Video)
+    .scalar_subquery()
+)
+
 VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "id": Video.id,
     "name": func.lower(Video.name),
@@ -183,6 +223,7 @@ VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "gap": GAP_SCORE,
     "unreviewed": _UNREVIEWED_COUNT,
     "unreviewed_size": _UNREVIEWED_SIZE,
+    "same_stream": SAME_STREAM_COUNT,
 }
 
 
@@ -658,6 +699,15 @@ def unreviewed_sizes(session: Session, video_ids: list[int]) -> dict[int, Unrevi
         for video_id, known, unknown in session.execute(stmt)
         if video_id is not None
     }
+
+
+def same_stream_counts(session: Session, video_ids: list[int]) -> dict[int, int]:
+    """Per video, how many unreviewed files share a video stream with another file; videos
+    where none does are left out."""
+    if not video_ids:
+        return {}
+    stmt = select(Video.id, SAME_STREAM_COUNT).where(Video.id.in_(video_ids))
+    return {video_id: count for video_id, count in session.execute(stmt) if count}
 
 
 # ---------------------------------------------------------------- origins

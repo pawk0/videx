@@ -1336,6 +1336,89 @@ def test_compare_list_shows_and_sorts_what_is_left_to_decide(client: TestClient,
     )
 
 
+def test_compare_list_counts_files_with_the_same_video_stream(client: TestClient, api: Api) -> None:
+    minute = 60_000_000
+    number = iter(range(1, 100))
+
+    def video(name: str, *streams: tuple[int | None, str | None, int | None, str]) -> int:
+        """A video with a file per (stream size, codec, duration, assessment)."""
+        video_id = api.mutate("POST", "/videos", name=name)["video_id"]
+        for size, codec, duration, assessment in streams:
+            n = next(number)
+            api.mutate(
+                "POST",
+                "/files",
+                fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+                technical={
+                    **technical(codec=codec, duration=duration),
+                    "video_stream_bytes": size,
+                },
+                filenames=[f"f{n}.mkv"],
+                video_id=video_id,
+                assessment=assessment,
+            )
+        return video_id
+
+    new = "unreviewed"
+    base = (500, "hevc", 60 * minute, "kept")
+    one = video("One", base, (500, "HEVC", 60 * minute, new), (501, "hevc", 60 * minute, new))
+    pair = video("Pair", (700, "h264", minute, new), (700, "h264", minute, new))
+    unknown = video("Unknown codec, duration", base, (500, None, None, new))
+    # 2% of the longer duration is the limit, and 2 seconds for short videos.
+    near = video("Near", base, (500, "hevc", 60 * minute - 72_000_000, new))
+    far = video("Far", base, (500, "hevc", 60 * minute - 72_000_001, new))
+    longer = video("Longer", (500, "hevc", 98 * minute, "kept"), (500, "hevc", 100 * minute, new))
+    short = video("Short", (5, "hevc", 10_000_000, "kept"), (5, "hevc", 12_000_000, new))
+    codec = video("Codec", base, (500, "h264", 60 * minute, new))
+    unmeasured = video("None", (None, "hevc", minute, "kept"), (None, "hevc", minute, new))
+    # A rejected file is not compared with.
+    rejected = video(
+        "Rejected",
+        base,
+        (900, "hevc", minute, "rejected"),
+        (900, "hevc", minute, new),
+    )
+    sign_in(client)
+
+    listing = client.get("/videos?files=to_compare").text
+    assert "sort=same_stream&amp;dir=desc" in listing
+    shown: dict[int, str] = {}
+    for video_id, row in re.findall(
+        r'<td><a href="/videos/(\d+)">v\d+</a></td>(.*?)</tr>', listing, re.DOTALL
+    ):
+        last = re.findall(r"<td[^>]*>(.*?)</td>", row, re.DOTALL)[-1]
+        shown[int(video_id)] = re.sub(r"<[^>]+>", "", last)
+        # The Compare panel marks files in exactly the videos counted here.
+        panel = client.get(f"/videos/{video_id}").text.split('id="compare"', 1)[1]
+        assert str(panel.count("same as #") or "") == shown[int(video_id)].split(" of ")[0]
+    assert shown == {
+        one: "1 of 2",
+        pair: "2 of 2",
+        unknown: "1 of 1",
+        near: "1 of 1",
+        far: "",
+        longer: "1 of 1",
+        short: "1 of 1",
+        codec: "",
+        unmeasured: "",
+        rejected: "",
+    }
+    assert "Same stream" not in client.get("/videos").text
+
+    def order(query: str) -> list[int]:
+        page = client.get(f"/videos?files=to_compare&{query}").text
+        return [int(m) for m in re.findall(r'<td><a href="/videos/(\d+)">v', page)]
+
+    blank = {far, codec, unmeasured, rejected}
+    assert order("sort=same_stream&dir=desc")[0] == pair
+    # Videos without a match come last either way.
+    assert set(order("sort=same_stream&dir=desc")[-4:]) == blank
+    assert set(order("sort=same_stream")[-4:]) == blank
+    # Going one by one follows the sort.
+    page = client.get(f"/videos/{pair}?queue=compare&sort=same_stream&dir=desc").text
+    assert "queue=compare&amp;sort=same_stream&amp;dir=desc" in page
+
+
 def test_compare_queue_keeps_its_order_as_decisions_change_the_easy_call(
     client: TestClient, api: Api
 ) -> None:

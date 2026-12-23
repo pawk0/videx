@@ -55,6 +55,7 @@ async def videos_page(request: Request) -> Response:
         dict[int, dict[str, int]],
         dict[int, browse.FileGap],
         dict[int, browse.UnreviewedSize],
+        dict[int, int],
     ]:
         page = browse.browse_videos(
             session,
@@ -66,9 +67,10 @@ async def videos_page(request: Request) -> Response:
         ids = [v.id for v in page.items]
         gaps = browse.file_gaps(session, ids) if comparing else {}
         sizes = browse.unreviewed_sizes(session, ids) if comparing else {}
-        return page, browse.assessment_counts(session, ids), gaps, sizes
+        same = browse.same_stream_counts(session, ids) if comparing else {}
+        return page, browse.assessment_counts(session, ids), gaps, sizes, same
 
-    result, counts, gaps, sizes = await read(request, load)
+    result, counts, gaps, sizes, same_streams = await read(request, load)
     filters: dict[str, object] = {
         "q": text,
         "clip": clip,
@@ -91,6 +93,7 @@ async def videos_page(request: Request) -> Response:
             "file_filters": browse.VIDEO_FILE_FILTERS,
             "gaps": gaps,
             "unreviewed_sizes": sizes,
+            "same_streams": same_streams,
             "queue": CompareQueue(listing, text, clip).params if comparing else None,
         },
     )

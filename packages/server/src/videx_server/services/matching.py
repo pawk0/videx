@@ -64,6 +64,9 @@ TYPO_MIN_LENGTH = 4
 TYPO_SIMILARITY = 85
 
 DURATION_BONUS = 0.2
+# Durations this close, or within this share of the longer one, count as the same video's.
+DURATION_TOLERANCE_US = 2_000_000
+DURATION_TOLERANCE_SHARE = 0.02
 DURATION_PENALTY = -0.2
 STREAM_BONUS = 0.8
 HASH_BONUS = 1.0
@@ -367,7 +370,7 @@ def name_similarity(a: Name, b: Name, weights: Weights) -> float:
 def _duration_component(a: int, b: int) -> float:
     longer = max(a, b)
     difference = abs(a - b)
-    tolerance = max(2_000_000, 0.02 * longer)
+    tolerance = max(DURATION_TOLERANCE_US, DURATION_TOLERANCE_SHARE * longer)
     if difference <= tolerance:
         return DURATION_BONUS
     if difference <= 3 * tolerance:
@@ -400,7 +403,8 @@ class VideoStream:
     duration_us: int | None = None
 
     def same_encode(self, other: VideoStream) -> bool:
-        """Whether both are probably the same encoded stream, as in a remux."""
+        """Whether both are probably the same encoded stream, as in a remux. The video list makes
+        the same test in SQL (``browse.SAME_STREAM_COUNT``)."""
         if self.byte_size != other.byte_size:
             return False
         if self.codec and other.codec and self.codec.lower() != other.codec.lower():
