@@ -182,7 +182,7 @@ uv run --offline pyrefly check
 uv run --offline lint-imports
 ```
 
-All pass (about 660 tests, ~45 s). The tests marked `ffmpeg` (real FFmpeg) are skipped where
+All pass (about 840 tests, ~1 min). The tests marked `ffmpeg` (real FFmpeg) are skipped where
 `ffmpeg` or `ffprobe` is missing; `VIDEX_REQUIRE_FFMPEG=1` makes that a failure, as in CI. Run
 them on the oldest supported FFmpeg too, as CI does, before pushing a change that touches
 inspection or detection:

@@ -5,9 +5,12 @@ A personal video catalog: a desktop collector identifies local video files by fi
 ## Documentation
 
 - [Design](docs/DESIGN.md): agreed product behavior; takes precedence over the other documents.
-- [Database schema](docs/SCHEMA.md)
-- [API contracts](docs/API.md)
-- [Deployment notes](docs/DEPLOYMENT.md)
+- [Database schema](docs/SCHEMA.md): how it is stored, and what the database enforces.
+- [API contracts](docs/API.md): payloads, protocol, and errors.
+- [Deployment notes](docs/DEPLOYMENT.md): installing, configuring, and operating the server.
+- [Backlog](docs/BACKLOG.md): ideas set aside for later.
+
+State each rule in one of these and link to it from the others, so they cannot drift apart.
 
 ## Repository layout
 
@@ -18,7 +21,7 @@ One [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/) with
 | `packages/contracts` | `videx-contracts` | Pydantic request/response models, enums, error codes, identity-tag parsing. Depends only on Pydantic. |
 | `packages/server` | `videx-server` | FastAPI JSON API, browser catalog (Jinja + HTMX), services, SQLAlchemy models, Alembic migrations, receipts, preview tokens, naming. |
 | `packages/collector` | `videx-collector` | PySide6 desktop app: hashing, media inspection, API client, rename flow, credential storage. |
-| `fixtures/` | — | Language-neutral JSON test cases (canonicalization digests, contract examples, filename parsing) shared by all packages. |
+| `fixtures/` | — | Language-neutral JSON test cases (canonicalization digests, filename matching), used by the server tests. |
 
 Import boundaries are enforced by `lint-imports`: contracts imports neither application, and the server and collector never import each other. Database models stay inside the server.
 

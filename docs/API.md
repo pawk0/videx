@@ -2,9 +2,9 @@
 
 Status: agreed API contracts for the initial version; implemented as Pydantic models in `packages/contracts` and routes in `packages/server`. Section 12 points to the follow-on specifications written alongside the code.
 
-Last updated: 2026-12-16
+Last updated: 2026-12-22
 
-This document translates [DESIGN.md](DESIGN.md) and [SCHEMA.md](SCHEMA.md) into the initial collector/server contract and the application commands used by the browser catalog. DESIGN.md takes precedence on behavior. Database models remain private to the server; request and response models are separate Pydantic contracts.
+This document translates [DESIGN.md](DESIGN.md) and [SCHEMA.md](SCHEMA.md) into the initial collector/server contract and the application commands used by the browser catalog. It states payloads, protocol, and errors; the behavior behind them is in DESIGN.md, which takes precedence, and is linked rather than repeated. Database models remain private to the server; request and response models are separate Pydantic contracts.
 
 ## 1. Transport and common types
 
@@ -24,15 +24,15 @@ Shared metadata shapes:
 
 | Object | Fields |
 |---|---|
-| `PrimaryVideo` | `video_codec: string|null`, `width: integer|null`, `height: integer|null`, `scan_type: progressive|interlaced|null` |
-| `TechnicalMetadata` | `duration_us: integer|null`, `container: string|null`, `primary_video: PrimaryVideo`, `bitrate_bps: integer|null`, `video_stream_bytes: integer|null` |
-| `OriginInput` | `kind: website|url|magnet`, `value: string`, optional `label: string|null`, `notes: string|null` |
+| `PrimaryVideo` | `video_codec: string\|null`, `width: integer\|null`, `height: integer\|null`, `scan_type: progressive\|interlaced\|null` |
+| `TechnicalMetadata` | `duration_us: integer\|null`, `container: string\|null`, `primary_video: PrimaryVideo`, `bitrate_bps: integer\|null`, `video_stream_bytes: integer\|null` |
+| `OriginInput` | `kind: website\|url\|magnet`, `value: string`, optional `label: string\|null`, `notes: string\|null` |
 | `OriginAssociation` | `origin_id`, `kind`, `value`, `label`, `notes`, `added_at`, `filenames: string[]` |
-| `Component` | `id`, `component_video_id`, `position`, `notes: string|null` |
+| `Component` | `id`, `component_video_id`, `position`, `notes: string\|null` |
 | `RenameEvent` | `event_id`, `file_id`, `previous_filename`, `new_filename`, `completed_at` |
-| `Warning` | `code: string`, `message: string`, `field: string|null` |
+| `Warning` | `code: string`, `message: string`, `field: string\|null` |
 | `ChecksRun` | `version: integer`, `complete: boolean` |
-| `DetectionSet` | `probe: ChecksRun|null`, `read: ChecksRun|null`, `items: DetectionInput[]` |
+| `DetectionSet` | `probe: ChecksRun\|null`, `read: ChecksRun\|null`, `items: DetectionInput[]` |
 | `DetectionInput` | `code: string`, `details: object` |
 | `Detection` | `code: string`, `details: object`, `dismissed: boolean` |
 
@@ -40,7 +40,7 @@ All fields in response objects are present. Technical metadata is nullable at th
 
 Container/codec strings are inspection identifiers, not filename labels or encoder claims. Initial codec identifiers used by naming are `av1`, `h264`, `hevc`, and `vp9`; other nonblank identifiers are retained without inventing a supported tag. Extraction mappings and duration precedence belong in the later collector extraction specification.
 
-Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionSet`. The collector's checks form two groups, each with its own version: the probe checks (`unreadable`, `truncated`, `audio_missing`, `audio_video_length_mismatch`, `mixed_interlacing`), which run with media inspection, and the read checks (`zero_filled_blocks`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`), which need the whole file read. `probe` and `read` each give the version of that group that ran, a positive integer, and whether every check of it ran (`complete`); null, or omitted, means the group did not run and the set makes no claim about its codes. At least one group ran, and every item's code belongs to a group that ran. `items` has at most 32 entries, sorted by `code` in code-point order, without repeated codes; an empty list means the checks that ran found nothing. Sets with the single `detector_version` and `complete` of collectors up to 0.19.0 are rejected like any invalid value. A `code` is one of `zero_filled_blocks`, `truncated`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`, `audio_missing`, `audio_video_length_mismatch`, and `mixed_interlacing`; any other is rejected like any invalid value. `details` is a flat object of at most 16 keys, each a lowercase letter followed by at most 63 lowercase letters, digits, or underscores, each value a JSON integer, a boolean, or a string of at most 200 characters; no nested values, nulls, or floats. The codes and their details are specified with the collector's checks (section 12); `videx_contracts.detections` holds the list and the sentence for each code, shared by the collector and the server.
+Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionSet`. The collector's checks form two groups, each with its own version: the probe checks (`unreadable`, `truncated`, `audio_missing`, `audio_video_length_mismatch`, `mixed_interlacing`), which run with media inspection, and the read checks (`zero_filled_blocks`, `timestamp_gaps`, `missing_fragments`, `continuity_breaks`), which need the whole file read. `probe` and `read` each give the version of that group that ran, a positive integer, and whether every check of it ran (`complete`); null, or omitted, means the group did not run and the set makes no claim about its codes. At least one group ran, and every item's code belongs to a group that ran. `items` is sorted by `code` in code-point order, without repeated codes; an empty list means the checks that ran found nothing. Sets with the single `detector_version` and `complete` of collectors up to 0.19.0 are rejected like any invalid value. A `code` outside the two groups is rejected like any invalid value. `details` is a flat object of at most 16 keys, each a lowercase letter followed by at most 63 lowercase letters, digits, or underscores, each value a JSON integer, a boolean, or a string of at most 200 characters; no nested values, nulls, or floats. The codes and their details are specified with the collector's checks (section 12); `videx_contracts.detections` holds the list and the sentence for each code, shared by the collector and the server.
 
 ## 2. Authentication and browser boundary
 
@@ -53,15 +53,15 @@ Detected issues ([DESIGN.md](DESIGN.md#detected-issues)) travel as a `DetectionS
   "hash_algorithms": ["blake3"],
   "preview_ttl_seconds": 1800,
   "receipt_retention": "indefinite",
-  "server_version": "0.20.0",
+  "server_version": "0.23.0",
   "detector_version": 8,
   "max_batch_items": 100,
-  "probe_checks_version": 7,
-  "read_checks_version": 7
+  "probe_checks_version": 8,
+  "read_checks_version": 9
 }
 ```
 
-`server_version` is the installed server's release, for display. `probe_checks_version` and `read_checks_version` are the versions of the two groups of the collector's detected-issue checks this server expects (section 1); a collector whose own versions differ warns that one of the two needs upgrading, and one talking to a server that leaves them out (up to 0.19.0) warns that the server refuses what it saves. `detector_version` is always 8: collectors up to 0.19.0 had one version for all checks, never 8, so they warn that they need upgrading; they cannot read this server's file records. `max_batch_items` is the most items a batch request may hold; a client sends no more than the smaller of this and its own limit. Servers up to 0.18.0 leave out `server_version`, `detector_version`, and `max_batch_items`, and servers up to 0.19.0 the checks versions; clients treat them as unknown.
+`server_version` is the installed server's release, for display. `probe_checks_version` and `read_checks_version` are the versions of the two groups of the collector's detected-issue checks this server expects (section 1; the current values are in `videx_contracts.detections`); a collector whose own versions differ warns that one of the two needs upgrading, and one talking to a server that leaves them out (up to 0.19.0) warns that the server refuses what it saves. `detector_version` is always 8: collectors up to 0.19.0 had one version for all checks, never 8, so they warn that they need upgrading; they cannot read this server's file records. `max_batch_items` is the most items a batch request may hold; a client sends no more than the smaller of this and its own limit. Servers up to 0.18.0 leave out `server_version`, `detector_version`, and `max_batch_items`, and servers up to 0.19.0 the checks versions; clients treat them as unknown.
 
 Clients must ignore fields of this response they do not know, even where they reject unknown fields elsewhere: it is the first answer a client reads, so a newer server must not make an older client think it is broken.
 
@@ -75,9 +75,9 @@ The browser uses server-rendered pages and HTMX forms calling the same applicati
 
 All state-changing browser forms, including preview requests, sign-in, and sign-out, require CSRF validation. Other browser URLs are a view-design detail, not a second JSON API. HTML forms must retain operation IDs across uncertain submissions, just as the collector does.
 
-Sessions expire exactly seven days after sign-in, without renewal. Authentication checks expiry and credential generation on every request. API-key changes invalidate sessions across restarts. Cookies use HttpOnly, SameSite=Lax, and Secure when the external connection is HTTPS; trusted proxy configuration determines that scheme. Direct HTTP remains supported as specified in DESIGN.md. Never store the API key in a session record.
+Session lifetime and revocation follow [DESIGN.md](DESIGN.md#access-and-credentials); expiry is exact, and authentication checks it and the credential generation on every request. Cookies use HttpOnly, SameSite=Lax, and Secure when the external connection is HTTPS; trusted proxy configuration determines that scheme. Never store the API key in a session record.
 
-The configured API key must be at least 32 characters; fail startup otherwise. Compare submitted keys in constant time for both collector and browser authentication. Each session records `credential_generation = lowercase hex HMAC-SHA-256(key = UTF-8 API key, message = "videx-session-generation-v1")`, and authentication compares it with the value derived from the currently configured key. Changing the key therefore invalidates sessions across restarts without separate persisted state. Application-level sign-in rate limiting is not part of v1; the key length makes guessing impractical, and a reverse proxy may add limits.
+Compare submitted keys in constant time for both collector and browser authentication. Each session records `credential_generation = lowercase hex HMAC-SHA-256(key = UTF-8 API key, message = "videx-session-generation-v1")`, and authentication compares it with the value derived from the currently configured key. Changing the key therefore invalidates sessions across restarts without separate persisted state. Application-level sign-in rate limiting is not part of v1; the minimum key length (startup fails below 32 characters) makes guessing impractical, and a reverse proxy may add limits.
 
 ## 3. Mutation acknowledgments, retries, and revisions
 
@@ -160,7 +160,7 @@ Identification returns:
 
 `exact_match` is `FileSummary|null`, found only by the complete fingerprint. `identity_hint.status` is `absent | consistent | conflicting | ambiguous | malformed | unresolved`; the candidate IDs are hints parsed from the submitted basename. A well-formed tag pointing to no candidate is unresolved. Consistency requires the exact match and correct video assignment. Ambiguous/malformed tags do not prevent catalog collection but block normal renaming.
 
-Identification does not return possible matches: scoring every video for every file made identifying a large batch slow, and possible matches are reviewed where a file is assigned, on its page in the browser catalog (DESIGN.md, [Identification workflow](DESIGN.md#identification-workflow)). Identification does not assign videos, complete records, change assessments, or create ancestry. The collector may use hints while hashing, but must finish hashing before identification or saving.
+Identification does not return possible matches, which are reviewed on a file's page in the browser catalog ([Identification workflow](DESIGN.md#identification-workflow)), and does not assign videos, complete records, change assessments, or create ancestry. The collector may use hints while hashing, but must finish hashing before identification or saving.
 
 ## 5. Ordinary catalog commands
 
@@ -181,7 +181,7 @@ File creation and PATCH take no detected issues; only collection records them (s
 
 Manual creation must leave at least one filename, origin, or full hash. A complete duplicate fingerprint returns `409 fingerprint_exists` with the existing file ID, without adding any part of the manual entry. Use collection for exact-match encounter handling. Manual entries may be complete and unassigned.
 
-Ordinary file PATCH may edit a provisional fingerprint only while the resulting fingerprint stays provisional; this is also how a mistaken manual hash or size is fixed before completion. A PATCH leaving a record with no filename, origin, or full hash returns `409 insufficient_file_identity`. Completing it requires the confirmed workflow in section 6. A complete fingerprint can only change through section 7's correction action. Assessment edits use explicit commands below, never metadata PATCH. Completing a record or correcting its fingerprint cannot change it into a description of different bytes.
+Ordinary file PATCH may edit a provisional fingerprint only while the resulting fingerprint stays provisional; this is also how a mistaken manual hash or size is fixed before completion. A PATCH leaving a record with no filename, origin, or full hash returns `409 insufficient_file_identity`. Completing it requires the confirmed workflow in section 6. A complete fingerprint can only change through section 7's correction action. Assessment edits use explicit commands below, never metadata PATCH.
 
 `components` is the entire proposed ordered occurrence list. Each entry has `component_video_id`, `position`, optional `notes=null`, and optional `id` identifying an existing occurrence owned by this video. Omit `id` for a new occurrence. Omitted existing occurrences are explicitly removed; retain existing IDs and notes when reordering (notes omitted on an existing entry mean unchanged). IDs may appear only once and positions must be distinct. Repeated component videos are allowed. New-video components cannot supply IDs. Responses expose generated IDs through a subsequent GET.
 
@@ -207,8 +207,6 @@ These suffixes append to `/files/{file_id}`, except `/corrections` and `/filenam
 
 Attach reuses the existing date. All supplied filename links must refer to names already owned by that file; adding an encountered name is a separate command unless included in creation or collection. Omitted labels/notes preserve existing values; explicit different values on an existing association return `409 origin_details_conflict` instead of overwriting. Resolve by a revision-checked edit. Newly attached optional details default to null. Correction into an already-attached destination explicitly replaces its label/notes with the supplied final values, unions confirmed filename links, and retains the earlier date. The file revision protects that review. Other files are unaffected. Removing the last qualifying manual-entry detail is blocked with `409 insufficient_file_identity`.
 
-Shared video assignment is never sufficient authorization to infer an origin or filename link.
-
 ### Assessment commands
 
 `POST /files/{file_id}/assessment` takes `{operation_id, expected_revision, assessment}`. It changes only that file, retains flaws/notes, and returns `{file_id, revision, assessment}` under `file.assessment.set.v1`. This covers ordinary keep, reject, later status edits, and keeping an encode while leaving its parent unchanged.
@@ -217,7 +215,7 @@ Actions changing several assessments use the signed preview commands in section 
 
 ## 6. Collection, metadata review, and provisional completion
 
-Collection saves each selected local file as its own command. A later failure does not roll back earlier saves; normal collection continues to other selected files. Several commands can travel in one `POST /collection-batches` request (below), which saves them in one transaction; a refused command still saves nothing of its own and does not stop the others.
+Collection saves each selected local file as its own command, so a later failure does not roll back earlier saves. Several commands can travel in one `POST /collection-batches` request (below).
 
 `POST /collections` takes:
 
@@ -243,8 +241,8 @@ Collection saves each selected local file as its own command. A later failure do
     "video_stream_bytes": 912345
   },
   "detections": {
-    "probe": {"version": 7, "complete": true},
-    "read": {"version": 8, "complete": true},
+    "probe": {"version": 8, "complete": true},
+    "read": {"version": 9, "complete": true},
     "items": [
       {"code": "zero_filled_blocks", "details": {"blocks": 48, "first_offset": 734003200}}
     ]
@@ -260,7 +258,7 @@ Without a token, the server finds or inserts the complete fingerprint, adds the 
 
 Unknown extracted values never clear known values. For `primary_video`, compatible non-null values may fill missing fields only when none of its supplied known values conflicts. Any conflict in that group requires review of the entire group; do not assemble metadata from conflicting stream selections. Differences in other known metadata or origin details also require review. Return `409 collection_review_required` with conflict descriptions and save nothing, including no filename or origin additions.
 
-`detections` is an optional `DetectionSet`, null by default: null means the collector makes no claim, and the stored set stays. A supplied set is applied in the same transaction by the replacement rule in DESIGN.md ([Detected issues](DESIGN.md#detected-issues)), group by group, looking only at each group's `version` and `complete`. A group the set does not report keeps its stored run and codes. A group that never ran takes the incoming run. A complete stored run is replaced only by a complete run with a higher version; an incomplete stored run is replaced by any complete run, or by an incomplete run with a higher version. A replaced group's codes are replaced with the incoming ones of that group; any other incoming run is ignored with its codes, without an error or warning. A replacement keeps `dismissed` for codes in both runs. Detected issues never produce conflicts or `collection_review_required`, and a save refused for any reason stores none of them. A changed set increments the file revision. Collection previews include the resulting set in the proposed file, and reviewed commits and merges that include a collection apply it by the same rule.
+`detections` is an optional `DetectionSet`, null by default: null means the collector makes no claim, and the stored set stays. A supplied set is applied in the same transaction, group by group, by the replacement rule in DESIGN.md ([Detected issues](DESIGN.md#detected-issues)); a run that rule ignores is dropped with its codes, without an error or warning. Detected issues never produce conflicts or `collection_review_required`, and a save refused for any reason stores none of them. A changed set increments the file revision. Collection previews include the resulting set in the proposed file, and reviewed commits and merges that include a collection apply it by the same rule.
 
 `POST /collection-batches` takes `{items}`: 1–100 `/collections` bodies, each with its own distinct `operation_id`, and an optional `preview_token` like a single save. It is transport only: the batch has no operation ID or receipt of its own and returns no `Idempotency-Replayed` header. The server processes the items in order in one `BEGIN IMMEDIATE` transaction, each exactly as `POST /collections` would but in its own savepoint and under its own receipt (`collection.save.v1`, the same kind and digest as a single save). An item refused with an error (for example `collection_review_required`, `merge_required`, or an expired or stale preview) is rolled back to its savepoint, saves nothing, and does not stop the others; the items that succeed commit together. An unexpected server failure rolls back the whole transaction, and the server then saves the items again one transaction each, so the failure is reported only for the items it affects and the others are still saved. If the write transaction cannot start because the database is busy, the whole request returns `503 server_busy` and nothing is saved. The 200 response is `{items}`, one entry per item in order:
 
@@ -271,11 +269,11 @@ An invalid item, a repeated `operation_id`, or a list outside 1–100 rejects th
 
 Review uses `POST /collection-previews` with:
 
-- `collection`: the same fingerprint/filename/technical/origins object, excluding `operation_id` and `preview_token`.
+- `collection`: the same fingerprint/filename/technical/origins/detections object, excluding `operation_id` and `preview_token`. Include `detections` here when the save will send it: a commit whose collection differs from the reviewed one is refused with `400 preview_action_mismatch`.
 - `complete_file_id: integer|null`, default null; set only when the user explicitly identifies a provisional record as this file.
 - `resolutions`: conflict choices, default `[]`, in the format below.
 
-The response is the preview envelope in section 7, with action `collection`. It includes the exact proposed resulting file, filename/origin additions, and metadata before/after values. A supplied `complete_file_id` always requires a ready preview and explicit confirmation, even when its partial hash matches. If the provisional record's already-known hash or size differs from the collected fingerprint, the preview is `blocked` with `fingerprint_mismatch`: those values describe different bytes. When the known value was a manual mistake, fix it first with an ordinary revision-checked PATCH that keeps the record provisional, then regenerate the preview. If the full fingerprint belongs to another record, return `409 merge_required` with provisional and survivor IDs; use an explicit merge preview.
+The response is the preview envelope in section 7, with action `collection`. It includes the exact proposed resulting file, filename/origin additions, and metadata before/after values. A supplied `complete_file_id` always requires a ready preview and explicit confirmation, even when its partial hash matches. If the provisional record's already-known hash or size differs from the collected fingerprint, the preview is `blocked` with `fingerprint_mismatch`; a manual mistake is fixed first with an ordinary PATCH (section 5). If the full fingerprint belongs to another record, return `409 merge_required` with provisional and survivor IDs; use an explicit merge preview.
 
 Commit a ready collection preview using `/collections`, the exact reviewed collection, and its token. The token carries the provisional target and resolutions; they cannot be substituted at commit. The server completes or creates/reuses the file, applies reviewed metadata, records names/origins, and writes the receipt together. Relevant state changes return `409 preview_stale`, with nothing saved. Manual provisional completion without a current local selection uses section 7's `complete_fingerprint` action.
 
@@ -335,18 +333,18 @@ Expiry is exact: a new operation is invalid when server time is at or after `exp
 | `keep_encode_supersede_source`: `{file_id}` | Proposal includes the child/parent status changes. Same result shape; kind `file.keep_encode.v1`. |
 | `correct_fingerprint`: `{file_id, fingerprint: Fingerprint, same_bytes_confirmed: true}` | Proposal includes old/new fingerprint and file revision. Result `{file_id, revision}`; kind `file.fingerprint.correct.v1`. |
 | `complete_fingerprint`: `{file_id, fingerprint: Fingerprint, same_file_confirmed: true}` | Proposal includes provisional/current and complete fingerprint. Result `{file_id, revision}`; kind `file.fingerprint.complete.v1`. |
-| `merge_provisional`: `{provisional_file_id, survivor_file_id, same_file_confirmed: true, collection: <collection object>|null}` | Proposal is the full merged review model below. Result `{removed_file_id, survivor_file_id, revision, changed_related_files: [{file_id, revision}]}`; kind `file.merge.v1`. Optional collection defaults to null. |
+| `merge_provisional`: `{provisional_file_id, survivor_file_id, same_file_confirmed: true, collection: <collection object>\|null}` | Proposal is the full merged review model below. Result `{removed_file_id, survivor_file_id, revision, changed_related_files: [{file_id, revision}]}`; kind `file.merge.v1`. Optional collection defaults to null. |
 | `merge_video`: `{duplicate_video_id, survivor_video_id, same_video_confirmed: true}` | Proposal includes both videos' current values (`before.survivor`, `before.duplicate`), the survivor's resulting values (`result`), `moved_file_ids`, `redirected_clip_ids`, `redirected_components: [{video_id, occurrence_id, position}]`, and `blockers`. Takes no resolutions. Result `{removed_video_id, survivor_video_id, revision, changed_files: [{file_id, revision}], changed_related_videos: [{video_id, revision}]}`; kind `video.merge.v1`. |
 
 The explicit identity assertions record the user's intent in the proposed command; they do not constitute fingerprint evidence. A ready token still requires the normal confirmation step.
 
-Replacement requires distinct files with the same non-null video assignment. Compute old rejected and replacement kept, then apply the direct-parent rule against those final statuses. Review the old file, replacement, direct parent, and all direct child links/types/statuses relevant to eligibility. A new sibling invalidates the preview. Never walk further up ancestry. `keep_encode_supersede_source` requires a re-encode with a known direct parent and changes exactly that child and parent. Neither action edits notes or flaws.
+Replacement requires distinct files with the same non-null video assignment, and computes the final statuses by the rules in [DESIGN.md](DESIGN.md#assessment-and-replacement). `keep_encode_supersede_source` requires a re-encode with a known direct parent and changes exactly that child and parent. Neither action edits notes or flaws.
 
-Correction requires an already-complete fingerprint and addresses a manual-entry mistake about the same bytes. The schema does not record ingestion provenance; the contract requires the explicit assertion and never offers this action as a way to save newly collected, different bytes. A duplicate destination returns `409 fingerprint_exists`, without merging. The resulting fingerprint stays complete. Provisional completion similarly requires explicit identification and returns `409 merge_required` if another complete record owns the proposed fingerprint. Its preview is blocked with `fingerprint_mismatch` when the record's already-known hash or size differs from the proposed complete fingerprint.
+Correction requires an already-complete fingerprint; what it is for is defined in [DESIGN.md](DESIGN.md#identification-workflow). The schema does not record ingestion provenance, so the contract requires the explicit assertion and never offers this action as a way to save newly collected, different bytes. A duplicate destination returns `409 fingerprint_exists`, without merging. Provisional completion similarly requires explicit identification and returns `409 merge_required` if another complete record owns the proposed fingerprint. A completion or merge preview is `blocked` with `fingerprint_mismatch` when a hash or size already known on the provisional record differs from the complete fingerprint.
 
-File merge supports only provisional → complete, regardless of whether the survivor has a video assignment. Both records must exist and be distinct. The survivor ID and complete fingerprint are fixed. Any hash or size already known on the provisional record must equal the survivor's; otherwise the preview is blocked with `fingerprint_mismatch`. Do not expose complete → complete file merges.
+File merge supports only provisional → complete, regardless of whether the survivor has a video assignment. Both records must exist and be distinct. The survivor ID and complete fingerprint are fixed. Do not expose complete → complete file merges.
 
-Video merge moves every reference to the duplicate (assigned files, clip-source links, and incoming component entries) to the survivor and deletes the duplicate. The videos must exist and be distinct (`409 invalid_action_state` otherwise). The survivor keeps its name; empty notes, `unknown` clip classification, a null source, and an empty component list are filled from the duplicate. The preview is `blocked`, without resolutions, on `self_link` (one video is the other's source or component), `notes_conflict`, `classification_conflict` (`clip` versus `not_clip`), `source_conflict`, `components_conflict` (both lists non-empty and different), or `cycle_detected` in the merged video graph; the user fixes these with ordinary edits and regenerates the preview. A ready preview with moved files warns `identity_tag_stale`. Changed files, clips, and component owners receive new revisions.
+Video merge follows the rules in [DESIGN.md](DESIGN.md#merging-duplicate-videos). The videos must exist and be distinct (`409 invalid_action_state` otherwise). The preview is `blocked`, without resolutions, on `self_link` (one video is the other's source or component), `notes_conflict`, `classification_conflict` (`clip` versus `not_clip`), `source_conflict`, `components_conflict` (both lists non-empty and different), or `cycle_detected` in the merged video graph; the user fixes these with ordinary edits and regenerates the preview. A ready preview with moved files warns `identity_tag_stale`. Changed files, clips, and component owners receive new revisions.
 
 The merge review model contains:
 
@@ -355,9 +353,9 @@ The merge review model contains:
 - `parent_sets: [{child_file_id, before_parent_file_ids, proposed_parent_file_ids}]` for the survivor and every incoming child affected by redirection. It also shows any affected child's derivation type and revision.
 - `conflicts` for incompatible fields/origin details, and `blockers` for self-links, cycles, or parent limits in the proposed final graph.
 
-Fill empty values and union nonconflicting details; do not silently discard conflicting assessments, assignments, technical values, notes, or flaws. Resolutions use section 6's format. To resolve relationship blockers, a `value` resolution for the server-provided parent-set key supplies the complete explicitly reviewed final parent set for that affected child. It may retain or remove proposed links and must satisfy all graph/type rules; unrelated new parents require a separate ordinary edit. Show every dropped link in the ready proposal. If a different derivation type is needed on another child, edit it explicitly and regenerate the merge preview.
+What is filled, combined, or put up for resolution is defined in [DESIGN.md](DESIGN.md#identification-workflow). Resolutions use section 6's format. To resolve relationship blockers, a `value` resolution for the server-provided parent-set key supplies the complete explicitly reviewed final parent set for that affected child. It may retain or remove proposed links and must satisfy all graph/type rules; unrelated new parents require a separate ordinary edit. Show every dropped link in the ready proposal. If a different derivation type is needed on another child, edit it explicitly and regenerate the merge preview.
 
-If `collection` is present, its fingerprint must equal the survivor's. Include its metadata/name/origin effects and conflicts in the same preview and commit them in the same merge transaction. This allows a collector to complete the per-file save without partially saving an unresolved merge. Without `collection`, merge is an independent catalog reconciliation and records no new encounter. Redirect references and history, validate final graphs, delete the provisional record, and write the receipt atomically. Changed incoming children receive revised revisions. Merge never triggers replacement or automatic parent-status changes.
+If `collection` is present, its fingerprint must equal the survivor's. Include its metadata/name/origin effects and conflicts in the same preview and commit them in the same merge transaction. This allows a collector to complete the per-file save without partially saving an unresolved merge. Without `collection`, merge is an independent catalog reconciliation and records no new encounter. Redirect references and history, validate final graphs, delete the provisional record, and write the receipt atomically. Changed incoming children receive revised revisions.
 
 ## 8. Local rename and restoration
 
@@ -383,9 +381,9 @@ If `collection` is present, its fingerprint must equal the survivor's. Include i
 
 The response uses the shared envelope with action `rename` and proposal `{file_id, mode, previous_filename, new_filename, tag_changes: [{kind, before, after}], blockers: []}`. `new_filename` is null when no valid destination can be proposed. Normal naming applies all rules in DESIGN.md, using the original descriptive name, current metadata/configuration, and any valid longer identity prefix. Tags are generated on the server so both preview and revalidation use one naming implementation. `tag_changes.kind` is `identity|resolution|codec|vertical|clip`; absent tags use null.
 
-Normal eligibility requires video assignment; any assessment is eligible. Its state digest covers the fingerprint, assignment, clip classification, relevant metadata, effective naming configuration, and catalog-wide hash-prefix uniqueness among records with a full hash. A new prefix collision invalidates a previously generated tag. Ambiguous/malformed identity tags and irresolvable descriptive conflicts block the preview. Missing metadata can instead produce warnings while permitting an identity-only rename.
+Eligibility follows [DESIGN.md](DESIGN.md#renaming), and the state digest covers what section 9 lists. A new prefix collision therefore invalidates a previously generated tag. Ambiguous/malformed identity tags and irresolvable descriptive conflicts block the preview. Missing metadata can instead produce warnings while permitting an identity-only rename.
 
-Restoration requires that the exact target occurs as a previous or new filename in that file's successful rename history. An encountered filename alone is insufficient. `/restorable-filenames` returns this distinct historical set. Restoration does not regenerate tags or require assignment/kept status. Its state digest covers file identity and selected historical-name validity, excluding assessment and unrelated metadata changes; do not use the entire file revision as its sole dependency.
+Restoration requires that the exact target occurs as a previous or new filename in that file's successful rename history, the distinct set `/restorable-filenames` returns. An encountered filename alone is insufficient. Do not use the entire file revision as its sole dependency: assessment and unrelated metadata changes must not invalidate it.
 
 The server cannot detect a destination collision or a platform-invalid name on the collector's disk. The collector displays these local checks alongside the server preview and skips invalid/occupied destinations without truncation, suffixes, or overwrite.
 
@@ -417,7 +415,7 @@ sequenceDiagram
 
 `POST /rename-checks` takes `{preview_token}`. It authenticates and verifies signature, expiry, and current relevant state, and returns `{execution_permit, checked_at, expires_at}`. The expiry is the original preview expiry; checking does not renew approval. The permit is another signed token with `purpose: rename_report`, a fresh nonce, the reviewed file ID/fingerprint/mode/basenames, preview ID, check time, and expiry. It proves that the server accepted the pre-rename check; it is not a prepared-rename database record or a receipt. Repeated checks may issue different permits without catalog effects.
 
-Immediately before renaming, compare the local filesystem identity, size, and modification time with the snapshot from hashing, recheck the destination, and ensure the preview has not expired. Use the server-returned time and a monotonic local deadline, conservatively accounting for request elapsed time, rather than trusting the local wall clock. If the check cannot complete, attributes changed, the file disappeared, or approval expired, skip/pause as appropriate and require fresh verification/preview/confirmation. Server unavailability means no new local rename. Do not routinely rehash unchanged files.
+Immediately before renaming, make the local snapshot check defined in [DESIGN.md](DESIGN.md#renaming), recheck the destination, and ensure the preview has not expired. Use the server-returned time and a monotonic local deadline, conservatively accounting for request elapsed time, rather than trusting the local wall clock. If a check fails or cannot complete, skip/pause as appropriate and require fresh verification/preview/confirmation. Server unavailability means no new local rename.
 
 After a successful local rename, `POST /rename-reports` takes:
 
@@ -445,7 +443,7 @@ The collector handles outcomes per file:
 | Rename succeeded, report failed/timed out | Stop the batch. Show “renamed locally; catalog update pending”; retain the report in memory and retry the same report without repeating or undoing the rename. |
 | Report acknowledged (including replay) | Continue to the next file. |
 
-A batch is a collection of per-file previews, never one transaction or reusable authorization for arbitrary filenames. Before every remaining local rename, perform its check and enforce its expiry. A crash can lose a pending report; reselecting the file recovers its fingerprint/current name but may not reconstruct history. Check/rename/report cannot prevent all races and introduces no persistent local queue or server-side prepared operations.
+A batch is a collection of per-file previews, never one transaction or reusable authorization for arbitrary filenames. Before every remaining local rename, perform its check and enforce its expiry. What a crash can lose is described in [DESIGN.md](DESIGN.md#atomicity-and-connection-failures).
 
 ## 9. State dependencies and atomicity summary
 
@@ -454,11 +452,12 @@ A batch is a collection of per-file previews, never one transaction or reusable 
 | Ordinary owner edit | Owner revision plus final constraints/dependencies inside the transaction |
 | Unreviewed collection | Exact fingerprint lookup, metadata compatibility, origin details; all supplied changes or none |
 | Reviewed collection / provisional completion | Target's fingerprint/revision/owned details, reviewed conflicts, and current exact fingerprint uniqueness |
-| Replacement | Both selections, shared assignment, old derivation/direct parent, relevant direct children and final assessments |
+| Replacement | Both selections, shared assignment, old derivation/direct parent, relevant direct children and final assessments. A newly added sibling invalidates the preview even if the old file's revision did not change |
 | Keep encode / supersede source | Child derivation and direct-parent relation, both assessments/revisions |
 | Fingerprint correction | Current fingerprint/revision, exact proposed complete fingerprint, uniqueness |
-| Merge | Both aggregates, incoming/outgoing relationships, conflict choices, and resulting graph/parent limits |
-| Normal rename check | Exact identity, assignment, assessment, clip classification, naming metadata/configuration, prefix uniqueness |
+| Provisional merge | Both aggregates, incoming/outgoing relationships, conflict choices, and resulting graph/parent limits |
+| Video merge | Both videos with their component lists, and the revisions of every file assigned to the duplicate, every clip using it as a source, and every video listing it as a component. A newly assigned file or new reference invalidates the preview |
+| Normal rename check | Exact identity, assignment, clip classification, dimensions, scan type, codec, effective naming configuration, and catalog-wide hash-prefix uniqueness; assessment is irrelevant |
 | Restoration check | Exact identity and historical target validity; assessment alone is irrelevant |
 | Successful rename report | Receipt first; otherwise signed completed-work binding and target existence, without preview freshness checks |
 | Detection dismissal | Owner revision and that the file currently has the code |
@@ -515,14 +514,14 @@ Implementation should validate these behaviors with shared request/response fixt
 3. Canonicalization treats JSON key order as irrelevant, preserves array order and PATCH omission/null, and never rounds a 64-bit integer. Invalid fields and duplicate keys are rejected before a write.
 4. Provisional completion requires explicit identity confirmation; a complete collision offers merge. A provisional hash or size contradicting the collected fingerprint blocks completion and merge until fixed by ordinary edit. Correcting a complete fingerprint blocks collisions and cannot become an implicit collected-file replacement.
 5. Merge redirects history and incoming links, preserves confirmed origin/name pairs, requires conflicting text/metadata/status choices, and rolls back entirely on an invalid resulting graph. An included collection is part of that same transaction.
-6. Replacement with a sibling leaves an eligible shared parent superseded; replacement with the parent leaves it kept. Adding a sibling after preview invalidates it, including when the old file revision did not change.
+6. Replacement with a sibling leaves an eligible shared parent superseded; replacement with the parent leaves it kept; no other ancestor changes. Adding a sibling after preview invalidates it, including when the old file revision did not change.
 7. Restoring a historical name works for rejected/superseded files and survives assessment-only changes. Encountered names with no rename history cannot become restoration targets.
-8. At the exact 30-minute boundary a preview cannot start a new operation. An already-successful rename can still be reported, including after a key rotation retaining the old verification key.
+8. At the exact 30-minute boundary a preview cannot start a new operation, and a rename batch pauses before its next local rename. An already-successful rename can still be reported, including after a key rotation retaining the old verification key.
 9. A repeated report produces one event; a later separately confirmed identical rename uses a new UUID and creates a new event. A reporting timeout stops the batch without another local rename.
 10. Platform-invalid/occupied destinations and local snapshot changes produce no successful event. The server never receives paths or retained filesystem snapshots.
 11. Edits on one file cannot affect another file's origin labels/notes. Correction into an existing association unions only confirmed names and retains the earlier association date.
-12. Browser mutations reject missing/invalid CSRF, sessions expire without renewal, logout revokes immediately, and API-key rotation invalidates sessions across restarts. Collector authentication remains independent of browser sessions.
-13. Each group of a detected-issue set is replaced on its own: a complete run is never replaced by an incomplete run or by one with the same or a lower version; a newer complete run replaces it, with its group's codes, and keeps dismissals for codes in both. A group a collection did not run keeps its codes. Detected issues never cause `collection_review_required`, and a refused save stores none of them.
+12. Browser mutations, sign-in and logout included, reject missing/invalid CSRF, sessions expire without renewal, logout revokes immediately, and API-key rotation invalidates sessions across restarts. Collector authentication remains independent of browser sessions.
+13. Each group of a detected-issue set is replaced on its own, by the rule in DESIGN.md: a complete run is never lost to an incomplete, same-version, or older one, and a group a collection did not run keeps its codes. A replacement drops codes no longer reported and keeps dismissals for codes in both runs. Detected issues never cause `collection_review_required`, and a refused save stores none of them.
 14. A collection without `detections` leaves the stored set unchanged. A code outside the list is rejected with 422, and nothing of that save is stored.
 
 ## 12. Follow-on specifications

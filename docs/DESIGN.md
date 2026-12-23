@@ -1,8 +1,8 @@
 # Videx — high-level design
 
-Status: agreed high-level design; implementation details remain to be worked out.
+Status: agreed high-level design. Details it leaves open are specified alongside the code, as listed in [API contracts section 12](API.md#12-follow-on-specifications).
 
-Last updated: 2026-12-16
+Last updated: 2026-12-22
 
 ## Purpose
 
@@ -66,7 +66,7 @@ Do not assume a usable credential store is available on every installation. If n
 
 ### Atomicity and connection failures
 
-Collection uses per-file atomicity: a file's metadata, hash, encountered filename, and submitted origin are saved together. Either all submitted changes for that file are saved or none are. Files sent to the server together are saved in one database transaction, each in its own savepoint: a file the server refuses, for example because it needs review, saves nothing and does not stop the others, which are committed together. An unexpected server failure rolls back that whole transaction; the server then saves the same files one transaction each, so a fault affecting one file does not prevent saving the others. Previously completed files remain saved when a later file fails.
+Collection uses per-file atomicity: a file's metadata, hash, encountered filename, and submitted origin are saved together. Either all submitted changes for that file are saved or none are. Files sent to the server together share one database transaction, but each is still saved or refused on its own: neither a refused file, for example one that needs review, nor a fault affecting one file prevents saving the others ([API contracts section 6](API.md#6-collection-metadata-review-and-provisional-completion)). Previously completed files remain saved when a later file fails.
 
 A failed or uncertain save can be retried without creating duplicate records or associations. A connection timeout can mean that the server committed the save but its response was lost; do not assume that a timeout proves no changes occurred.
 
@@ -102,7 +102,7 @@ All application-level backup features are deferred, including a dedicated backup
 
 - Personal use, without public contributions or moderation.
 - Video information is entered manually, either ahead of time or while identifying a file.
-- Only explicitly selected files or folders are examined. Subfolders are included only when the user enables that option. No background folder watching or automatic library discovery. The one exception is a comparison request, which lists the collector's configured library folders on demand without reading any file (see [Comparing local copies](#comparing-local-copies)).
+- Only explicitly selected files or folders are examined. Subfolders are included only when the user enables that option. No background folder watching or automatic library discovery. The one exception is a request from the catalog to compare or play files, which lists the collector's configured library folders on demand without reading any file (see [Comparing local copies](#comparing-local-copies) and [Playing a local copy](#playing-a-local-copy)).
 - No persistent file paths, disk inventory, or flag recording whether a local copy still exists, in the catalog or on the collector's computer. The collector's library-folder setting names where to search; it is not a record of files.
 - Deleting a file from disk does not remove its catalog record.
 - Encoding and downloading happen outside Videx. Videx records their results and relationships.
@@ -319,7 +319,7 @@ Re-encoding an assembled file creates another file under the same combined video
 - Prevent cycles in file parent relationships, including direct self-links.
 - Prevent cycles across video component and clip-source relationships together, including chains that mix the two relationship types and direct self-links. Repeated components in an ordered list are permitted provided they do not create a cycle.
 - Block deletion of a video or file while other records depend on it. The user must explicitly remove or change those relationships first.
-- Specifically, block video deletion while files are assigned to it or other videos reference it as a clip source or component; block file deletion while other files reference it as a parent. After these dependencies are resolved, deleting a video removes its own component entries, but not the component videos. Deleting a file record removes its encountered filenames, origin associations, rename history, and outgoing parent links, but not its parent files. Preserve origins used by other records. Catalog deletion never deletes files from disk, and deleted video numbers are never reused.
+- Specifically, block video deletion while files are assigned to it or other videos reference it as a clip source or component; block file deletion while other files reference it as a parent. After these dependencies are resolved, deleting a video removes its own component entries, but not the component videos. Deleting a file record removes its encountered filenames, origin associations, rename history, detected issues, and outgoing parent links, but not its parent files. Preserve origins used by other records. Catalog deletion never deletes files from disk, and deleted video numbers are never reused.
 - Rejecting a file does not delete it or break its relationships.
 
 Extracting a clip from a compilation is allowed: the clip may link to the compilation as its source video. With that source link present, the compilation cannot also list the clip as a component, because those two links would form a cycle. This restriction is accepted for the initial version.
@@ -560,4 +560,4 @@ The catalog should support:
 - Finding files with a given detected issue, or with any, that is not dismissed.
 - Finding clips with unknown sources and inspecting known source videos.
 
-Exact screens, filters, and additional views remain to be designed.
+The first version's screens and filters are summarized in [API contracts section 12](API.md#12-follow-on-specifications); additional views remain to be designed.
