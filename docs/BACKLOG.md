@@ -125,12 +125,12 @@ files and the join in the `detection` filter.
 
 ## Older-collector filter when versions differ
 
-The file list's "Checked by an older collector" filter (`_checks_condition` in
-`services/browse.py`) compares each file's probe and read versions with the server's
-`PROBE_CHECKS_VERSION` and `READ_CHECKS_VERSION` (`videx_contracts.detections`). Server and
-collector ship together, but between upgrading one and the other the filter is wrong. With a
-newer collector it misses files checked by the previous one. With a newer server it lists files
-that collecting with the installed collector cannot update, until the collector is upgraded too.
+The file list's "Checked by an older collector" filter and the file page's note
+(`_checks_condition` and `checked_by_older` in `services/browse.py`) compare each file's probe
+and read versions with the server's `PROBE_CHECKS_VERSION` and `READ_CHECKS_VERSION`
+(`videx_contracts.detections`). Server and collector ship together, but between upgrading one and
+the other both are wrong. With a newer collector they miss files checked by the previous one.
+With a newer server they include files that collecting with the installed collector cannot update, until the collector is upgraded too.
 
 For each group, compare against the newer of the server's version and the highest version of
 that group stored in `file_detection_sets`. A newer collector's first complete run, from a new

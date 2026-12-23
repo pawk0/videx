@@ -435,6 +435,14 @@ def _checks_condition(checks: str) -> Any:
     return checked.where(complete if checks == "complete" else ~complete)
 
 
+def checked_by_older(file: r.FileSummary) -> bool:
+    """Whether ``file`` matches the ``older`` filter of ``_checks_condition``."""
+    probe, read = file.probe_checks, file.read_checks
+    return (probe is not None and probe.version < PROBE_CHECKS_VERSION) or (
+        read is not None and read.version < READ_CHECKS_VERSION
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class FileFilters:
     """The file list's filters, which combine freely.
