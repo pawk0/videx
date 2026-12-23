@@ -216,10 +216,18 @@ def test_unidentified_queue_keeps_the_issue_filter(client: TestClient, api: Api)
     assert "Unidentified · 2 left" in page  # The clean file and this one.
 
 
+def compared_issues(client: TestClient, video: int) -> list[str]:
+    """The "Detected issues" cells of a video's Compare panel."""
+    panel = html.unescape(client.get(f"/videos/{video}").text.split('id="compare"', 1)[1])
+    row = re.findall(r"<th>Detected issues</th>(.*?)</tr>", panel, re.DOTALL)[0]
+    return re.findall(r'<td class="wrap">(.*?)</td>', row, re.DOTALL)
+
+
 def test_compare_panel_shows_detected_issues(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="Issues")["video_id"]
-    kept = collect(api, HASH_A)
-    cut = collect(api, HASH_B, CUT)
+    current = {"probe": run(PROBE_CHECKS_VERSION), "read": run(READ_CHECKS_VERSION)}
+    kept = collect(api, HASH_A, runs=current)
+    cut = collect(api, HASH_B, CUT, runs=current)
     for file_id, assessment in ((kept, "kept"), (cut, None)):
         revision = api.file(file_id)["revision"]
         api.mutate("PATCH", f"/files/{file_id}", expected_revision=revision, video_id=video)
@@ -231,11 +239,41 @@ def test_compare_panel_shows_detected_issues(client: TestClient, api: Api) -> No
                 assessment=assessment,
             )
     sign_in(client)
-    panel = html.unescape(client.get(f"/videos/{video}").text.split('id="compare"', 1)[1])
-    row = re.findall(r"<th>Detected issues</th>(.*?)</tr>", panel, re.DOTALL)[0]
-    cells = re.findall(r'<td class="wrap">(.*?)</td>', row, re.DOTALL)
+    cells = compared_issues(client, video)
     assert cells[0] == "—"
     assert CUT_SENTENCE in cells[1]
+    assert "muted" not in cells[1]  # Every current check ran: nothing to note.
+
+
+def test_compare_panel_notes_missing_and_older_checks(client: TestClient, api: Api) -> None:
+    probe, read = PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
+    not_checked, not_run = "Not checked", "Some checks didn't run"
+    older = "Checked by an older collector"
+    cases: list[tuple[dict[str, Any], list[dict[str, Any]], set[str]]] = [
+        ({"probe": run(probe), "read": run(read)}, [], set()),
+        ({"probe": run(probe), "read": run(read - 1)}, [], {older}),
+        ({"probe": run(probe - 1), "read": run(read)}, [CUT], {older}),
+        ({"probe": run(probe)}, [], {not_run}),
+        ({"probe": run(probe), "read": run(read - 1, False)}, [], {not_run, older}),
+    ]
+    video = api.mutate("POST", "/videos", name="Checks")["video_id"]
+    ids = [
+        collect(api, f"{n:064x}", *items, runs=runs)
+        for n, (runs, items, _) in enumerate(cases, start=1)
+    ]
+    ids.append(api.mutate("POST", "/files", filenames=["Manual.mkv"])["file_id"])
+    for file_id in ids:
+        revision = api.file(file_id)["revision"]
+        api.mutate("PATCH", f"/files/{file_id}", expected_revision=revision, video_id=video)
+    sign_in(client)
+    # Equally good files are listed by number, so in the order they were made.
+    cells = compared_issues(client, video)
+    expected = [(bool(items), notes) for _, items, notes in cases] + [(False, {not_checked})]
+    assert len(cells) == len(expected)
+    for cell, (has_issue, notes) in zip(cells, expected, strict=True):
+        assert {n for n in (not_checked, not_run, older) if f">{n}</div>" in cell} == notes
+        assert (CUT_SENTENCE in cell) == has_issue
+        assert ("—" in cell) == (not has_issue and not notes)
 
 
 def test_file_list_filters_by_checks(client: TestClient, api: Api) -> None:
