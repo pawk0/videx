@@ -36,7 +36,7 @@ uv run ruff format --check
 uv run pyrefly check
 uv run lint-imports
 uv run zizmor .github  # security audit of the CI workflows (CI also runs actionlint)
-uv run pytest
+uv run pytest          # add -n auto to run in parallel, as CI does
 uv run pytest --cov    # with a branch coverage report
 ```
 

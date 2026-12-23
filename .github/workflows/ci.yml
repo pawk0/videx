@@ -82,9 +82,10 @@ jobs:
         if: runner.os == 'Windows'
         run: uv run --no-sync pyrefly check
       # pytest-github-actions-annotate-failures turns each failure into an annotation on the
-      # PR and the run summary, so a failure does not have to be found in the log.
+      # PR and the run summary, so a failure does not have to be found in the log. -n auto runs
+      # one worker per core; these tests are most of the run's time, above all on Windows.
       - name: Pytest
-        run: uv run --no-sync pytest -ra --cov --cov-report=
+        run: uv run --no-sync pytest -ra -n auto --cov --cov-report=
       # Each OS runs code the other skips (sys.platform branches); the coverage job combines them.
       - name: Name coverage data for this OS
         shell: bash
