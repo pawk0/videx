@@ -510,9 +510,11 @@ def needs_read_note(count: int) -> str:
     cache spared reading them; empty when there are none."""
     if not count:
         return ""
-    files = "1 file was" if count == 1 else f"{count} files were"
+    files, whose, them = f"{count} files were", "their", "them"
+    if count == 1:
+        files, whose, them = "1 file was", "its", "it"
     return (
-        f"{files} not read again, so their detected issues are incomplete; right-click them "
+        f"{files} not read again, so {whose} detected issues are incomplete; right-click {them} "
         "and choose Read again to complete them."
     )
 

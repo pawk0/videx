@@ -412,7 +412,10 @@ def versions(cache: HashCache) -> list[tuple[int | None, int | None]]:
 
 def test_the_note_counts_files_that_need_a_read() -> None:
     assert collecting.needs_read_note(0) == ""
-    assert collecting.needs_read_note(1).startswith("1 file was not read again,")
+    assert collecting.needs_read_note(1) == (
+        "1 file was not read again, so its detected issues are incomplete; right-click it "
+        "and choose Read again to complete them."
+    )
     assert collecting.needs_read_note(3).startswith("3 files were not read again,")
 
 
