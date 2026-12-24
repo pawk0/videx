@@ -368,7 +368,7 @@ def test_a_new_probe_version_inspects_known_files_again_without_reading_them(
     monkeypatch.setattr(collecting, "inspect", counting_inspect)
     item = prepare(path, cache=cache, read_outdated=True)
     assert inspected == [path]
-    assert item.from_cache and not item.needs_read
+    assert item.from_cache and item.inspected_again and not item.needs_read
     assert item.detections is not None and item.detections.complete
     assert item.detections.probe == ChecksRun(version=newer, complete=True)
     assert item.detections.read == READ

@@ -115,6 +115,9 @@ class CollectedFile(Lifecycle[CollectState]):
     result: CollectionResult | None = None
     conflicts: list[Conflict] = field(default_factory=list[Conflict])
     from_cache: bool = False  # The fingerprint came from the local cache, not a fresh read.
+    # From the cache, but inspected now: the cached inspection was missing or outdated, or its
+    # checks had not finished.
+    inspected_again: bool = False
     detections: DetectionSet | None = None  # What the checks found; sent with the save.
     # From the cache, and a check that needs a full read has not run under this detector
     # version, or did not finish: reading the file again would complete its detected issues.
@@ -291,6 +294,7 @@ def prepare(
     inspect_now = inspected is None or inspected.detections is None
     if inspect_now:
         inspected, unreadable = _inspect(item, ffprobe)
+        item.inspected_again = item.from_cache and inspected is not None
 
     timeline = None if spared is None else spared.timeline
     if before is not None:
@@ -547,7 +551,11 @@ def submit_many(
         _save_many(client, chunk)
         for item in chunk:
             if item.from_cache and item.state == "saved":
-                item.message += " (unchanged; not read again)"
+                item.message += (
+                    " (unchanged; inspected again, not read in full)"
+                    if item.inspected_again
+                    else " (unchanged; not read again)"
+                )
 
 
 def _identify(client: VidexClient, items: list[CollectedFile]) -> None:
