@@ -139,7 +139,19 @@
 {{ compare_panel }}
 {% endif %}
 
+{% if video.components %}
 <h2>Components</h2>
+<table>
+  <thead><tr><th>Position</th><th>Video</th><th>Notes</th></tr></thead>
+  <tbody>
+  {% for comp in video.components %}
+    <tr><td>{{ comp.position }}</td><td><a href="/videos/{{ comp.component_video_id }}">v{{ comp.component_video_id }} {{ names.get(comp.component_video_id, "") }}</a></td><td class="wrap">{{ comp.notes or "" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+<details class="panel">
+<summary>{{ "Edit components" if video.components else "Add components" }}</summary>
 <form method="post" action="/videos/{{ video.id }}/components">
   {{ hidden(user, video.revision) }}
   <table>
@@ -148,7 +160,7 @@
     {% for comp in video.components %}
       <tr>
         <td><input type="hidden" name="component_id" value="{{ comp.id }}"><input name="position" value="{{ comp.position }}" size="4"></td>
-        <td>{{ picker("component_video_id", "videos", "v%d %s" % (comp.component_video_id, names.get(comp.component_video_id, "")), label="Component video") }} <a href="/videos/{{ comp.component_video_id }}" title="Open v{{ comp.component_video_id }}">→</a></td>
+        <td>{{ picker("component_video_id", "videos", "v%d %s" % (comp.component_video_id, names.get(comp.component_video_id, "")), label="Component video") }}</td>
         <td><input name="component_notes" value="{{ comp.notes or '' }}"></td>
       </tr>
     {% endfor %}
@@ -164,13 +176,13 @@
   <p class="muted">Clear a video to remove that occurrence. Repeats are allowed.</p>
   <button type="submit">Save components</button>
 </form>
+</details>
 
 {% if references %}
 <h2>Referenced by</h2>
 <ul>
 {% for ref in references %}
-  {% if ref.kind == "assigned_file" %}<li>File <a href="/files/{{ ref.owner_id }}">#{{ ref.owner_id }}</a></li>
-  {% elif ref.kind == "clip_source" %}<li>Clip <a href="/videos/{{ ref.owner_id }}">v{{ ref.owner_id }} {{ ref_names[ref.owner_id] }}</a></li>
+  {% if ref.kind == "clip_source" %}<li>Clip <a href="/videos/{{ ref.owner_id }}">v{{ ref.owner_id }} {{ ref_names[ref.owner_id] }}</a></li>
   {% else %}<li>Component of <a href="/videos/{{ ref.owner_id }}">v{{ ref.owner_id }} {{ ref_names[ref.owner_id] }}</a></li>{% endif %}
 {% endfor %}
 </ul>

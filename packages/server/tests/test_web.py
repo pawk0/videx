@@ -419,7 +419,7 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     page = client.get(opened).text
     assert "Unidentified · 4 left" in page
     assert 'href="/files?video=unidentified&amp;q=clip">Back to list' in page
-    assert '<code class="wrap">clip b.mkv</code>' in page  # The filename sits under the title.
+    assert f'<span class="muted">File #{b}</span> clip b.mkv</h1>' in page
     assert 'class="inline new-video"' in page
     assert f'href="/files/{a}?queue=2">' in page  # Prev
     assert f'href="/files/{c}?queue=2">Skip' in page
@@ -1563,3 +1563,61 @@ def test_sorting_files_keeps_the_compare_queue(client: TestClient, api: Api) -> 
     page = client.get(link.removesuffix("#files")).text
     assert opened in page
     assert "Files to compare" in page
+
+
+def test_file_page_leads_with_the_filename_and_folds_the_fingerprint_correction(
+    client: TestClient, api: Api
+) -> None:
+    video = api.mutate("POST", "/videos", name="Movie")["video_id"]
+    complete = api.mutate(
+        "POST",
+        "/files",
+        fingerprint=fingerprint(),
+        filenames=["movie.mkv"],
+        video_id=video,
+        assessment="needs_upgrade",
+    )["file_id"]
+    provisional = api.mutate("POST", "/files", filenames=["loose.mkv"])["file_id"]
+    sign_in(client)
+
+    page = client.get(f"/files/{complete}").text
+    assert f"<title>File #{complete} movie.mkv · Videx</title>" in page
+    assert f'<span class="muted">File #{complete}</span> movie.mkv</h1>' in page
+    assert '<span class="pill a-needs_upgrade">needs upgrade</span>' in page
+    assert "<summary>Correct fingerprint</summary>" in page
+    assert 'value="correct_fingerprint"' in page
+    # Nothing else to do with an only file, so no empty Actions section, nor a pointer to it.
+    assert "<h2>Actions</h2>" not in page and "Use the actions below" not in page
+
+    page = client.get(f"/files/{provisional}").text  # Completing it is the usual next step.
+    assert "<h2>Actions</h2>" in page and 'value="complete_fingerprint"' in page
+    assert "Correct fingerprint" not in page
+
+
+def test_video_page_lists_components_and_references_without_repeating_files(
+    client: TestClient, api: Api
+) -> None:
+    part = api.mutate("POST", "/videos", name="Part")["video_id"]
+    whole = api.mutate(
+        "POST",
+        "/videos",
+        name="Whole",
+        components=[{"component_video_id": part, "position": 3, "notes": "First half"}],
+    )["video_id"]
+    api.mutate("POST", "/files", filenames=["part.mkv"], video_id=part)
+    alone = api.mutate("POST", "/videos", name="Alone")["video_id"]
+    api.mutate("POST", "/files", filenames=["alone.mkv"], video_id=alone)
+    sign_in(client)
+
+    page = client.get(f"/videos/{whole}").text
+    row = f'<td>3</td><td><a href="/videos/{part}">v{part} Part</a></td>'
+    assert row + '<td class="wrap">First half</td>' in page
+    assert "<summary>Edit components</summary>" in page
+
+    page = client.get(f"/videos/{part}").text
+    assert f'<li>Component of <a href="/videos/{whole}">v{whole} Whole</a></li>' in page
+    assert "<li>File" not in page
+
+    page = client.get(f"/videos/{alone}").text  # Its only reference is its file, listed above.
+    assert "Referenced by" not in page
+    assert "<h2>Components</h2>" not in page and "<summary>Add components</summary>" in page
