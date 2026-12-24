@@ -156,7 +156,7 @@ def test_every_collected_extension_has_its_containers() -> None:
     ("extension", "muxer", "codec"),
     [
         (".mkv", "matroska", "libx264"),
-        (".webm", "webm", "libvpx"),
+        (".webm", "webm", "vorbis"),
         (".mp4", "mp4", "libx264"),
         (".m4v", "ipod", "libx264"),
         (".mov", "mov", "libx264"),
@@ -169,17 +169,22 @@ def test_every_collected_extension_has_its_containers() -> None:
         (".mpg", "mpeg", "mpeg2video"),
         (".mpeg", "mpeg2video", "mpeg2video"),
         (".vob", "vob", "mpeg2video"),
-        (".ogv", "ogv", "libvpx"),
+        (".ogv", "ogv", "flac"),
         (".rmvb", "rm", "rv20"),
     ],
 )
 def test_extensions_match_what_ffprobe_calls_their_containers(
     tmp_path: Path, extension: str, muxer: str, codec: str
 ) -> None:
+    # WebM and Ogg get sound only: not every FFmpeg build can encode the video they take.
+    sound = codec in ("vorbis", "flac")
     path = tmp_path / f"a{extension}"
-    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi"]
-    args += ["-i", "testsrc=size=176x144:rate=25:duration=1", "-pix_fmt", "yuv420p"]
-    subprocess.run([*args, "-c:v", codec, "-f", muxer, str(path)], check=True)
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"]
+    if sound:
+        args += ["sine=duration=1", "-ac", "2", "-strict", "experimental", "-c:a", codec]
+    else:
+        args += ["testsrc=size=176x144:rate=25:duration=1", "-pix_fmt", "yuv420p", "-c:v", codec]
+    subprocess.run([*args, "-f", muxer, str(path)], check=True)
     container = inspect(path).technical.container
     assert container is not None and extension_warning(path, container) is None
     other = path.with_suffix(".avi" if extension != ".avi" else ".mkv")
