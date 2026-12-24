@@ -13,75 +13,27 @@ episode/part words (only English ones are recognized) are a likely first additio
 ## Possible duplicate videos page
 
 A page listing pairs of already-identified videos that look alike (names, their files' names,
-durations), each linking to the existing merge flow (`services/video_merge.py`). Comparing all
-pairs grows quadratically, so group candidates first (duration bucket, shared tokens) or compute
-on demand and cache. `matching.Index` already keeps a word index that finds the videos sharing
-a word with a given name.
-
-## Match column on the unidentified files page
-
-A sortable column on the unidentified view with the number of possible matches or the best match
-score. Load one `matching.Index` per page and call `suggest` for each listed file (a few
-milliseconds per file on a 5,000-video synthetic catalog); store a refreshed best score only if
-that proves too slow.
-
-## Keep the match index in memory
-
-Every page that shows possible matches (an unassigned file's page in the browser) rebuilds
-`matching.Index` by loading every video name and filename; scoring one file then takes a few
-milliseconds. Normalized names are remembered between builds (`matching.name_forms`), so on
-synthetic catalogs only the first build after a restart is slow: about 0.45 s, then 0.1 s, at
-5,000 videos (17,000 names), and about 2 s, then 0.6 s, at 20,000 videos (67,000 names). API
-identification no longer scores possible matches, so the collector never builds it.
-
-Keeping the whole index gains less when files are reviewed one by one, since each assignment
-changes the data and forces a rebuild.
-
-Keep the built index in the server process and rebuild it only when data that affects matching
-changed: video names, filenames, durations and technical metadata of assigned files, video
-assignments, and provisional records. Saving a new unassigned complete file does not affect it,
-so ordinary collection would not force a rebuild. Options: a cheap catalog fingerprint
-query (counts and revision sums of the relevant rows, if every relevant change bumps a
-revision) or invalidation from the write services. Multiple server workers would each keep
-their own copy.
-
-## Overlap hashing with server requests in the collector
-
-`collect_batch` (`packages/collector/src/videx_collector/batch.py`) prepares files and sends
-them to the server on the same thread, so a group's identify and save requests wait while
-nothing is read, and the next read waits for them. Send each group from a second thread while
-the next file is hashed. Keep reading one file at a time: parallel reads of large files make a
-hard disk seek back and forth and gain little on SSDs, and BLAKE3 already hashes each file on all
-cores. Needs a shared progress counter, `Collected` events from the sender thread, and
-cancellation that stops both.
-
-## Parallel requests for files known to the cache
-
-With batch routes, a run of cached files costs two requests per 100 files, so this matters only
-for a high-latency server or one without batch routes (the client then falls back to one
-request per file). Send several groups at once from a small pool (each worker with its own
-`VidexClient`), keeping files that must be read on a single reader. Parallel saves contend for
-SQLite's write lock on the server (`server_busy` after 5 s), so keep the pool small.
-
-## Look up each cached file once per collection
-
-`CollectJob.bytes_to_read()` looks up every file in the hash cache to size the progress bar,
-and `collecting.prepare` looks it up again: two `stat` calls and two SQLite queries per file
-where one would do. Pass the first lookup through, rechecking the snapshot before trusting it.
+durations, video stream sizes), each linking to the existing merge flow
+(`services/video_merge.py`). Comparing all pairs grows quadratically, so group candidates first
+or compute on demand and cache. `matching.Index` already finds the videos that share a word with
+a given name or have a video stream of a given size. Two videos with files of the same video
+stream are the strongest candidates and the cheapest to find, so they could come first.
 
 ## More detected-issue checks
 
-Candidates left out of the initial [detected issues](DESIGN.md#detected-issues). Each new check
-raises the version of its group: the probe version for a check found with media inspection, the
-read version for one that needs a full read (`videx_contracts.detections`).
+Candidates not among the [detected issues](DESIGN.md#detected-issues) yet. Each new check raises
+the version of its group: the probe version for a check found with media inspection, the read
+version for one that needs a full read (`videx_contracts.detections`). A new code also needs a
+[migration](SCHEMA.md#file_detections). Downloads that are too short but consistent are tracked in
+[issue #62](https://github.com/pawk0/videx/issues/62).
 
 - Sampled FFmpeg filters, a few seconds per file: `cropdetect` for black bars baked into the
   picture, `idet` for telecine or a poor deinterlace (it could also replace the frame-flag scan
   type fallback), and `freezedetect` for frozen frames. `blackdetect` and `silencedetect` find
   black or silent stretches that are often intentional, so they are weak signals.
 - Decode only the keyframes of the whole file (`ffprobe -skip_frame nokey -show_entries
-  frame=interlaced_frame`) alongside the timestamp-gap scan, which already reads every byte, so
-  a short interlaced stretch between the five scan-type sample points (an advert in a long
+  frame=interlaced_frame`) alongside hashing and the packet scan, which already read every byte,
+  so a short interlaced stretch between the five scan-type sample points (an advert in a long
   recording) is found too. It adds decoding to the full read, likely a minute or more of CPU
   for a long 4K file, and runs only when the file is read, after the inspection has set the
   scan type, so it can only add a detected issue unless the timeline is allowed to change
@@ -103,27 +55,12 @@ read version for one that needs a full read (`videx_contracts.detections`).
 Upscaling, watermarks, burned-in subtitles, and compression quality are not reliably detectable;
 FFmpeg's `blockdetect` and `blurdetect` give too many false alarms to flag files.
 
-## Fold the detection set into `files` before v1.0
+## Fold one-row-per-file tables into `files` before v1.0
 
-`file_detection_sets` holds one row per file (`probe_version`, `probe_complete`, `read_version`,
-`read_complete`) only because the `0002` migration added detected issues without rebuilding
-`files` (see [SCHEMA.md](SCHEMA.md)). Before v1.0, consider moving those four columns onto
-`files`, with the same checks (each group's two null together), and keeping only
-`file_detections` as a separate table. That needs a migration that rebuilds `files`, and it saves the extra query per batch of
-files and the join in the `detection` filter.
-
-## Older-collector filter when versions differ
-
-The file list's "Checked by an older collector" filter and the notes on the file page and in the
-Compare panel (`_checks_condition` and `checked_by_older` in `services/browse.py`) compare each
-file's probe and read versions with the server's `PROBE_CHECKS_VERSION` and `READ_CHECKS_VERSION`
-(`videx_contracts.detections`). Server and collector ship together, but between upgrading one and
-the other both are wrong. With a newer collector they miss files checked by the previous one.
-With a newer server they include files that collecting with the installed collector cannot update, until the collector is upgraded too.
-
-For each group, compare against the newer of the server's version and the highest version of
-that group stored in `file_detection_sets`. A newer collector's first complete run, from a new
-or collected file, then raises the target; a newer server keeps listing the files, which is
-accurate. The collector already warns when its checks differ from the server's
-(`probe_checks_version` and `read_checks_version` in `/server-info`, shown as "Connected,
-checks differ").
+Two tables hold at most one row per file only because adding their columns to `files` would have
+needed a migration that rebuilds it (see [SCHEMA.md](SCHEMA.md)): `file_detection_sets`
+(`probe_version`, `probe_complete`, `read_version`, `read_complete`) and `file_video_streams`
+(`byte_size`). Before v1.0, consider one migration that rebuilds `files` with all five columns,
+nullable and with the same checks (each group's two null together, a positive stream size), and
+keeps only `file_detections` as a separate table. It saves a join whenever files are loaded, an
+extra query per batch of files, and the subquery in the `checks` filter.
