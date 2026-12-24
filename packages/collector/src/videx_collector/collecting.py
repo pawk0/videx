@@ -50,6 +50,7 @@ from videx_collector.inspection import (
     InspectionError,
     ScanCancelled,
     UnreadableFile,
+    extension_warning,
     inspect,
     scan_timeline,
 )
@@ -287,6 +288,9 @@ def prepare(
 
     item.inspection = _with_stream_size(UNKNOWN if inspected is None else inspected, timeline)
     item.warnings.extend(item.inspection.warnings)
+    # From the name the file has now: an inspection from the cache may predate a rename.
+    if mismatch := extension_warning(path, item.inspection.technical.container):
+        item.warnings.append(mismatch)
     if not item.hashed.snapshot.matches(path):
         # Never combine a hash and metadata from different versions of the file.
         item.move_to("failed", "The file changed during collection; try again.")

@@ -23,6 +23,46 @@ EXTENSION_CONTAINERS = {
     ".mka": "matroska",
     ".3gp": "3gp",
 }
+_ISO = frozenset({"mp4", "mov", "m4a", "3gp", "3g2", "mj2"})
+_MATROSKA = frozenset({"matroska", "webm"})
+_MPEG = frozenset({"mpeg", "mpegvideo", "mpegts", "mpegtsraw"})
+_MPEGTS = frozenset({"mpegts", "mpegtsraw"})
+_ASF = frozenset({"asf", "asf_o"})
+# The containers that match each extension, by ffprobe's names. ffprobe does not tell the
+# members of a family apart (MP4 and MOV, Matroska and WebM), so neither does the warning; and
+# .mpg names any kind of MPEG file, recordings in MPEG-TS included.
+EXTENSION_FORMATS: dict[str, frozenset[str]] = {
+    ".mp4": _ISO,
+    ".m4v": _ISO | {"m4v"},  # Also raw MPEG-4 video.
+    ".mov": _ISO,
+    ".3gp": _ISO,
+    ".mkv": _MATROSKA,
+    ".webm": _MATROSKA,
+    ".avi": frozenset({"avi"}),
+    ".divx": frozenset({"avi"}),
+    ".wmv": _ASF,
+    ".asf": _ASF,
+    ".flv": frozenset({"flv", "live_flv"}),
+    ".ts": _MPEGTS,
+    ".m2ts": _MPEGTS,
+    ".mts": _MPEGTS,
+    ".mpg": _MPEG,
+    ".mpeg": _MPEG,
+    ".vob": frozenset({"mpeg"}),
+    ".ogv": frozenset({"ogg"}),
+    ".rmvb": frozenset({"rm"}),
+}
+_FORMAT_LABELS: dict[str, str] = {
+    **dict.fromkeys(_ISO, "MP4 or MOV"),
+    **dict.fromkeys(_MATROSKA, "Matroska or WebM"),
+    **dict.fromkeys(_MPEGTS, "MPEG-TS"),
+    **dict.fromkeys(_ASF, "ASF (WMV)"),
+    "mpeg": "MPEG program stream",
+    "avi": "AVI",
+    "flv": "FLV",
+    "ogg": "Ogg",
+    "rm": "RealMedia",
+}
 INT64_MAX = 2**63 - 1
 # Where in the file the primary stream's frames are sampled for scan type, as fractions of the
 # duration, and how many packets are decoded at each point.
@@ -279,6 +319,17 @@ def container_name(format_name: object, path: Path) -> str | None:
         if "matroska" in names:
             return "matroska"
     return names[0] if names else None
+
+
+def extension_warning(path: Path, container: str | None) -> str | None:
+    """A warning when the extension of ``path`` belongs to another container than the file's;
+    None when they match, or when either is unknown."""
+    extension = path.suffix.lower()
+    matching = EXTENSION_FORMATS.get(extension)
+    if container is None or matching is None or container in matching:
+        return None
+    label = _FORMAT_LABELS.get(container, container)
+    return f"The extension {extension} does not match the file's container, which is {label}."
 
 
 def from_ffprobe(data: object, path: Path, frames: list[object] | None = None) -> Inspection:

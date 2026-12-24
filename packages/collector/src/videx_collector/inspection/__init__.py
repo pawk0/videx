@@ -30,6 +30,9 @@ Extraction specification (docs/API.md section 12, first item), using ``ffprobe``
   or a failed run leave the declared order, else unknown.
   Unknown is never assumed progressive.
 
+``extension_warning`` compares the container with the filename's extension. It is not part of
+the inspection, which the hash cache keeps for a file that is renamed.
+
 The probe checks for detected issues (``videx_collector.detection.probe``) run with the
 inspection and are kept with it; one more ffprobe run reads the packets near the end of the
 file. When ffprobe refuses the file for its content, ``UnreadableFile`` carries what can still
@@ -72,6 +75,7 @@ from videx_collector.inspection.metadata import (
     as_list,
     as_object,
     distinct_frames,
+    extension_warning,
     frame_probe_stream,
     frame_sample_intervals,
     from_ffprobe,
@@ -88,6 +92,7 @@ __all__ = [
     "InspectionError",
     "ScanCancelled",
     "UnreadableFile",
+    "extension_warning",
     "find_ffprobe",
     "inspect",
     "scan_timeline",

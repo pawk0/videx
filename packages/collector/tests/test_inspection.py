@@ -8,13 +8,16 @@ from typing import Any
 
 import pytest
 
+from videx_collector.collecting import VIDEO_EXTENSIONS
 from videx_collector.inspection import Inspection, InspectionError, UnreadableFile, ffprobe, inspect
 from videx_collector.inspection.ffprobe import FfprobeRun
 from videx_collector.inspection.metadata import (
+    EXTENSION_FORMATS,
     FRAME_SAMPLE_PACKETS,
     container_name,
     display_dimensions,
     distinct_frames,
+    extension_warning,
     frame_probe_stream,
     frame_sample_intervals,
     from_ffprobe,
@@ -89,6 +92,73 @@ def test_duration_and_scan_and_container() -> None:
     assert container_name("mov,mp4,m4a,3gp,3g2,mj2", Path("a.mp4")) == "mp4"
     assert container_name("matroska,webm", Path("a.mkv")) == "matroska"
     assert container_name("matroska,webm", Path("a.webm")) == "webm"
+
+
+@pytest.mark.parametrize(
+    ("name", "container", "label"),
+    [
+        ("a.mp4", "mp4", None),
+        ("a.MOV", "mp4", None),
+        ("a.webm", "matroska", None),
+        ("a.mpg", "mpegts", None),
+        ("a.mp4", "mpegts", "MPEG-TS"),
+        ("a.MKV", "mov", "MP4 or MOV"),
+        ("a.avi", "matroska", "Matroska or WebM"),
+        ("a.vob", "mpegts", "MPEG-TS"),
+        ("a.ts", "wtv", "wtv"),
+        ("a.mp4", None, None),
+        ("a.bin", "mp4", None),
+        ("a", "mp4", None),
+    ],
+)
+def test_extension_warning(name: str, container: str | None, label: str | None) -> None:
+    warning = extension_warning(Path(name), container)
+    if label is None:
+        assert warning is None
+    else:
+        extension = Path(name).suffix.lower()
+        assert warning == (
+            f"The extension {extension} does not match the file's container, which is {label}."
+        )
+
+
+def test_every_collected_extension_has_its_containers() -> None:
+    assert set(EXTENSION_FORMATS) == VIDEO_EXTENSIONS
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize(
+    ("extension", "muxer", "codec"),
+    [
+        (".mkv", "matroska", "libx264"),
+        (".webm", "webm", "libvpx"),
+        (".mp4", "mp4", "libx264"),
+        (".m4v", "ipod", "libx264"),
+        (".mov", "mov", "libx264"),
+        (".3gp", "3gp", "libx264"),
+        (".avi", "avi", "mpeg4"),
+        (".wmv", "asf", "wmv2"),
+        (".flv", "flv", "flv"),
+        (".ts", "mpegts", "libx264"),
+        (".m2ts", "mpegts", "libx264"),
+        (".mpg", "mpeg", "mpeg2video"),
+        (".mpeg", "mpeg2video", "mpeg2video"),
+        (".vob", "vob", "mpeg2video"),
+        (".ogv", "ogv", "libvpx"),
+        (".rmvb", "rm", "rv20"),
+    ],
+)
+def test_extensions_match_what_ffprobe_calls_their_containers(
+    tmp_path: Path, extension: str, muxer: str, codec: str
+) -> None:
+    path = tmp_path / f"a{extension}"
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi"]
+    args += ["-i", "testsrc=size=176x144:rate=25:duration=1", "-pix_fmt", "yuv420p"]
+    subprocess.run([*args, "-c:v", codec, "-f", muxer, str(path)], check=True)
+    container = inspect(path).technical.container
+    assert container is not None and extension_warning(path, container) is None
+    other = path.with_suffix(".avi" if extension != ".avi" else ".mkv")
+    assert extension_warning(other, container) is not None
 
 
 def test_from_ffprobe_full_mapping() -> None:

@@ -309,6 +309,24 @@ def test_prepare_sends_a_complete_set_after_a_read(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("silent_inspection")
+def test_the_extension_warning_follows_a_rename(tmp_path: Path) -> None:
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.ts", data_block())
+    item = prepare(path, cache=cache)
+    assert item.hashed is not None and item.inspection is not None
+    label = "Matroska or WebM"
+    warning = f"The extension .ts does not match the file's container, which is {label}."
+    assert item.warnings.count(warning) == 1
+    # It is about the name, not the bytes: nothing of it is sent or remembered.
+    assert item.detections is not None and codes(item.detections.items) == ["audio_missing"]
+    assert warning not in item.inspection.warnings
+    if not item.hashed.snapshot.inode:
+        pytest.skip("this filesystem reports no file IDs")
+    renamed = prepare(path.rename(tmp_path / "a.mkv"), cache=cache)
+    assert renamed.from_cache and not any("extension" in w for w in renamed.warnings)
+
+
+@pytest.mark.usefixtures("silent_inspection")
 def test_prepare_from_a_cache_entry_read_under_an_older_version_leaves_out_the_read_checks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
