@@ -387,7 +387,7 @@ def test_trash_only_rejected_and_unchanged_files(
 
     checked: list[object] = []
     check = find_rejected(client, items, emit=checked.append)
-    assert checked == [1, 2, 3]
+    assert checked == [3]  # One request for all of them.
     assert [i.path.name for i in check.rejected] == ["Rejected.mkv", "Changed.mkv"]
     assert check.not_rejected == 1 and not check.errors
 
@@ -762,6 +762,95 @@ def test_batches_follow_a_smaller_server_limit(
     # A limit passed in, from an earlier answer, applies without asking; a larger one does not.
     assert VidexClient("http://x", API_KEY, batch_limit=3).batch_limit == 3
     assert VidexClient("http://x", API_KEY, batch_limit=1000).batch_limit == MAX_BATCH_ITEMS
+
+
+# ---------------------------------------------------------------- batched rejected checks
+
+
+def rejected_copies(
+    client: VidexClient, server: TestClient, tmp_path: Path, names: list[str]
+) -> list[SavedFile]:
+    """Collected files the catalog marks as rejected, each with its local copy."""
+    items: list[SavedFile] = []
+    for number, name in enumerate(names):
+        path = tmp_path / name
+        path.write_bytes(bytes([number + 1]) * 4096)
+        collected = collect_one(client, path)
+        assert collected.result is not None and collected.hashed is not None
+        file_id = collected.result.file_id
+        command = AssessmentSet(
+            operation_id=str(uuid.uuid4()), expected_revision=1, assessment="rejected"
+        )
+        post(server, f"/files/{file_id}/assessment", to_wire(command))
+        items.append(SavedFile(path, file_id, collected.hashed))
+    return items
+
+
+def test_rejected_check_asks_in_batches_and_can_be_cancelled(
+    tmp_path: Path, server: TestClient, inspected: list[str]
+) -> None:
+    del inspected
+    recorder = Recorder(server)
+    client = recorder.client()
+    items = rejected_copies(client, server, tmp_path, ["One.mkv", "Two.mkv", "Three.mkv"])
+    client.batch_limit = 2
+    recorder.paths.clear()
+    checked: list[object] = []
+    check = find_rejected(client, items, emit=checked.append)
+    assert check.rejected == items and not check.errors
+    assert recorder.paths == ["/identification-batches"] * 2 and checked == [2, 3]
+
+    # Cancelled after the first request: the rest is not asked about.
+    checked.clear()
+    check = find_rejected(client, items, lambda: bool(checked), checked.append)
+    assert check.rejected == items[:2] and checked == [2]
+
+
+def test_files_of_a_failed_rejected_check_are_not_offered(
+    tmp_path: Path, server: TestClient, inspected: list[str]
+) -> None:
+    del inspected
+    recorder = Recorder(server)
+    client = recorder.client()
+    items = rejected_copies(client, server, tmp_path, ["One.mkv", "Two.mkv"])
+    recorder.lose.add("/identification-batches")
+    check = find_rejected(client, items)
+    assert check.rejected == [] and check.not_rejected == 0
+    assert [e.split(":")[0] for e in check.errors] == ["One.mkv", "Two.mkv"]
+
+
+def test_rejected_check_leaves_files_whose_record_is_now_another(
+    tmp_path: Path, server: TestClient, client: VidexClient, inspected: list[str]
+) -> None:
+    del inspected
+    names = ["Corrected.mkv", "Other.mkv", "Same.mkv"]
+    corrected, other, same = rejected_copies(client, server, tmp_path, names)
+    # The first record is still rejected, but now describes other bytes than the local copy's.
+    preview = server.post(
+        "/api/v1/action-previews",
+        json={
+            "action": "correct_fingerprint",
+            "parameters": {
+                "file_id": corrected.file_id,
+                "fingerprint": {"hash_algorithm": "blake3", "full_hash": "f" * 64, "byte_size": 9},
+                "same_bytes_confirmed": True,
+            },
+        },
+        headers={"Authorization": f"Bearer {API_KEY}"},
+    )
+    assert preview.status_code == 200, preview.text
+    token = preview.json()["preview_token"]
+    post(server, "/actions", {"operation_id": str(uuid.uuid4()), "preview_token": token})
+    assert client.file(corrected.file_id).assessment == "rejected"
+    # The second copy was saved as a record other than the one its bytes have now.
+    moved = SavedFile(other.path, same.file_id, other.hashed)
+
+    check = find_rejected(client, [corrected, moved, same])
+    assert check.rejected == [same] and check.not_rejected == 0
+    assert check.errors == [
+        f"Corrected.mkv: the catalog no longer has it as file #{corrected.file_id}",
+        f"Other.mkv: the catalog no longer has it as file #{same.file_id}",
+    ]
 
 
 # ---------------------------------------------------------------- batched rename previews
