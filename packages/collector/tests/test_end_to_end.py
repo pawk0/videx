@@ -27,7 +27,7 @@ from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.collecting import collect_one, resolve_review
 from videx_collector.detection.read import Fragments, Gaps, Timeline
 from videx_collector.hashing import HashResult, LocalSnapshot
-from videx_collector.inspection import Inspection
+from videx_collector.inspection import Inspection, InspectionError
 from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import (
     RenameItem,
@@ -256,15 +256,48 @@ class FlakyReports:
         return httpx.Client(transport=httpx.MockTransport(self.handle))
 
 
-def test_uncertain_outcome_is_raised_on_transport_failure() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("down", request=request)
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (httpx.ConnectError("down"), "No response from the server."),
+        (httpx.ReadTimeout("slow"), "No response from the server in time."),
+    ],
+)
+def test_uncertain_outcome_is_raised_on_transport_failure(
+    error: httpx.HTTPError, message: str
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise error
 
     client = VidexClient(
         "http://x", API_KEY, http=httpx.Client(transport=httpx.MockTransport(handler))
     )
-    with pytest.raises(UncertainOutcome):
+    with pytest.raises(UncertainOutcome) as caught:
         client.server_info()
+    assert str(caught.value) == message
+
+
+@pytest.mark.usefixtures("inspected")
+def test_a_failed_identification_is_mentioned_once(tmp_path: Path, server: TestClient) -> None:
+    recorder = Recorder(server)
+    client = recorder.client()
+    path = tmp_path / "Movie.mkv"
+    path.write_bytes(b"\x01" * 4096)
+    # The save fails for the same reason, which its message gives.
+    recorder.lose = {"/identification-batches", "/collection-batches"}
+    both = collect_one(client, path)
+    assert both.state == "uncertain"
+    assert not any("Identification" in w for w in both.warnings)
+    assert both.message == (
+        "The save is not confirmed; retry it. (No response from the server in time.)"
+    )
+    # A save that went through says nothing of it, so a warning does.
+    recorder.lose = {"/identification-batches"}
+    saved = collect_one(client, path)
+    assert saved.state == "saved"
+    assert saved.warnings[-1] == (
+        "Identification unavailable: No response from the server in time."
+    )
 
 
 def test_error_envelopes_become_api_errors(client: VidexClient) -> None:
@@ -417,6 +450,40 @@ def test_cached_file_is_not_read_again(
     assert second.inspection == fake_inspection() and calls == ["Movie.mkv"]
     # The encounter under the new name is still recorded in the catalog.
     assert "Movie (renamed).mkv" in client.file(first.result.file_id).filenames
+
+
+def test_a_known_file_inspected_again_says_so(
+    tmp_path: Path, client: VidexClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(*_args: object) -> Inspection:
+        raise InspectionError("ffprobe was not found")
+
+    def working(*_args: object) -> Inspection:
+        return fake_inspection()
+
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = tmp_path / "Movie.mkv"
+    _ = make_old(path, b"\x01" * 4096)
+    monkeypatch.setattr(collecting, "inspect", failing)
+    first = collect_one(client, path, cache=cache)
+    assert first.message == "Added to the catalog" and not first.inspected_again
+    # Another failed inspection adds nothing; its warning says so.
+    failed = collect_one(client, path, cache=cache)
+    assert failed.message == "Already in the catalog (unchanged; not read again)"
+    assert any("Inspection failed" in w for w in failed.warnings)
+
+    monkeypatch.setattr(collecting, "inspect", working)
+    again = collect_one(client, path, cache=cache)
+    assert again.from_cache and again.inspected_again
+    assert again.message == (
+        "Already in the catalog (unchanged; inspected again, not read in full)"
+    )
+    # Its inspection is remembered, so the next collection needs none.
+    known = collect_one(client, path, cache=cache)
+    assert known.message == "Already in the catalog (unchanged; not read again)"
+    # A full read inspects the file too, but is not marked.
+    verified = collect_one(client, path, cache=cache, verify=True)
+    assert verified.message == "Already in the catalog" and not verified.inspected_again
 
 
 def test_verify_rereads_and_reports_a_silent_change(

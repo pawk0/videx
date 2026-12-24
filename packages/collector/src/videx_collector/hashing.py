@@ -82,7 +82,7 @@ def hash_file(
         areas = padding(path, zeros.end) if zeros.end else []
         after = LocalSnapshot.of(path)
     except OSError as exc:
-        raise HashError(str(exc)) from exc
+        raise HashError(exc.strerror or str(exc)) from exc
     if before != after or done != after.size:
         raise FileChangedError("the file changed while it was being hashed")
     return HashResult(

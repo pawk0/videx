@@ -137,10 +137,10 @@ class VidexClient:
         headers = {"Authorization": f"Bearer {self._key}", "Accept": "application/json"}
         try:
             response = self._http.request(method, url, json=body, params=params, headers=headers)
+        except httpx.TimeoutException as exc:
+            raise UncertainOutcome("No response from the server in time.") from exc
         except httpx.HTTPError as exc:
-            raise UncertainOutcome(
-                f"No response from the server: {exc.__class__.__name__}"
-            ) from exc
+            raise UncertainOutcome("No response from the server.") from exc
         if response.status_code >= 400:
             raise _error_from(response)
         return response

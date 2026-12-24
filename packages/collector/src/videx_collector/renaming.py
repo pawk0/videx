@@ -257,7 +257,7 @@ def execute(
         check = client.rename_check(item.preview.preview_token)
     except ApiError as exc:
         if exc.code in ("preview_expired", "preview_stale"):
-            item.move_to("paused", "Approval expired or the catalog changed; preview again.")
+            item.move_to("paused", "Approval expired or the catalog changed; refresh the previews.")
         else:
             item.move_to("failed", exc.message)
         return
@@ -277,7 +277,7 @@ def execute(
         item.move_to("skipped", problem or "A file with the new name already exists.")
         return
     if monotonic() >= deadline:
-        item.move_to("paused", "Approval expired; preview again.")
+        item.move_to("paused", "Approval expired; refresh the previews.")
         return
     try:
         rename_no_replace(item.path, destination)
@@ -303,12 +303,14 @@ def report_pending(client: VidexClient, item: RenameItem) -> None:
     try:
         client.rename_report(item.pending)
     except UncertainOutcome:
-        item.move_to("pending_report", "Renamed locally; catalog update pending. Retry the report.")
+        item.move_to(
+            "pending_report", "Renamed locally; catalog update pending. Use Retry catalog update."
+        )
         return
     except ApiError as exc:
         if exc.retryable or exc.status in (401, 503):
             item.move_to(
-                "pending_report", f"Renamed locally; catalog update pending ({exc.message})."
+                "pending_report", f"Renamed locally; catalog update pending. ({exc.message})"
             )
             return
         item.move_to(

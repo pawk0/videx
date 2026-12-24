@@ -305,7 +305,7 @@ def test_results_redraw_only_their_rows_together(tmp_path: Path) -> None:
     untouched = window.table.item(1, 0)
     for original in (window.items[1], window.items[2]):  # a and c
         updated = CollectedFile(original.path)
-        updated.move_to("failed", "Hashing failed")
+        updated.move_to("failed", "Could not read the file")
         window.batch.replace(original, updated)
         window.redraw_later(updated)
     status = window.table.item(0, 1)
@@ -425,7 +425,7 @@ def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
     wait_until(lambda: not window.running)
     assert trashed == [gone]
     assert [i.path for i in window.items] == [changed]
-    assert "Moved 1 rejected file(s)" in window.status.text()
+    assert "Moved 1 rejected file " in window.status.text()
     assert "changed.mkv" in window.status.text()
 
 
@@ -470,7 +470,7 @@ def test_confirmed_duplicates_go_to_the_trash_and_one_copy_stays(
     wait_until(lambda: not window.running)
     assert trashed == [second]
     assert [i.path for i in window.items] == [first, other]
-    assert window.status.text() == f"Moved 1 duplicate file(s) to the {TRASH_NAME}."
+    assert window.status.text() == f"Moved 1 duplicate file to the {TRASH_NAME}."
 
     window.duplicates_button.click()
     assert window.status.text() == "No duplicates among the collected files."
@@ -558,7 +558,7 @@ def test_rename_dialog_shows_progress_while_previewing(tmp_path: Path) -> None:
     wait_until(lambda: not dialog.busy)
     assert seen == [1, 2, 3]
     assert not dialog.progress.isVisibleTo(dialog)
-    assert dialog.status.text().startswith("3 file(s) ready")
+    assert dialog.status.text().startswith("3 files ready")
 
 
 def test_reread_option_reaches_the_collect_job(tmp_path: Path) -> None:
@@ -670,7 +670,7 @@ def test_dropping_unconfirmed_saves_from_the_list_asks_first(
 
     window.items[0].state = "uncertain"
     drop()  # Declined: nothing is dropped.
-    assert len(window.items) == 2 and "1 file(s)" in asked[0]
+    assert len(window.items) == 2 and "has not confirmed saving 1 file." in asked[0]
     drop()
     assert window.items == [] and len(asked) == 2
 
@@ -750,7 +750,7 @@ def test_files_the_cache_spared_reading_are_counted_after_the_batch(
     wait_until(lambda: not window.running)
     note = (
         "2 files were not read again, so their detected issues are incomplete; right-click "
-        'them and choose "Read again" to complete them.'
+        "them and choose Read again to complete them."
     )
     if origin:
         assert window.status.text().endswith("suggested as you type. " + note)
@@ -966,11 +966,11 @@ def test_adding_says_what_was_added_and_left_out(tmp_path: Path) -> None:
     window.add_paths([tmp_path / "a.mkv", folder])
     assert window.placeholder.isHidden()
     text = window.status.text()
-    assert text.startswith("Added 1 file(s); 1 file(s) in the list.")
-    assert "Left out 1 file(s) that are not videos." in text
+    assert text.startswith("Added 1 file; 1 file in the list.")
+    assert "Left out 1 non-video file." in text
     assert "Show has no videos directly inside; tick Include subfolders" in text
     window.add_paths([tmp_path / "a.mkv"])
-    assert window.status.text() == "Added 0 file(s); 1 file(s) in the list. 1 already listed."
+    assert window.status.text() == "Added 0 files; 1 file in the list. 1 already listed."
     window.clear()
     assert not window.placeholder.isHidden()
 

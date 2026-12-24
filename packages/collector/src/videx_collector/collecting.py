@@ -115,6 +115,9 @@ class CollectedFile(Lifecycle[CollectState]):
     result: CollectionResult | None = None
     conflicts: list[Conflict] = field(default_factory=list[Conflict])
     from_cache: bool = False  # The fingerprint came from the local cache, not a fresh read.
+    # From the cache, but inspected now: the cached inspection was missing or outdated, or its
+    # checks had not finished.
+    inspected_again: bool = False
     detections: DetectionSet | None = None  # What the checks found; sent with the save.
     # From the cache, and a check that needs a full read has not run under this detector
     # version, or did not finish: reading the file again would complete its detected issues.
@@ -283,7 +286,7 @@ def prepare(
         try:
             before = LocalSnapshot.of(path)
         except OSError as exc:
-            return _read_failure(item, HashError(str(exc)))
+            return _read_failure(item, HashError(exc.strerror or str(exc)))
 
     inspected = None if spared is None else spared.inspection
     unreadable: tuple[DetectionInput, ...] = ()
@@ -291,6 +294,7 @@ def prepare(
     inspect_now = inspected is None or inspected.detections is None
     if inspect_now:
         inspected, unreadable = _inspect(item, ffprobe)
+        item.inspected_again = item.from_cache and inspected is not None
 
     timeline = None if spared is None else spared.timeline
     if before is not None:
@@ -396,7 +400,7 @@ def _read_failure(item: CollectedFile, error: HashError) -> CollectedFile:
     elif isinstance(error, FileChangedError):
         item.move_to("failed", "The file changed while it was read; try again.")
     else:
-        item.move_to("failed", f"Hashing failed: {error}")
+        item.move_to("failed", f"Could not read the file: {error}")
     return item
 
 
@@ -496,8 +500,8 @@ class _ReadProgress:
 
 
 NEEDS_READ_WARNING = (
-    "Not read again (known to the hash cache), so the detected-issue checks that need a full "
-    'read did not run or finish; choose "Read again" from its menu to run them.'
+    "The detected-issue checks that need a full read did not run or finish; choose Read again "
+    "from the file's menu to run them."
 )
 
 
@@ -506,10 +510,12 @@ def needs_read_note(count: int) -> str:
     cache spared reading them; empty when there are none."""
     if not count:
         return ""
-    files = "1 file was" if count == 1 else f"{count} files were"
+    files, whose, them = f"{count} files were", "their", "them"
+    if count == 1:
+        files, whose, them = "1 file was", "its", "it"
     return (
-        f"{files} not read again, so their detected issues are incomplete; right-click them "
-        'and choose "Read again" to complete them.'
+        f"{files} not read again, so {whose} detected issues are incomplete; right-click {them} "
+        "and choose Read again to complete them."
     )
 
 
@@ -533,7 +539,7 @@ def submit_many(
     size = client.batch_limit
     for start in range(0, len(pending), size):
         chunk = pending[start : start + size]
-        _identify(client, chunk)
+        failure = _identify(client, chunk)
         for item in chunk:
             assert item.hashed is not None and item.inspection is not None
             item.command = CollectionSave(
@@ -546,11 +552,19 @@ def submit_many(
             )
         _save_many(client, chunk)
         for item in chunk:
+            # Unless the save failed for the same reason, which its message then says.
+            if failure is not None and failure not in item.message:
+                item.warnings.append(f"Identification unavailable: {failure}")
             if item.from_cache and item.state == "saved":
-                item.message += " (unchanged; not read again)"
+                item.message += (
+                    " (unchanged; inspected again, not read in full)"
+                    if item.inspected_again
+                    else " (unchanged; not read again)"
+                )
 
 
-def _identify(client: VidexClient, items: list[CollectedFile]) -> None:
+def _identify(client: VidexClient, items: list[CollectedFile]) -> str | None:
+    """Fill in each item's identification; returns why it failed, or None."""
     requests: list[IdentificationRequest] = []
     for item in items:
         assert item.hashed is not None
@@ -560,11 +574,10 @@ def _identify(client: VidexClient, items: list[CollectedFile]) -> None:
     try:
         results = client.identify_many(requests)
     except (ApiError, UncertainOutcome) as exc:
-        for item in items:
-            item.warnings.append(f"Identification unavailable: {exc}")
-        return
+        return str(exc)
     for item, result in zip(items, results, strict=True):
         item.identification = result
+    return None
 
 
 def _save_many(client: VidexClient, items: list[CollectedFile]) -> None:
@@ -593,7 +606,7 @@ def save(client: VidexClient, item: CollectedFile) -> None:
 
 def _apply_save(item: CollectedFile, outcome: SaveOutcome) -> None:
     if isinstance(outcome, UncertainOutcome):
-        msg = f"No answer from the server; retry to confirm the save. ({outcome})"
+        msg = f"The save is not confirmed; retry it. ({outcome})"
         item.move_to("uncertain", msg)
         return
     if isinstance(outcome, ApiError):
@@ -633,7 +646,7 @@ def resolve_review(client: VidexClient, item: CollectedFile, resolutions: list[R
         return
     item.conflicts = preview.conflicts
     if preview.status != "ready" or preview.preview_token is None:
-        item.move_to("review", f"Preview is {preview.status}; choose every value.")
+        item.move_to("review", "The catalog changed meanwhile; review the values again.")
         return
     item.command = CollectionSave(
         operation_id=new_operation_id(),

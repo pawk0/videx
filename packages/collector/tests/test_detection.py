@@ -368,7 +368,7 @@ def test_a_new_probe_version_inspects_known_files_again_without_reading_them(
     monkeypatch.setattr(collecting, "inspect", counting_inspect)
     item = prepare(path, cache=cache, read_outdated=True)
     assert inspected == [path]
-    assert item.from_cache and not item.needs_read
+    assert item.from_cache and item.inspected_again and not item.needs_read
     assert item.detections is not None and item.detections.complete
     assert item.detections.probe == ChecksRun(version=newer, complete=True)
     assert item.detections.read == READ
@@ -412,7 +412,10 @@ def versions(cache: HashCache) -> list[tuple[int | None, int | None]]:
 
 def test_the_note_counts_files_that_need_a_read() -> None:
     assert collecting.needs_read_note(0) == ""
-    assert collecting.needs_read_note(1).startswith("1 file was not read again,")
+    assert collecting.needs_read_note(1) == (
+        "1 file was not read again, so its detected issues are incomplete; right-click it "
+        "and choose Read again to complete them."
+    )
     assert collecting.needs_read_note(3).startswith("3 files were not read again,")
 
 

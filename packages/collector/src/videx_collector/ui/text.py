@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from videx_collector.batch import Added
 from videx_collector.trashing import Duplicate
 
-_ENDINGS = (".", "!", "?", "…")
+_ENDINGS = (".", "!", "?", "…", ".)")
 
 
 def sentence(text: str) -> str:
@@ -51,24 +51,29 @@ def first_few(messages: list[str], limit: int = 3) -> str:
     return text
 
 
+def counted(count: int, noun: str) -> str:
+    """``count`` and the noun, in the plural unless there is exactly one."""
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
 def list_size(count: int) -> str:
-    return "the list is empty" if count == 0 else f"{count} file(s) in the list"
+    return "the list is empty" if count == 0 else f"{counted(count, 'file')} in the list"
 
 
 def adding_message(added: Added, listed: int) -> str:
     """What adding files did, including what was left out and why."""
     selection = added.selection
-    parts = [f"Added {added.added} file(s); {list_size(listed)}."]
+    parts = [f"Added {counted(added.added, 'file')}; {list_size(listed)}."]
     if added.already_listed:
         parts.append(f"{added.already_listed} already listed.")
     if selection.left_out:
-        parts.append(f"Left out {selection.left_out} file(s) that are not videos.")
+        parts.append(f"Left out {counted(selection.left_out, 'non-video file')}.")
     if selection.missing:
-        parts.append(f"{selection.missing} selected item(s) no longer exist.")
+        parts.append(f"{counted(selection.missing, 'selected item')} could not be found.")
     for folder, subfolders in selection.unsearched[:2]:
         parts.append(
             f"{folder.name} has no videos directly inside; tick Include subfolders to look in "
-            f"its {subfolders} subfolder(s)."
+            f"its {counted(subfolders, 'subfolder')}."
         )
     return " ".join(parts)
 

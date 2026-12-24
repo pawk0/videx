@@ -42,7 +42,7 @@ from videx_collector.renaming import (
 )
 from videx_collector.ui import tasks
 from videx_collector.ui.server import server_summary
-from videx_collector.ui.text import notes_line
+from videx_collector.ui.text import counted, notes_line
 from videx_collector.version import collector_version
 from videx_contracts.api.previews import Conflict, Resolution
 from videx_contracts.api.resources import ServerInfo
@@ -593,7 +593,9 @@ class RenameDialog(QDialog):
 
     def _previewed(self) -> None:
         ready = sum(1 for i in self.items if i.state == "ready")
-        self._set_busy(False, f"{ready} file(s) ready. Review the new names, then confirm.")
+        self._set_busy(
+            False, f"{counted(ready, 'file')} ready. Review the new names, then confirm."
+        )
 
     def _run(self) -> None:
         def step(items: list[RenameItem], update: Callable[[RenameItem], None]) -> None:
