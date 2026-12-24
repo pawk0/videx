@@ -64,7 +64,7 @@ def done(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     [
         (HashCancelled("cancelled"), "queued", CANCELLED),
         (FileChangedError("x"), "failed", CHANGED_READING),
-        (HashError("no access"), "failed", "Hashing failed: no access"),
+        (HashError("no access"), "failed", "Could not read the file: no access"),
     ],
 )
 def test_a_file_that_cannot_be_read_goes_no_further(
@@ -116,7 +116,7 @@ def test_a_misnamed_file_is_only_inspected(
 
 def test_a_file_that_is_gone_is_not_inspected(tmp_path: Path, done: list[str]) -> None:
     item = prepare(tmp_path / "gone.mkv")
-    assert item.state == "failed" and item.message.startswith("Hashing failed: ")
+    assert item.state == "failed" and item.message.startswith("Could not read the file: ")
     assert done == []
 
 
@@ -156,7 +156,7 @@ def test_a_failed_hash_stops_the_scan(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr(collecting, "hash_file", failing)
     monkeypatch.setattr(collecting, "scan_timeline", scan_until_stopped)
     item = prepare(old_file(tmp_path / "a.mkv"))
-    assert (item.state, item.message) == ("failed", "Hashing failed: bad sector")
+    assert (item.state, item.message) == ("failed", "Could not read the file: bad sector")
 
 
 def hash_until_stopped(_path: Path, _progress: object, cancelled: Callable[[], bool]) -> HashResult:

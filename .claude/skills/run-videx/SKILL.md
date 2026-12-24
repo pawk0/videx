@@ -128,7 +128,7 @@ the same files again. An older probe version alone only inspects the files again
 reading them. With an older read
 version and "Read files with outdated checks" on (the default), Collect reads those files in
 full and their detected issues come out complete. To see
-the "not read again" warning, the status note and Read again instead, turn the option off first,
+the warning that checks did not run, the "not read again" status note and Read again instead, turn the option off first,
 then read some of the files again from the row menu. "Read again" is disabled for files that
 were just read, so it does nothing on a cold run.
 

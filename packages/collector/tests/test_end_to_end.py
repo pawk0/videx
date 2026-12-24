@@ -256,15 +256,48 @@ class FlakyReports:
         return httpx.Client(transport=httpx.MockTransport(self.handle))
 
 
-def test_uncertain_outcome_is_raised_on_transport_failure() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("down", request=request)
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (httpx.ConnectError("down"), "No response from the server."),
+        (httpx.ReadTimeout("slow"), "No response from the server in time."),
+    ],
+)
+def test_uncertain_outcome_is_raised_on_transport_failure(
+    error: httpx.HTTPError, message: str
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise error
 
     client = VidexClient(
         "http://x", API_KEY, http=httpx.Client(transport=httpx.MockTransport(handler))
     )
-    with pytest.raises(UncertainOutcome):
+    with pytest.raises(UncertainOutcome) as caught:
         client.server_info()
+    assert str(caught.value) == message
+
+
+@pytest.mark.usefixtures("inspected")
+def test_a_failed_identification_is_mentioned_once(tmp_path: Path, server: TestClient) -> None:
+    recorder = Recorder(server)
+    client = recorder.client()
+    path = tmp_path / "Movie.mkv"
+    path.write_bytes(b"\x01" * 4096)
+    # The save fails for the same reason, which its message gives.
+    recorder.lose = {"/identification-batches", "/collection-batches"}
+    both = collect_one(client, path)
+    assert both.state == "uncertain"
+    assert not any("Identification" in w for w in both.warnings)
+    assert both.message == (
+        "The save is not confirmed; retry it. (No response from the server in time.)"
+    )
+    # A save that went through says nothing of it, so a warning does.
+    recorder.lose = {"/identification-batches"}
+    saved = collect_one(client, path)
+    assert saved.state == "saved"
+    assert saved.warnings[-1] == (
+        "Identification unavailable: No response from the server in time."
+    )
 
 
 def test_error_envelopes_become_api_errors(client: VidexClient) -> None:

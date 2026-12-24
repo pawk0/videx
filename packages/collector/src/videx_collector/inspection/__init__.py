@@ -128,7 +128,7 @@ def inspect(path: Path, ffprobe: str | None = None, timeout: float = 120.0) -> I
     ``UnreadableFile`` when the file's content is why it cannot be inspected."""
     executable = find_ffprobe(ffprobe)
     if executable is None:
-        raise InspectionError("ffprobe was not found; install FFmpeg or set its path")
+        raise InspectionError("ffprobe was not found; install FFmpeg or set its path in Settings")
     try:
         data = run_ffprobe(executable, ["-show_format", "-show_streams", "-i", str(path)], timeout)
     except FfprobeFailed as exc:

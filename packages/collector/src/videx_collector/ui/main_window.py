@@ -86,6 +86,7 @@ from videx_collector.ui.rows import COLUMNS, STATE_LABELS, row_cells
 from videx_collector.ui.settings import Settings
 from videx_collector.ui.text import (
     adding_message,
+    counted,
     duplicate_line,
     first_few,
     format_bytes,
@@ -195,7 +196,7 @@ class MainWindow(QMainWindow):
         # Re-reading every file covers the outdated ones too.
         self.reread.toggled.connect(self.read_outdated.setDisabled)
         self.cancel_button = QPushButton("Cancel")
-        self.cancel_button.setToolTip("Stop after the current read; unsaved files stay queued.")
+        self.cancel_button.setToolTip("Stop now. Files not saved yet stay queued.")
         self.cancel_button.clicked.connect(self.cancel)
         self.cancel_button.setVisible(False)
         self.retry_button = QPushButton("Retry / review")
@@ -456,8 +457,8 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             "Videx",
-            f"{unconfirmed} file(s) have saves the server has not confirmed. {doing} "
-            f"forgets them, and they may need collecting again. {verb} anyway?",
+            f"The server has not confirmed saving {counted(unconfirmed, 'file')}. {doing} "
+            f"forgets this, so collecting again may be needed. {verb} anyway?",
         )
         return answer == QMessageBox.StandardButton.Yes
 
@@ -472,7 +473,7 @@ class MainWindow(QMainWindow):
         if self.running:
             return
         selected = self.selected_items()
-        if not selected or not self._may_forget(selected, "Removing them", "Remove"):
+        if not selected or not self._may_forget(selected, "Removing files from the list", "Remove"):
             return
         self.batch.remove(selected)
         self.status.setText(f"Removed {len(selected)}; {list_size(len(self.items))}.")
@@ -575,7 +576,7 @@ class MainWindow(QMainWindow):
         read_again.setEnabled(not self.running and any(i.can_read_again for i in selected))
         read_again.setToolTip(
             "Read the selected files again and collect them, to run the detected-issue checks "
-            "the hash cache spared."
+            "that need a full read."
         )
         read_again.triggered.connect(self.read_again_selected)
         rename = menu.addAction("Rename…")
@@ -638,7 +639,7 @@ class MainWindow(QMainWindow):
         if self.running:
             self.cancel_event.set()
             self.cancel_button.setEnabled(False)
-            self.status.setText("Cancelling after the current read…")
+            self.status.setText("Cancelling…")
 
     def _summary(self) -> str:
         return ", ".join(f"{STATE_LABELS[k]}: {v}" for k, v in self.batch.counts().items())
@@ -791,7 +792,7 @@ class MainWindow(QMainWindow):
         item = selected[0]
         if not item.retryable:
             QMessageBox.information(
-                self, "Videx", "Only unconfirmed or review items can be retried."
+                self, "Videx", "Only files that are unconfirmed or need review can be retried."
             )
             return
         resolutions: list[Resolution] | None = None
@@ -835,7 +836,7 @@ class MainWindow(QMainWindow):
         def done(value: Refreshed) -> None:
             self.batch.apply_refresh(value)
             self.refresh_table()
-            message = f"Refreshed {len(value.results)} of {len(targets)} file(s)."
+            message = f"Refreshed {len(value.results)} of {counted(len(targets), 'file')}."
             if value.errors:
                 message += f" Failed: {first_few(value.errors)}"
             self.status.setText(message)
@@ -911,7 +912,7 @@ class MainWindow(QMainWindow):
             return
         cancelled = self.cancel_event.is_set
         total = len(candidates)
-        self.status.setText(f"Checking {total} file(s) in the catalog…")
+        self.status.setText(f"Checking {counted(total, 'file')} in the catalog…")
 
         def progress(value: object) -> None:
             if isinstance(value, int):
@@ -930,7 +931,7 @@ class MainWindow(QMainWindow):
     def confirm_trash(self, check: RejectedCheck) -> None:
         notes: list[str] = []
         if check.not_rejected:
-            notes.append(f"{check.not_rejected} file(s) not rejected are left alone.")
+            notes.append(f"{counted(check.not_rejected, 'file')} not rejected will stay.")
         if check.errors:
             notes.append(f"Could not check: {'; '.join(check.errors[:3])}")
         if not check.rejected:
@@ -942,7 +943,7 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             "Videx",
-            f"Move {len(check.rejected)} rejected file(s) to the {TRASH_NAME}?\n\n"
+            f"Move {counted(len(check.rejected), 'rejected file')} to the {TRASH_NAME}?\n\n"
             + "\n".join(names)
             + "\n\nThe catalog keeps their records. "
             + " ".join(notes),
@@ -952,14 +953,14 @@ class MainWindow(QMainWindow):
             return
         rejected, trash = check.rejected, self.trash
         self._move_to_trash(
-            len(rejected), "rejected file(s)", lambda emit: trash_all(rejected, trash, emit)
+            len(rejected), "rejected file", lambda emit: trash_all(rejected, trash, emit)
         )
 
     def _move_to_trash(
-        self, total: int, what: str, work: Callable[[tasks.Report], Trashed]
+        self, total: int, noun: str, work: Callable[[tasks.Report], Trashed]
     ) -> None:
         """Run ``work``, which moves ``total`` confirmed files, and drop the moved rows."""
-        self.status.setText(f"Moving {total} file(s) to the {TRASH_NAME}…")
+        self.status.setText(f"Moving {counted(total, noun)} to the {TRASH_NAME}…")
 
         def progress(value: object) -> None:
             if isinstance(value, int):
@@ -970,7 +971,7 @@ class MainWindow(QMainWindow):
             self._busy(False)
             self.batch.drop_paths(result.moved)
             self.refresh_table()
-            message = f"Moved {len(result.moved)} {what} to the {TRASH_NAME}."
+            message = f"Moved {counted(len(result.moved), noun)} to the {TRASH_NAME}."
             if result.problems:
                 message += f" Not moved: {first_few(result.problems)}"
             self.status.setText(message)
@@ -1001,7 +1002,8 @@ class MainWindow(QMainWindow):
         notes: list[str] = []
         if check.linked:
             notes.append(
-                f"{check.linked} hard link(s) to a kept copy take no extra space and stay."
+                f"{counted(check.linked, 'hard link')} to a kept copy will stay, "
+                "taking no extra space."
             )
         if not check.duplicates:
             where = "selected" if selected else "collected"
@@ -1014,8 +1016,8 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             "Videx",
-            f"Move {len(duplicates)} duplicate file(s) to the {TRASH_NAME}? Each has exactly "
-            "the same bytes as the file it is kept with.\n\n"
+            f"Move {counted(len(duplicates), 'duplicate file')} to the {TRASH_NAME}? A duplicate "
+            "has exactly the same bytes as the copy that stays.\n\n"
             + "\n".join(lines)
             + "\n\nThe catalog keeps every name and origin they were collected with. "
             + " ".join(notes),
@@ -1026,7 +1028,7 @@ class MainWindow(QMainWindow):
         trash = self.trash
         self._move_to_trash(
             len(duplicates),
-            "duplicate file(s)",
+            "duplicate file",
             lambda emit: trash_duplicates(duplicates, trash, emit),
         )
 
