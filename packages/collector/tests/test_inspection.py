@@ -95,6 +95,13 @@ def test_duration_and_scan_and_container() -> None:
     assert container_name("mov,mp4,m4a,3gp,3g2,mj2", Path("a.mp4")) == "mp4"
     assert container_name("matroska,webm", Path("a.mkv")) == "matroska"
     assert container_name("matroska,webm", Path("a.webm")) == "webm"
+    # An extension of another container says nothing: only the file's own brand can.
+    iso = "mov,mp4,m4a,3gp,3g2,mj2"
+    assert container_name(iso, Path("a.mkv")) == "mp4"
+    assert container_name(iso, Path("a.mkv"), "isom") == "mp4"
+    assert container_name(iso, Path("a.mkv"), "qt  ") == "mov"
+    assert container_name(iso, Path("a.mp4"), "qt  ") == "mp4"
+    assert container_name("matroska,webm", Path("a.mp4")) == "matroska"
 
 
 @pytest.mark.parametrize(
@@ -189,6 +196,19 @@ def test_extensions_match_what_ffprobe_calls_their_containers(
     assert container is not None and extension_warning(path, container) is None
     other = path.with_suffix(".avi" if extension != ".avi" else ".mkv")
     assert extension_warning(other, container) is not None
+
+
+@pytest.mark.ffmpeg
+def test_the_container_of_a_file_with_a_wrong_extension(tmp_path: Path) -> None:
+    for container in ("mp4", "mov"):
+        path = tmp_path / f"{container}.mkv"
+        args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi"]
+        args += ["-i", "testsrc=size=176x144:rate=25:duration=1", "-c:v", "mpeg4"]
+        subprocess.run([*args, "-f", container, str(path)], check=True)
+        assert inspect(path).technical.container == container
+        # The same once it is renamed, so collecting it again finds no conflict.
+        renamed = path.rename(path.with_suffix(f".{container}"))
+        assert inspect(renamed).technical.container == container
 
 
 def test_from_ffprobe_full_mapping() -> None:

@@ -312,7 +312,9 @@ def distinct_frames(frames: list[object]) -> list[object]:
     return kept
 
 
-def container_name(format_name: object, path: Path) -> str | None:
+def container_name(format_name: object, path: Path, major_brand: object = None) -> str | None:
+    """The container by the specification in the package docstring; ``major_brand`` is the brand
+    an MP4 or MOV file declares."""
     if not isinstance(format_name, str) or not format_name.strip():
         return None
     names = [n.strip() for n in format_name.split(",") if n.strip()]
@@ -322,6 +324,8 @@ def container_name(format_name: object, path: Path) -> str | None:
             return preferred
         if "matroska" in names:
             return "matroska"
+        if "mp4" in names:
+            return "mov" if isinstance(major_brand, str) and major_brand.strip() == "qt" else "mp4"
     return names[0] if names else None
 
 
@@ -386,7 +390,9 @@ def from_ffprobe(data: object, path: Path, frames: list[object] | None = None) -
         bitrate = None
     technical = TechnicalMetadata(
         duration_us=duration,
-        container=container_name(fmt.get("format_name"), path),
+        container=container_name(
+            fmt.get("format_name"), path, as_object(fmt.get("tags")).get("major_brand")
+        ),
         primary_video=primary,
         bitrate_bps=bitrate,
     )
