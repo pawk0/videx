@@ -13,6 +13,7 @@ from pathlib import Path
 
 from videx_collector.client import ApiError, UncertainOutcome, VidexClient
 from videx_collector.lifecycle import SavedFile
+from videx_contracts.api.resources import IdentificationRequest
 
 # Moves one file to the system trash; False when the platform refused.
 type Trash = Callable[[Path], bool]
@@ -47,29 +48,43 @@ class Trashed:
 
 def find_rejected(
     client: VidexClient,
-    items: Iterable[SavedFile],
+    items: Sequence[SavedFile],
     cancelled: Callable[[], bool] | None = None,
     emit: Callable[[object], None] | None = None,
 ) -> RejectedCheck:
     """Ask the catalog for each file's current assessment and keep the rejected ones.
 
-    After each file, emits the number of files checked so far.
+    Files are looked up by fingerprint, up to ``client.batch_limit`` per request; after each
+    request, emits the number of files checked so far. A file is judged only by the record it was
+    saved as: when its bytes now belong to another record, or to none, it is an error.
     """
     check = RejectedCheck()
-    for index, item in enumerate(items):
+    size = client.batch_limit
+    for start in range(0, len(items), size):
         if cancelled is not None and cancelled():
             break
+        chunk = items[start : start + size]
+        requests = [
+            IdentificationRequest(fingerprint=i.hashed.fingerprint, filename=i.path.name)
+            for i in chunk
+        ]
         try:
-            detail = client.file(item.file_id)
+            answers = client.identify_many(requests)
         except (ApiError, UncertainOutcome) as exc:
-            check.errors.append(f"{item.path.name}: {exc}")
+            check.errors.extend(f"{item.path.name}: {exc}" for item in chunk)
         else:
-            if detail.assessment == "rejected":
-                check.rejected.append(item)
-            else:
-                check.not_rejected += 1
+            for item, answer in zip(chunk, answers, strict=True):
+                record = answer.exact_match
+                if record is None or record.id != item.file_id:
+                    check.errors.append(
+                        f"{item.path.name}: the catalog no longer has it as file #{item.file_id}"
+                    )
+                elif record.assessment == "rejected":
+                    check.rejected.append(item)
+                else:
+                    check.not_rejected += 1
         if emit is not None:
-            emit(index + 1)
+            emit(start + len(chunk))
     return check
 
 

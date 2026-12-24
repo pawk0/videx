@@ -950,7 +950,7 @@ class MainWindow(QMainWindow):
         if check.not_rejected:
             notes.append(f"{counted(check.not_rejected, 'file')} not rejected will stay.")
         if check.errors:
-            notes.append(f"Could not check: {'; '.join(check.errors[:3])}")
+            notes.append(f"Could not check: {first_few(check.errors)}")
         if not check.rejected:
             self.status.setText(" ".join(["No rejected files to move.", *notes]))
             return
