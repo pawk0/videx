@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from videx_collector import collecting
+from videx_collector.batch import CollectJob
 from videx_collector.cache import CachedFile, CacheError, HashCache
 from videx_collector.collecting import prepare, ready
 from videx_collector.detection.read import Fragments, Gaps, Timeline
@@ -83,6 +84,34 @@ def test_a_file_that_cannot_be_read_goes_no_further(
     assert (item.state, item.message) == (state, message)
     assert item.hashed is None and item.inspection is None and not ready(item)
     assert item.warnings == [] and cache.lookup(path) is None
+
+
+def test_a_misnamed_file_is_only_inspected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, done: list[str]
+) -> None:
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    good = old_file(tmp_path / "a.mkv")
+    assert ready(prepare(good, cache=cache))
+    done.clear()
+    # Not even when the cache knows it from under another name, or when it is to be read anyway.
+    path = good.rename(tmp_path / "a.vid")
+    for verify in (False, True):
+        item = prepare(path, cache=cache, verify=verify)
+        assert item.state == "failed" and item.message.startswith("Not collected: .vid is not")
+        assert item.hashed is None and item.detections is None and not ready(item)
+        assert item.warnings == []
+    assert done == ["inspect"] * 2
+    job = CollectJob([path, good], [5, 7], None, [], cache, verify=True)
+    assert job.bytes_to_read() == [0, 7]
+
+    # Without a usable inspection it is refused all the same.
+    def failing(_path: Path, _ffprobe: str | None) -> Inspection:
+        raise InspectionError("ffprobe was not found")
+
+    monkeypatch.setattr(collecting, "inspect", failing)
+    item = prepare(path)
+    assert (item.state, item.warnings) == ("failed", [])
+    assert item.message.startswith("Not collected: .vid is not")
 
 
 def test_a_file_that_is_gone_is_not_inspected(tmp_path: Path, done: list[str]) -> None:

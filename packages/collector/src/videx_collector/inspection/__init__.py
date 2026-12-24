@@ -31,7 +31,8 @@ Extraction specification (docs/API.md section 12, first item), using ``ffprobe``
   Unknown is never assumed progressive.
 
 ``extension_warning`` compares the container with the filename's extension. It is not part of
-the inspection, which the hash cache keeps for a file that is renamed.
+the inspection, which the hash cache keeps for a file that is renamed. ``misnamed_message``
+says what to rename a file to that has one of the extensions downloaders give by mistake.
 
 The probe checks for detected issues (``videx_collector.detection.probe``) run with the
 inspection and are kept with it; one more ffprobe run reads the packets near the end of the
@@ -69,6 +70,7 @@ from videx_collector.inspection.ffprobe import (
 )
 from videx_collector.inspection.metadata import (
     FRAME_SAMPLE_PACKETS,
+    MISNAMED_EXTENSIONS,
     UNKNOWN,
     Inspection,
     as_int,
@@ -79,6 +81,7 @@ from videx_collector.inspection.metadata import (
     frame_probe_stream,
     frame_sample_intervals,
     from_ffprobe,
+    misnamed_message,
     primary_stream,
     scan_type,
 )
@@ -87,6 +90,7 @@ from videx_contracts.detections import DetectionInput
 
 __all__ = [
     "INSPECTION_VERSION",
+    "MISNAMED_EXTENSIONS",
     "UNKNOWN",
     "Inspection",
     "InspectionError",
@@ -95,6 +99,7 @@ __all__ = [
     "extension_warning",
     "find_ffprobe",
     "inspect",
+    "misnamed_message",
     "scan_timeline",
 ]
 

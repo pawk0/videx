@@ -350,6 +350,7 @@ Collection failure and metadata update rules:
 
 - If hashing fails, report that file as failed without automatically creating a partial file record. Manual provisional entry remains available.
 - If hashing succeeds but media inspection fails, save the fingerprint, size, encountered filename, and any available technical metadata, with a warning. The file can still be assigned to a video and assessed. Checks that need media inspection do not run, so its detected issues are an incomplete set.
+- A file with the extension `.vid`, which some downloaders give an MP4 or Matroska file by mistake, is not collected: it is not hashed, and nothing about it is sent to the server. The collector lists it as failed, also when it comes from a selected folder, and says which container it really has and which extension to rename it to.
 - If the file changes during collection, discard the collected result and require a retry rather than combining a hash and metadata from different versions. Do not alter an existing catalog record using that discarded result.
 - Fill empty technical metadata fields automatically when extraction supplies values. When extracted values conflict with existing metadata, show the differences for review before replacement.
 - Extraction never overwrites notes, flaws, statuses, or relationships. Detected issues are replaced by their own rules under [Detected issues](#detected-issues) and never require review.

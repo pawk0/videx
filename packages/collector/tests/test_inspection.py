@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import time
@@ -14,6 +15,7 @@ from videx_collector.inspection.ffprobe import FfprobeRun
 from videx_collector.inspection.metadata import (
     EXTENSION_FORMATS,
     FRAME_SAMPLE_PACKETS,
+    MISNAMED_EXTENSIONS,
     container_name,
     display_dimensions,
     distinct_frames,
@@ -21,6 +23,7 @@ from videx_collector.inspection.metadata import (
     frame_probe_stream,
     frame_sample_intervals,
     from_ffprobe,
+    misnamed_message,
     round_half_up,
     scan_type_from_frames,
     seconds_to_us,
@@ -120,6 +123,28 @@ def test_extension_warning(name: str, container: str | None, label: str | None) 
         assert warning == (
             f"The extension {extension} does not match the file's container, which is {label}."
         )
+
+
+def test_misnamed_files_say_what_to_rename_them_to() -> None:
+    assert not MISNAMED_EXTENSIONS & VIDEO_EXTENSIONS
+    assert misnamed_message(Path("a.VID"), "mov") == (
+        "Not collected: the file is MP4 or MOV, saved with the wrong extension .vid. Rename it to "
+        ".mp4 and add it again."
+    )
+    assert "is Matroska or WebM," in misnamed_message(Path("a.vid"), "matroska")
+    assert "Rename it to .mkv " in misnamed_message(Path("a.vid"), "matroska")
+    for unknown in (None, "bethsoftvid"):
+        assert misnamed_message(Path("a.vid"), unknown) == (
+            "Not collected: .vid is not a usual video extension. Rename the file to the one of its "
+            "container, such as .mp4 or .mkv, and add it again."
+        )
+
+
+def test_every_suggested_extension_matches_its_container() -> None:
+    for containers in EXTENSION_FORMATS.values():
+        for container in containers - {"m4v", "mpegvideo", "live_flv", "mpegtsraw"}:
+            usual = re.search(r"Rename it to (\.\w+) ", misnamed_message(Path("a.vid"), container))
+            assert usual is not None and container in EXTENSION_FORMATS[usual[1]]
 
 
 def test_every_collected_extension_has_its_containers() -> None:

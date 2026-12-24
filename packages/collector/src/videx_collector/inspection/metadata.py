@@ -52,17 +52,21 @@ EXTENSION_FORMATS: dict[str, frozenset[str]] = {
     ".ogv": frozenset({"ogg"}),
     ".rmvb": frozenset({"rm"}),
 }
-_FORMAT_LABELS: dict[str, str] = {
-    **dict.fromkeys(_ISO, "MP4 or MOV"),
-    **dict.fromkeys(_MATROSKA, "Matroska or WebM"),
-    **dict.fromkeys(_MPEGTS, "MPEG-TS"),
-    **dict.fromkeys(_ASF, "ASF (WMV)"),
-    "mpeg": "MPEG program stream",
-    "avi": "AVI",
-    "flv": "FLV",
-    "ogg": "Ogg",
-    "rm": "RealMedia",
+# What messages call each container, and the extension to suggest for it.
+_FORMAT_LABELS: dict[str, tuple[str, str]] = {
+    **dict.fromkeys(_ISO, ("MP4 or MOV", ".mp4")),
+    **dict.fromkeys(_MATROSKA, ("Matroska or WebM", ".mkv")),
+    **dict.fromkeys(_MPEGTS, ("MPEG-TS", ".ts")),
+    **dict.fromkeys(_ASF, ("ASF (WMV)", ".wmv")),
+    "mpeg": ("MPEG program stream", ".mpg"),
+    "avi": ("AVI", ".avi"),
+    "flv": ("FLV", ".flv"),
+    "ogg": ("Ogg", ".ogv"),
+    "rm": ("RealMedia", ".rmvb"),
 }
+# Extensions some downloaders give a video by mistake, whatever its container. Such a file is
+# not collected until it is renamed (``misnamed_message``).
+MISNAMED_EXTENSIONS = frozenset({".vid"})
 INT64_MAX = 2**63 - 1
 # Where in the file the primary stream's frames are sampled for scan type, as fractions of the
 # duration, and how many packets are decoded at each point.
@@ -328,8 +332,24 @@ def extension_warning(path: Path, container: str | None) -> str | None:
     matching = EXTENSION_FORMATS.get(extension)
     if container is None or matching is None or container in matching:
         return None
-    label = _FORMAT_LABELS.get(container, container)
+    label, _ = _FORMAT_LABELS.get(container, (container, ""))
     return f"The extension {extension} does not match the file's container, which is {label}."
+
+
+def misnamed_message(path: Path, container: str | None) -> str:
+    """Why a file with one of ``MISNAMED_EXTENSIONS`` is not collected, and what to rename it
+    to; ``container`` is None when it could not be found out."""
+    extension = path.suffix.lower()
+    if container in _FORMAT_LABELS:
+        label, usual = _FORMAT_LABELS[container]
+        return (
+            f"Not collected: the file is {label}, saved with the wrong extension {extension}. "
+            f"Rename it to {usual} and add it again."
+        )
+    return (
+        f"Not collected: {extension} is not a usual video extension. Rename the file to the one "
+        "of its container, such as .mp4 or .mkv, and add it again."
+    )
 
 
 def from_ffprobe(data: object, path: Path, frames: list[object] | None = None) -> Inspection:

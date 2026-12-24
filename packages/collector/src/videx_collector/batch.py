@@ -18,6 +18,7 @@ from videx_collector.collecting import (
     CollectedFile,
     CollectState,
     Selection,
+    misnamed,
     prepare,
     ready,
     resolve_review,
@@ -89,16 +90,15 @@ class CollectJob:
 
     def reads(self) -> list[bool]:
         """Whether each file is read: the cache does not know it unchanged, it must be read
-        anyway, or (with ``read_outdated``) its last read was under an older read version."""
-        cache = self.cache
-        if cache is None:
-            return [True] * len(self.paths)
-        return [
-            self.must_read(i)
-            or (cached := cache.lookup(path)) is None
-            or (self.read_outdated and not cached.full_read_current)
-            for i, path in enumerate(self.paths)
-        ]
+        anyway, or (with ``read_outdated``) its last read was under an older read version. A
+        ``misnamed`` file never is."""
+        return [not misnamed(path) and self._reads(i, path) for i, path in enumerate(self.paths)]
+
+    def _reads(self, index: int, path: Path) -> bool:
+        if self.cache is None or self.must_read(index):
+            return True
+        cached = self.cache.lookup(path)
+        return cached is None or (self.read_outdated and not cached.full_read_current)
 
     def bytes_to_read(self) -> list[int]:
         """Each file's size, or 0 when the cache already knows it unchanged."""
@@ -152,8 +152,7 @@ def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: C
                 send()
         else:
             emit(Collected(index, item))
-        if not item.from_cache:
-            finished_bytes += job.sizes[index]
+        finished_bytes += to_read[index]
     if pending:
         send()
 
