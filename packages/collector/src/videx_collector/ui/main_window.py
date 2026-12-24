@@ -82,7 +82,7 @@ from videx_collector.ui.desktop import (
 )
 from videx_collector.ui.dialogs import RenameDialog, ReviewDialog, SettingsDialog
 from videx_collector.ui.local_copies import LocalCopies
-from videx_collector.ui.rows import COLUMNS, STATE_LABELS, row_cells
+from videx_collector.ui.rows import COLUMNS, STATE_LABELS, SortItem, row_cells
 from videx_collector.ui.settings import Settings
 from videx_collector.ui.text import (
     adding_message,
@@ -236,6 +236,7 @@ class MainWindow(QMainWindow):
         header.setSortIndicatorClearable(True)
         header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)  # Start in the order added.
         self.table.setSortingEnabled(True)
+        header.sortIndicatorChanged.connect(self._sort_changed)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context_menu)
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -527,6 +528,22 @@ class MainWindow(QMainWindow):
         cells[0].setData(ITEM_INDEX_ROLE, index)
         for col, cell in enumerate(cells):
             self.table.setItem(row, col, cell)
+
+    def _sort_changed(self, section: int) -> None:
+        """Put the rows back in list order, which is the collecting order, when the sort is
+        cleared; Qt leaves them as they were last sorted.
+
+        The table's own sort moves them, so the selection stays on its files."""
+        if section != -1:
+            return
+        cells = [self.table.item(row, 0) for row in range(self.table.rowCount())]
+        names = [cell for cell in cells if isinstance(cell, SortItem)]
+        keys = [cell.key for cell in names]
+        for cell in names:
+            cell.key = (cell.data(ITEM_INDEX_ROLE), "")
+        self.table.model().sort(0, Qt.SortOrder.AscendingOrder)  # Leaves the arrow cleared.
+        for cell, key in zip(names, keys, strict=True):
+            cell.key = key
 
     def _item_at(self, row: int) -> CollectedFile | None:
         cell = self.table.item(row, 0)

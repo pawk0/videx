@@ -9,8 +9,9 @@ from typing import Any, cast
 import httpx
 import pytest
 from keyring.backends.fail import Keyring
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtGui import QCloseEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QMessageBox, QTableWidget
 
 from qt_helpers import make_window, wait_until
@@ -294,6 +295,31 @@ def test_sorted_rows_still_map_to_their_files(tmp_path: Path) -> None:
     window.table.selectRow(2)
     window.remove_selected()
     assert sorted(i.path.name for i in window.items) == ["b.mkv", "c.mkv"]
+
+
+def test_clearing_the_sort_restores_the_collecting_order(tmp_path: Path) -> None:
+    for name in ("b.mkv", "a.mkv", "c.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path / "b.mkv", tmp_path / "a.mkv", tmp_path / "c.mkv"])
+    window.show()
+    header = window.table.horizontalHeader()
+
+    def click_file_header() -> list[str]:
+        spot = QPoint(header.sectionViewportPosition(0) + 30, header.height() // 2)
+        QTest.mouseClick(
+            header.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot
+        )
+        cells = [window.table.item(row, 0) for row in range(window.table.rowCount())]
+        return [cell.text() for cell in cells if cell is not None]
+
+    for _ in range(2):  # The names still sort as names afterwards.
+        assert click_file_header() == ["a.mkv", "b.mkv", "c.mkv"]
+        assert click_file_header() == ["c.mkv", "b.mkv", "a.mkv"]
+        window.table.selectRow(0)
+        assert click_file_header() == ["b.mkv", "a.mkv", "c.mkv"]
+        assert header.sortIndicatorSection() == -1
+        assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
 
 
 def test_results_redraw_only_their_rows_together(tmp_path: Path) -> None:
