@@ -264,6 +264,8 @@ Status changes use explicit actions:
 
 The replacement action expresses that a better version was acquired, without requiring an assessment-reason field or interpreting notes. Show all proposed status changes before applying the replacement. Retain rejected files' full records so they can be recognized again.
 
+The files table on a video's page leaves out rejected files, says how many it hides, and has a button that shows all files.
+
 Evaluate replacement using the proposed final statuses: first plan to reject the old file and keep the selected replacement, then determine whether the old file's direct parent is eligible for rejection. These are planning steps, not separate database updates; preview and save all resulting status changes together.
 
 When replacing a re-encode, reject its direct parent only if all of these conditions hold in that proposed state:

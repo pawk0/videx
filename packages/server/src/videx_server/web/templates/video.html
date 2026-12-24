@@ -22,7 +22,8 @@
 {# In the compare queue the Compare panel leads: it already shows the files to decide on, so
    the full file table and the rest of the video fold away below it. #}
 {% set focused = queue and compare %}
-{% set files_params = queue.params if queue else {} %}
+{% set queue_params = queue.params if queue else {} %}
+{% set files_params = dict(queue_params, files_show="all" if show_all else none) %}
 {% set files_table %}
 <table id="files">
   <thead><tr>{% for key, label in [("id", "File"), ("assessment", "Assessment"), ("resolution", "Resolution"), ("bitrate", "Bitrate"), ("codec", "Codec"), ("duration", "Duration"), ("size", "Size")] %}{{ sort_th("/videos/" ~ video.id, files_params, listing, key, label, prefix="files_", fragment="#files") }}{% endfor %}<th>Flaws</th><th></th></tr></thead>
@@ -44,9 +45,20 @@
       </form>
     </td>
   </tr>
-  {% else %}<tr><td colspan="9" class="muted">No files assigned.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="9" class="muted">{{ "Every file is rejected." if file_count else "No files assigned." }}</td></tr>{% endfor %}
   </tbody>
 </table>
+{% if rejected_count %}
+<p class="muted">
+  {% if show_all %}
+  {# In the compare queue, any files_show keeps the folded table open. #}
+  <a class="button small plain" href="{{ query_url("/videos/" ~ video.id, queue_params, files_show="current" if focused else none, **files_sort_params) }}#files">Hide rejected files</a>
+  {% else %}
+  {{ rejected_count }} rejected file{{ "s" if rejected_count != 1 }} hidden.
+  <a class="button small plain" href="{{ query_url("/videos/" ~ video.id, queue_params, files_show="all", **files_sort_params) }}#files">Show all files</a>
+  {% endif %}
+</p>
+{% endif %}
 {% endset %}
 
 {% set compare_panel %}
@@ -127,8 +139,8 @@
 
 {% if focused %}
 {{ compare_panel }}
-<details class="panel"{% if files_sorted %} open{% endif %}>
-  <summary>All files ({{ files | length }})</summary>
+<details class="panel"{% if files_open %} open{% endif %}>
+  <summary>All files ({{ file_count }})</summary>
   {{ files_table }}
 </details>
 <details class="panel">

@@ -1451,7 +1451,7 @@ def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -
     compare_at = queued.index('id="compare"')
     assert compare_at < queued.index("<summary>All files (3)</summary>")
     assert compare_at < queued.index("<summary>Components and references</summary>")
-    # The full table is still there, folded away, with the rejected file and the detach buttons.
+    # The files table is still there, folded away, with the detach buttons.
     assert f"Detach file #{new} from this video" in queued
     # The choices carry the same weight: nothing suggests which one to make.
     decide = queued.split("<th>Decide</th>", 1)[1].split("</tr>", 1)[0]
@@ -1542,6 +1542,67 @@ def test_video_files_table_is_sortable(client: TestClient, api: Api) -> None:
         "files_sort=bogus": [a, b, c],
     }.items():
         assert order(client.get(f"{path}?{query}").text) == expected, query
+
+
+def test_video_files_table_hides_rejected_files(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="V")["video_id"]
+    kept = _compare_file(api, video, 1, "kept", size=2000)
+    new = _compare_file(api, video, 2, size=3000)
+    rejected = _compare_file(api, video, 3, "rejected", size=1000)
+    superseded = _compare_file(api, video, 4, "superseded", size=4000)
+    sign_in(client)
+    path = f"/videos/{video}"
+
+    def order(page: str) -> list[int]:
+        return [int(i) for i in re.findall(r'<td><a href="/files/(\d+)">#', page)]
+
+    def link(page: str, label: str) -> str:
+        match = re.search(rf'href="([^"]*)">{label}</a>', page)
+        assert match, label
+        return html.unescape(match.group(1))
+
+    page = client.get(path).text
+    assert order(page) == [kept, new, superseded]
+    assert "1 rejected file hidden." in page
+    assert link(page, "Show all files") == f"{path}?files_show=all#files"
+
+    # Showing all files keeps the order, and sorting keeps them all shown.
+    page = client.get(f"{path}?files_sort=size").text
+    assert order(page) == [kept, new, superseded]
+    shown = client.get(link(page, "Show all files")).text
+    assert order(shown) == [rejected, kept, new, superseded]
+    assert "hidden." not in shown
+    assert link(shown, "Hide rejected files") == f"{path}?files_sort=size#files"
+    assert link(shown, "Codec") == f"{path}?files_show=all&files_sort=codec#files"
+
+    # In the compare queue, where the table is folded away, it opens and the queue carries on.
+    page = client.get(start_queue(client, "/videos?files=to_compare")).text
+    shown = client.get(link(page, "Show all files")).text
+    assert '<details class="panel" open>\n  <summary>All files (4)' in shown
+    assert "Files to compare" in shown
+    assert rejected in order(shown)
+    hidden = client.get(link(shown, "Hide rejected files")).text
+    assert '<details class="panel" open>\n  <summary>All files (4)' in hidden
+    assert rejected not in order(hidden)
+
+
+def test_video_files_table_with_only_rejected_files_or_none(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="V")["video_id"]
+    sign_in(client)
+    page = client.get(f"/videos/{video}").text
+    assert "No files assigned." in page
+    assert "Show all files" not in page
+
+    _compare_file(api, video, 1, "kept")
+    assert "Show all files" not in client.get(f"/videos/{video}").text
+
+    only = api.mutate("POST", "/videos", name="Rejected")["video_id"]
+    for n in (2, 3):
+        _compare_file(api, only, n, "rejected")
+    page = client.get(f"/videos/{only}").text
+    assert "Every file is rejected." in page
+    assert "No files assigned." not in page
+    assert "2 rejected files hidden." in page
 
 
 def test_sorting_files_keeps_the_compare_queue(client: TestClient, api: Api) -> None:

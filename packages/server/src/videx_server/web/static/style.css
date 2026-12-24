@@ -59,10 +59,10 @@ textarea { width: 100%; }
 button { background: var(--accent); color: var(--on-fill); border: 0; border-radius: 4px; padding: .35rem .9rem; cursor: pointer; }
 button.link { background: none; color: var(--accent); padding: 0; }
 button.danger { background: var(--danger); }
-button.small { padding: .1rem .5rem; font-size: .85rem; }
+button.small, a.button.small { padding: .1rem .5rem; font-size: .85rem; }
 /* Same weight for every choice, where the page should not suggest one. */
-button.plain { background: var(--panel); color: var(--fg); border: 1px solid var(--line); }
-button.plain:hover { border-color: var(--muted); }
+button.plain, a.button.plain { background: var(--panel); color: var(--fg); border: 1px solid var(--line); }
+button.plain:hover, a.button.plain:hover { border-color: var(--muted); }
 a.button { display: inline-block; background: var(--accent); color: var(--on-fill); border-radius: 4px; padding: .35rem .9rem; text-decoration: none; }
 .start-queue { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: baseline; }
 form.inline { display: inline-flex; gap: .4rem; align-items: center; }
