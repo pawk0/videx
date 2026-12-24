@@ -15,7 +15,7 @@ from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.web.comparison import comparison
 from videx_server.web.forms import Form, field_error
-from videx_server.web.listings import clip_param, int_param, listing_params
+from videx_server.web.listings import clip_param, int_param, listing_params, sort_params
 from videx_server.web.queues import VideosToCompare, queue_param
 from videx_server.web.requests import (
     checked_form,
@@ -123,6 +123,7 @@ async def video_page(request: Request, video_id: int) -> Response:
     listing = browse.Listing.parse(
         browse.FILE_SORTS, params.get("files_sort"), params.get("files_dir"), None, None
     )
+    show_all = params.get("files_show") == "all"
 
     def next_url(session: Session) -> str | None:
         """The next video's page, once this one has no files left to compare."""
@@ -155,14 +156,21 @@ async def video_page(request: Request, video_id: int) -> Response:
         ]
         ref_names = q.video_names(session, (ref.owner_id for ref in refs))
         video_files = [s.file_summary(f) for f in files.files_of_video(session, video_id)]
-        by_id = {f.id: f for f in video_files}
+        # The files table leaves out rejected files until asked for them.
+        by_id = {f.id: f for f in video_files if show_all or f.assessment != "rejected"}
         return {
             "video": detail,
             "names": names,
             "source": source,
-            "files": [by_id[i] for i in browse.video_file_order(session, video_id, listing)],
+            "files": [
+                by_id[i] for i in browse.video_file_order(session, video_id, listing) if i in by_id
+            ],
+            "file_count": len(video_files),
+            "rejected_count": sum(f.assessment == "rejected" for f in video_files),
+            "show_all": show_all,
             "listing": listing,
-            "files_sorted": "files_sort" in params or "files_dir" in params,
+            "files_sort_params": {f"files_{k}": v for k, v in sort_params(listing).items()},
+            "files_open": any(k in params for k in ("files_sort", "files_dir", "files_show")),
             # Warnings set on the files' origins (docs/DESIGN.md "Origin warnings").
             "flagged": q.origin_warnings_of_files(session, (f.id for f in video_files)),
             "compare": comparison(session, video_files),
