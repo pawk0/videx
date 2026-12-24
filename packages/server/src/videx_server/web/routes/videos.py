@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from videx_contracts.api import commands as c
 from videx_server.db.models import Video
 from videx_server.receipts import kinds
-from videx_server.services import browse, bulk, files, pick, reads, videos
+from videx_server.services import browse, bulk, files, pick, videos
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.web.comparison import comparison
@@ -149,12 +149,11 @@ async def video_page(request: Request, video_id: int) -> Response:
         source = (
             None if video.source_video_id is None else q.get_video(session, video.source_video_id)
         )
-        refs = reads.list_references(
-            session, video_id, reads.PageRequest("references", {"video_id": video_id}, 200)
-        )
-        ref_names = q.video_names(
-            session, (ref.owner_id for ref in refs.items if ref.kind != "assigned_file")
-        )
+        # Its files are references too, but the page lists them already.
+        refs = [
+            ref for ref in q.references_to_video(session, video_id) if ref.kind != "assigned_file"
+        ]
+        ref_names = q.video_names(session, (ref.owner_id for ref in refs))
         video_files = [s.file_summary(f) for f in files.files_of_video(session, video_id)]
         by_id = {f.id: f for f in video_files}
         return {
@@ -167,7 +166,7 @@ async def video_page(request: Request, video_id: int) -> Response:
             # Warnings set on the files' origins (docs/DESIGN.md "Origin warnings").
             "flagged": q.origin_warnings_of_files(session, (f.id for f in video_files)),
             "compare": comparison(session, video_files),
-            "references": refs.items,
+            "references": refs,
             "ref_names": ref_names,
             "queue": queue,
             "position": None if queue is None else queue.position(session, video_id),

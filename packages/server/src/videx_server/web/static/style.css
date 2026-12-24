@@ -5,6 +5,7 @@
   --line: #e2e2e0;
   --accent: #2b59c3;
   --danger: #b3261e;
+  --on-fill: #ffffff; /* Text on an accent or danger fill. */
   --warn: #8a5a00;
   --panel: #ffffff;
   --stream-0: #0f766e;
@@ -21,6 +22,7 @@
     --line: #2e2e33;
     --accent: #8fb0ff;
     --danger: #ff8a80;
+    --on-fill: #161618;
     --warn: #f3c56b;
     --panel: #1e1e21;
     --stream-0: #4fd1c0;
@@ -54,14 +56,14 @@ tr.a-rejected a[href^="/files/"] { text-decoration: line-through; }
 input, select, textarea, button { font: inherit; color: inherit; }
 input, select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: .3rem .45rem; max-width: 100%; }
 textarea { width: 100%; }
-button { background: var(--accent); color: #fff; border: 0; border-radius: 4px; padding: .35rem .9rem; cursor: pointer; }
+button { background: var(--accent); color: var(--on-fill); border: 0; border-radius: 4px; padding: .35rem .9rem; cursor: pointer; }
 button.link { background: none; color: var(--accent); padding: 0; }
 button.danger { background: var(--danger); }
 button.small { padding: .1rem .5rem; font-size: .85rem; }
 /* Same weight for every choice, where the page should not suggest one. */
 button.plain { background: var(--panel); color: var(--fg); border: 1px solid var(--line); }
 button.plain:hover { border-color: var(--muted); }
-a.button { display: inline-block; background: var(--accent); color: #fff; border-radius: 4px; padding: .35rem .9rem; text-decoration: none; }
+a.button { display: inline-block; background: var(--accent); color: var(--on-fill); border-radius: 4px; padding: .35rem .9rem; text-decoration: none; }
 .start-queue { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: baseline; }
 form.inline { display: inline-flex; gap: .4rem; align-items: center; }
 .filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .5rem; }
@@ -83,6 +85,7 @@ dt { color: var(--muted); }
 dd { margin: 0; }
 .actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: .8rem; }
 .actions form { display: flex; flex-direction: column; gap: .5rem; }
+.actions form.panel > button { align-self: flex-start; }
 .parent { border-left: 3px solid var(--line); padding-left: .8rem; margin: .6rem 0; }
 .narrow { max-width: 460px; margin: 3rem auto; }
 .narrow form { display: flex; flex-direction: column; gap: .8rem; }
@@ -134,14 +137,16 @@ th.select, td.select { width: 1.5rem; padding-right: 0; }
 .pill.a-needs_upgrade, .pill.a-unreviewed { border-color: color-mix(in srgb, var(--warn) 50%, var(--line)); color: var(--warn); }
 .pill.a-rejected, .pill.a-superseded { color: var(--muted); }
 .current-name { margin: -.5rem 0 1rem; }
-.current-name > code { font-size: 1.05rem; }
 .current-name details { margin-top: .2rem; }
 .current-name summary { cursor: pointer; font-size: .9rem; }
 .current-name ul { margin: .2rem 0; }
 .current-name p { margin: .2rem 0 0; }
-.actions form.new-video { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: center; }
-.actions form.new-video label { flex: 1; display: flex; gap: .5rem; align-items: center; min-width: min(100%, 280px); }
-.actions form.new-video input[name="name"] { flex: 1; min-width: 0; }
+/* The two ways to assign by hand: one row each, with their labels, fields and buttons in line. */
+.actions form.existing-video, .actions form.new-video { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: center; }
+.assign-by-hand label { flex: 1; display: flex; gap: .5rem; align-items: center; min-width: min(100%, 280px); }
+.assign-by-hand label > .label { flex: none; min-width: 7em; }
+.assign-by-hand label > input, .assign-by-hand .picker { flex: 1; min-width: 0; }
+.assign-by-hand .picker input { width: 100%; }
 .compare h2 { margin-top: 0; }
 .compare .scroll { overflow-x: auto; }
 .compare th[scope], .compare tbody th { white-space: nowrap; }
