@@ -21,11 +21,15 @@ Checks and their details:
   or, when the part of the file read holds no packet of any stream, ``ends_before_us`` (where
   that part starts) instead of the latter.
 - ``audio_missing``: no stream of type ``audio``. No details.
-- ``audio_video_length_mismatch``: the last audio packet (of any audio stream) and the primary
-  video stream's last packet end more than ``LENGTH_TOLERANCE_US`` apart. Details:
-  ``video_ends_at_us`` and ``audio_ends_at_us``; when no audio packet is in the part of the
+- ``audio_video_length_mismatch``: the last packet of an audio stream and the primary video
+  stream's last packet end more than ``LENGTH_TOLERANCE_US`` apart. Every audio stream is
+  compared, and the details are those of the one that ends furthest from the video:
+  ``video_ends_at_us`` and ``audio_ends_at_us``; when none of its packets is in the part of the
   file read, ``audio_ends_before_us`` (where that part starts) instead of the latter, and
-  likewise ``video_ends_before_us`` instead of the former when no video packet is.
+  likewise ``video_ends_before_us`` instead of the former when no video packet is. With several
+  audio streams, also ``audio_track`` (which one, counting the audio streams from 1),
+  ``audio_tracks`` (how many there are) and ``tracks_apart`` (how many end too far from the
+  video). Other video streams are not compared: a second angle or a preview may well be shorter.
 - ``mixed_interlacing``: the primary stream declares no field order and the frames sampled for
   its scan type (``videx_collector.inspection``) mix interlaced and progressive ones. Details:
   ``interlaced_frames``, ``sampled_frames``.
@@ -79,6 +83,11 @@ def _micros(value: object) -> int | None:
     return int((seconds * 1_000_000).to_integral_value())
 
 
+def _index(value: object) -> int | None:
+    """A stream index as ffprobe prints it; None when it is not one."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def tail_start_us(declared_us: int) -> int:
     """Where the packet read for the length checks starts."""
     return max(0, declared_us - TAIL_US)
@@ -88,8 +97,8 @@ def _packet_times(packets: Sequence[object], start_us: int) -> Iterator[tuple[in
     """The stream index, start and end of each packet with a time, measured from ``start_us``."""
     for raw in packets:
         packet = _obj(raw)
-        index = packet.get("stream_index")
-        if not isinstance(index, int) or isinstance(index, bool):
+        index = _index(packet.get("stream_index"))
+        if index is None:
             continue
         at = _micros(packet.get("pts_time"))
         if at is None:
@@ -155,7 +164,7 @@ def probe_detections(
     container declares (``missing``)."""
     root = _obj(data)
     streams = [_obj(s) for s in _list(root.get("streams"))]
-    audio = {s.get("index") for s in streams if s.get("codec_type") == "audio"}
+    audio = [_index(s.get("index")) for s in streams if s.get("codec_type") == "audio"]
     found: list[DetectionInput] = []
     if not audio:
         found.append(DetectionInput(code="audio_missing"))
@@ -170,12 +179,12 @@ def probe_detections(
         cut_off = last < declared_us - LENGTH_TOLERANCE_US
         tail = tail_start_us(declared_us)
         video_end = ends.get(primary_index)
-        audio_end = max((e for i, e in ends.items() if i in audio), default=None)
         if video_end is not None and cut_off and length - video_end > LENGTH_TOLERANCE_US:
             cut = {"declared_us": length, "ends_at_us": video_end}
         elif not ends and length - tail > LENGTH_TOLERANCE_US:
             cut = {"declared_us": length, "ends_before_us": tail}
-        mismatch = _length_mismatch(video_end, audio_end, tail) if audio else None
+        audio_ends = [None if index is None else ends.get(index) for index in audio]
+        mismatch = _furthest_mismatch(video_end, audio_ends, tail)
         if mismatch is not None:
             found.append(DetectionInput(code="audio_video_length_mismatch", details=mismatch))
     if missing:
@@ -193,6 +202,34 @@ def probe_detections(
                 )
             )
     return sorted(found, key=lambda d: d.code)
+
+
+def _furthest_mismatch(
+    video_end: int | None, audio_ends: Sequence[int | None], tail: int
+) -> Details | None:
+    """The details of the audio track, of those ending at ``audio_ends``, that ends furthest from
+    the video; None when all end with it."""
+    apart = [
+        (track, details)
+        for track, audio_end in enumerate(audio_ends, 1)
+        if (details := _length_mismatch(video_end, audio_end, tail)) is not None
+    ]
+    if not apart:
+        return None
+    video = tail if video_end is None else video_end
+
+    def distance(found: tuple[int, Details]) -> int:
+        audio_end = audio_ends[found[0] - 1]
+        return abs(video - (tail if audio_end is None else audio_end))
+
+    track, details = max(apart, key=distance)
+    if len(audio_ends) > 1:
+        details |= {
+            "audio_track": track,
+            "audio_tracks": len(audio_ends),
+            "tracks_apart": len(apart),
+        }
+    return details
 
 
 def _length_mismatch(video_end: int | None, audio_end: int | None, tail: int) -> Details | None:

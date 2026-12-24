@@ -219,6 +219,32 @@ def test_describe_uses_details() -> None:
     assert describe("audio_video_length_mismatch", {**ended}) == (
         "Video ends before 4:00, more than 1:00 before the audio, which ends at 5:00."
     )
+    # One of several audio tracks is named.
+    second = {"audio_track": 2, "audio_tracks": 3, "tracks_apart": 1}
+    video_end = {"video_ends_at_us": 120_000_000}
+    mismatch = "audio_video_length_mismatch"
+    assert describe(mismatch, {**video_end, "audio_ends_at_us": 70_000_000, **second}) == (
+        "Audio track 2 of 3 ends 50.0 s early: audio ends at 1:10, video at 2:00."
+    )
+    assert describe(
+        mismatch, {**video_end, "audio_ends_at_us": 124_000_000, **second, "tracks_apart": 2}
+    ) == (
+        "Video ends 4.0 s early: audio track 2 of 3 ends at 2:04, video at 2:00. 2 of the 3 audio "
+        "tracks do not end with the video."
+    )
+    assert describe(mismatch, {**video_end, "audio_ends_before_us": 60_000_000, **second}) == (
+        "Audio track 2 of 3 ends before 1:00, more than 1:00 before the video, which ends at 2:00."
+    )
+    assert describe(mismatch, {**ended, **second}) == (
+        "Video ends before 4:00, more than 1:00 before audio track 2 of 3, which ends at 5:00."
+    )
+    # A track without a single packet in a file short enough to be read whole.
+    assert describe(mismatch, {**video_end, "audio_ends_before_us": 0, **second}) == (
+        "Nothing of audio track 2 of 3 could be read; the video ends at 2:00."
+    )
+    assert describe(mismatch, {**video_end, "audio_ends_before_us": 0}) == (
+        "Nothing of the audio could be read; the video ends at 2:00."
+    )
     assert describe(
         "repeated_video", {"repeats": 1, "first_at_us": 24_000_000, "longest_us": 4_000_000}
     ) == (
