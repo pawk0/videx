@@ -45,12 +45,15 @@ from videx_collector.hashing import (
     hash_file,
 )
 from videx_collector.inspection import (
+    MISNAMED_EXTENSIONS,
     UNKNOWN,
     Inspection,
     InspectionError,
     ScanCancelled,
     UnreadableFile,
+    extension_warning,
     inspect,
+    misnamed_message,
     scan_timeline,
 )
 from videx_collector.lifecycle import Lifecycle, SavedFile
@@ -174,7 +177,9 @@ class Selection:
 
 
 def select(paths: Iterable[Path], include_subfolders: bool) -> Selection:
-    """Explicit files always; folders contribute video files (recursively only if asked)."""
+    """Explicit files always; folders contribute video files (recursively only if asked), and
+    those with one of ``MISNAMED_EXTENSIONS``, so that they are listed with what is wrong."""
+    wanted = VIDEO_EXTENSIONS | MISNAMED_EXTENSIONS
     seen: set[Path] = set()
     out: list[Path] = []
     left_out = missing = 0
@@ -190,7 +195,7 @@ def select(paths: Iterable[Path], include_subfolders: bool) -> Selection:
                     files.append(entry)
                 elif entry.is_dir():
                     subfolders += 1
-            candidates = sorted(p for p in files if p.suffix.lower() in VIDEO_EXTENSIONS)
+            candidates = sorted(p for p in files if p.suffix.lower() in wanted)
             left_out += len(files) - len(candidates)
             if not candidates and subfolders and not include_subfolders:
                 unsearched.append((path, subfolders))
@@ -205,6 +210,11 @@ def select(paths: Iterable[Path], include_subfolders: bool) -> Selection:
                 seen.add(key)
                 out.append(candidate)
     return Selection(out, left_out, missing, unsearched)
+
+
+def misnamed(path: Path) -> bool:
+    """Whether the file has an extension it must be renamed from before it is collected."""
+    return path.suffix.lower() in MISNAMED_EXTENSIONS
 
 
 def collect_one(
@@ -245,10 +255,19 @@ def prepare(
     A file to read is inspected first: the packet scan needs what the inspection finds, and runs
     while the file is hashed (``_read``).
 
+    A file with one of ``MISNAMED_EXTENSIONS`` is only inspected, to say what to rename it to:
+    it fails without being read, remembered or sent, even if the cache knows it.
+
     `progress` gets (bytes, file size) as the file is read.
 
     The result is ``ready`` to submit, or already final (failed, or cancelled and queued)."""
     item = CollectedFile(path)
+    if misnamed(path) and path.is_file():
+        inspected, _ = _inspect(item, ffprobe)
+        container = None if inspected is None else inspected.technical.container
+        item.warnings.clear()  # Those of a save without metadata; nothing is saved here.
+        item.move_to("failed", misnamed_message(path, container))
+        return item
     cached = None if cache is None else cache.lookup(path)
     if verify or (read_outdated and cached is not None and not cached.full_read_current):
         spared = None
@@ -287,6 +306,9 @@ def prepare(
 
     item.inspection = _with_stream_size(UNKNOWN if inspected is None else inspected, timeline)
     item.warnings.extend(item.inspection.warnings)
+    # From the name the file has now: an inspection from the cache may predate a rename.
+    if mismatch := extension_warning(path, item.inspection.technical.container):
+        item.warnings.append(mismatch)
     if not item.hashed.snapshot.matches(path):
         # Never combine a hash and metadata from different versions of the file.
         item.move_to("failed", "The file changed during collection; try again.")

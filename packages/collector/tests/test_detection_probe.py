@@ -158,6 +158,48 @@ def test_audio_that_ended_before_the_tail_that_was_read() -> None:
     ]
 
 
+def test_every_audio_track_is_compared() -> None:
+    second, third = {**AUDIO, "index": 2}, {**AUDIO, "index": 4}
+    streams = probe(VIDEO, AUDIO, second, {"index": 3, "codec_type": "subtitle"}, third)
+
+    def details(*packets: dict[str, Any]) -> dict[str, Any] | None:
+        found = probe_detections(streams, 0, 120_000_000, [packet(0, "119.960000"), *packets], None)
+        assert codes(found) in ([], ["audio_video_length_mismatch"])
+        return found[0].details if found else None
+
+    whole = packet(1, "119.960000")
+    assert details(whole, packet(2, "119"), packet(4, "118.5")) is None
+    # The one cut short is named, although the others reach the end.
+    assert details(whole, packet(2, "119.960000"), packet(4, "69.960000")) == {
+        "video_ends_at_us": 120_000_000,
+        "audio_ends_at_us": 70_000_000,
+        "audio_track": 3,
+        "audio_tracks": 3,
+        "tracks_apart": 1,
+    }
+    # Of two, the one furthest from the video: here one that ended before the part read.
+    assert details(whole, packet(4, "69.960000")) == {
+        "video_ends_at_us": 120_000_000,
+        "audio_ends_before_us": 60_000_000,
+        "audio_track": 2,
+        "audio_tracks": 3,
+        "tracks_apart": 2,
+    }
+
+
+def test_the_video_is_compared_with_every_audio_track() -> None:
+    # Only audio reaches the part that was read, and one track of it ended before too.
+    streams = probe(VIDEO, AUDIO, {**AUDIO, "index": 2})
+    (found,) = probe_detections(streams, 0, 300_000_000, [packet(2, "299.960000")], None)
+    assert found.details == {
+        "video_ends_before_us": 240_000_000,
+        "audio_ends_at_us": 300_000_000,
+        "audio_track": 2,
+        "audio_tracks": 2,
+        "tracks_apart": 1,
+    }
+
+
 def test_an_empty_tail_means_the_file_is_cut_off_before_it() -> None:
     # Cut off so far from the end that the part read at the end holds no packet at all.
     found = probe_detections(probe(VIDEO, AUDIO), 0, 300_000_000, [], None)
@@ -255,6 +297,31 @@ def test_checks_on_real_files(tmp_path: Path) -> None:
     check(cut, ["truncated"])
     check(make("silent.mp4", None), ["audio_missing"])
     check(make("short-audio.mkv", 5), ["audio_video_length_mismatch"])
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize("container", ["mkv", "mp4", "ts"])
+@pytest.mark.parametrize("seconds", [20, 80])  # Ended before the last minute, and in it.
+def test_a_second_audio_track_cut_short(tmp_path: Path, container: str, seconds: int) -> None:
+    source = clip(tmp_path / "source.mkv", 90, seconds=90)
+
+    def two_tracks(name: str, second: int) -> Path:
+        path = tmp_path / f"{name}.{container}"
+        args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), "-f", "lavfi"]
+        args += ["-i", f"sine=frequency=880:duration={second}", "-map", "0", "-map", "1"]
+        subprocess.run([*args, "-c", "copy", "-c:a:1", "aac", str(path)], check=True)
+        return path
+
+    whole = two_tracks("whole", 90)
+    result = inspect(whole)
+    assert result.detections == (), explain(whole, result.detections or ())
+    short = two_tracks("short", seconds)
+    result = inspect(short)
+    assert result.detections is not None
+    found = list(result.detections)
+    assert codes(found) == ["audio_video_length_mismatch"], explain(short, found)
+    details = found[0].details
+    assert (details["audio_track"], details["audio_tracks"], details["tracks_apart"]) == (2, 2, 1)
 
 
 @pytest.mark.ffmpeg

@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import time
@@ -8,16 +9,21 @@ from typing import Any
 
 import pytest
 
+from videx_collector.collecting import VIDEO_EXTENSIONS
 from videx_collector.inspection import Inspection, InspectionError, UnreadableFile, ffprobe, inspect
 from videx_collector.inspection.ffprobe import FfprobeRun
 from videx_collector.inspection.metadata import (
+    EXTENSION_FORMATS,
     FRAME_SAMPLE_PACKETS,
+    MISNAMED_EXTENSIONS,
     container_name,
     display_dimensions,
     distinct_frames,
+    extension_warning,
     frame_probe_stream,
     frame_sample_intervals,
     from_ffprobe,
+    misnamed_message,
     round_half_up,
     scan_type_from_frames,
     seconds_to_us,
@@ -89,6 +95,120 @@ def test_duration_and_scan_and_container() -> None:
     assert container_name("mov,mp4,m4a,3gp,3g2,mj2", Path("a.mp4")) == "mp4"
     assert container_name("matroska,webm", Path("a.mkv")) == "matroska"
     assert container_name("matroska,webm", Path("a.webm")) == "webm"
+    # An extension of another container says nothing: only the file's own brand can.
+    iso = "mov,mp4,m4a,3gp,3g2,mj2"
+    assert container_name(iso, Path("a.mkv")) == "mp4"
+    assert container_name(iso, Path("a.mkv"), "isom") == "mp4"
+    assert container_name(iso, Path("a.mkv"), "qt  ") == "mov"
+    assert container_name(iso, Path("a.mp4"), "qt  ") == "mp4"
+    assert container_name("matroska,webm", Path("a.mp4")) == "matroska"
+
+
+@pytest.mark.parametrize(
+    ("name", "container", "label"),
+    [
+        ("a.mp4", "mp4", None),
+        ("a.MOV", "mp4", None),
+        ("a.webm", "matroska", None),
+        ("a.mpg", "mpegts", None),
+        ("a.mp4", "mpegts", "MPEG-TS"),
+        ("a.MKV", "mov", "MP4 or MOV"),
+        ("a.avi", "matroska", "Matroska or WebM"),
+        ("a.vob", "mpegts", "MPEG-TS"),
+        ("a.ts", "wtv", "wtv"),
+        ("a.mp4", None, None),
+        ("a.bin", "mp4", None),
+        ("a", "mp4", None),
+    ],
+)
+def test_extension_warning(name: str, container: str | None, label: str | None) -> None:
+    warning = extension_warning(Path(name), container)
+    if label is None:
+        assert warning is None
+    else:
+        extension = Path(name).suffix.lower()
+        assert warning == (
+            f"The extension {extension} does not match the file's container, which is {label}."
+        )
+
+
+def test_misnamed_files_say_what_to_rename_them_to() -> None:
+    assert not MISNAMED_EXTENSIONS & VIDEO_EXTENSIONS
+    assert misnamed_message(Path("a.VID"), "mov") == (
+        "Not collected: the file is MP4 or MOV, saved with the wrong extension .vid. Rename it to "
+        ".mp4 and add it again."
+    )
+    assert "is Matroska or WebM," in misnamed_message(Path("a.vid"), "matroska")
+    assert "Rename it to .mkv " in misnamed_message(Path("a.vid"), "matroska")
+    for unknown in (None, "bethsoftvid"):
+        assert misnamed_message(Path("a.vid"), unknown) == (
+            "Not collected: .vid is not a usual video extension. Rename the file to the one of its "
+            "container, such as .mp4 or .mkv, and add it again."
+        )
+
+
+def test_every_suggested_extension_matches_its_container() -> None:
+    for containers in EXTENSION_FORMATS.values():
+        for container in containers - {"m4v", "mpegvideo", "live_flv", "mpegtsraw"}:
+            usual = re.search(r"Rename it to (\.\w+) ", misnamed_message(Path("a.vid"), container))
+            assert usual is not None and container in EXTENSION_FORMATS[usual[1]]
+
+
+def test_every_collected_extension_has_its_containers() -> None:
+    assert set(EXTENSION_FORMATS) == VIDEO_EXTENSIONS
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize(
+    ("extension", "muxer", "codec"),
+    [
+        (".mkv", "matroska", "libx264"),
+        (".webm", "webm", "vorbis"),
+        (".mp4", "mp4", "libx264"),
+        (".m4v", "ipod", "libx264"),
+        (".mov", "mov", "libx264"),
+        (".3gp", "3gp", "libx264"),
+        (".avi", "avi", "mpeg4"),
+        (".wmv", "asf", "wmv2"),
+        (".flv", "flv", "flv"),
+        (".ts", "mpegts", "libx264"),
+        (".m2ts", "mpegts", "libx264"),
+        (".mpg", "mpeg", "mpeg2video"),
+        (".mpeg", "mpeg2video", "mpeg2video"),
+        (".vob", "vob", "mpeg2video"),
+        (".ogv", "ogv", "flac"),
+        (".rmvb", "rm", "rv20"),
+    ],
+)
+def test_extensions_match_what_ffprobe_calls_their_containers(
+    tmp_path: Path, extension: str, muxer: str, codec: str
+) -> None:
+    # WebM and Ogg get sound only: not every FFmpeg build can encode the video they take.
+    sound = codec in ("vorbis", "flac")
+    path = tmp_path / f"a{extension}"
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"]
+    if sound:
+        args += ["sine=duration=1", "-ac", "2", "-strict", "experimental", "-c:a", codec]
+    else:
+        args += ["testsrc=size=176x144:rate=25:duration=1", "-pix_fmt", "yuv420p", "-c:v", codec]
+    subprocess.run([*args, "-f", muxer, str(path)], check=True)
+    container = inspect(path).technical.container
+    assert container is not None and extension_warning(path, container) is None
+    other = path.with_suffix(".avi" if extension != ".avi" else ".mkv")
+    assert extension_warning(other, container) is not None
+
+
+@pytest.mark.ffmpeg
+def test_the_container_of_a_file_with_a_wrong_extension(tmp_path: Path) -> None:
+    for container in ("mp4", "mov"):
+        path = tmp_path / f"{container}.mkv"
+        args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi"]
+        args += ["-i", "testsrc=size=176x144:rate=25:duration=1", "-c:v", "mpeg4"]
+        subprocess.run([*args, "-f", container, str(path)], check=True)
+        assert inspect(path).technical.container == container
+        # The same once it is renamed, so collecting it again finds no conflict.
+        renamed = path.rename(path.with_suffix(f".{container}"))
+        assert inspect(renamed).technical.container == container
 
 
 def test_from_ffprobe_full_mapping() -> None:

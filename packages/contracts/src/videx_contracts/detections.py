@@ -31,7 +31,7 @@ CHECK_GROUPS: tuple[CheckGroup, ...] = ("probe", "read")
 # collector. Both continue the single version the checks had before the split (7). Read version 8
 # added no check: it has known files read once more for ``TechnicalMetadata.video_stream_bytes``,
 # which the packet scan of the read checks measures.
-PROBE_CHECKS_VERSION = 8
+PROBE_CHECKS_VERSION = 9
 READ_CHECKS_VERSION = 10
 CHECKS_VERSIONS: dict[CheckGroup, int] = {
     "probe": PROBE_CHECKS_VERSION,
@@ -269,25 +269,40 @@ def describe(code: str, details: Details) -> str:
 
 
 def _describe_mismatch(details: Details) -> str:
+    track, tracks = _int(details, "audio_track"), _int(details, "audio_tracks")
+    apart = _int(details, "tracks_apart")
+    several = track is not None and tracks is not None
+    text = _describe_lengths(details, f"Audio track {track} of {tracks}" if several else "Audio")
+    if several and apart is not None and apart > 1:
+        text += f" {apart} of the {tracks} audio tracks do not end with the video."
+    return text
+
+
+def _describe_lengths(details: Details, track: str) -> str:
+    """Where the video and the audio ``track`` (as a sentence starts with it) end."""
+    the_audio = "the audio" if track == "Audio" else f"a{track[1:]}"
     video, audio = _int(details, "video_ends_at_us"), _int(details, "audio_ends_at_us")
     before = _int(details, "audio_ends_before_us")
     video_before = _int(details, "video_ends_before_us")
     if audio is not None and video is None and video_before is not None:
         return (
             f"Video ends before {format_seconds(video_before)}, more than "
-            f"{_gap(audio - video_before)} before the audio, which ends at "
+            f"{_gap(audio - video_before)} before {the_audio}, which ends at "
             f"{format_seconds(audio)}."
         )
+    if video is not None and audio is None and before == 0:
+        return f"Nothing of {the_audio} could be read; the video ends at {format_seconds(video)}."
     if video is not None and audio is None and before is not None:
         return (
-            f"Audio ends before {format_seconds(before)}, more than "
+            f"{track} ends before {format_seconds(before)}, more than "
             f"{_gap(video - before)} before the video, which ends at {format_seconds(video)}."
         )
     if video is None or audio is None:
         return "Audio and video end at different times."
-    which = "Audio" if audio < video else "Video"
+    # A track that ends early is named once, at the start.
+    which, other = (track, "audio") if audio < video else ("Video", f"a{track[1:]}")
     return (
-        f"{which} ends {_gap(video - audio)} early: audio ends at {format_seconds(audio)}, "
+        f"{which} ends {_gap(video - audio)} early: {other} ends at {format_seconds(audio)}, "
         f"video at {format_seconds(video)}."
     )
 

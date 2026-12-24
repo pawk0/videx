@@ -23,6 +23,50 @@ EXTENSION_CONTAINERS = {
     ".mka": "matroska",
     ".3gp": "3gp",
 }
+_ISO = frozenset({"mp4", "mov", "m4a", "3gp", "3g2", "mj2"})
+_MATROSKA = frozenset({"matroska", "webm"})
+_MPEG = frozenset({"mpeg", "mpegvideo", "mpegts", "mpegtsraw"})
+_MPEGTS = frozenset({"mpegts", "mpegtsraw"})
+_ASF = frozenset({"asf", "asf_o"})
+# The containers that match each extension, by ffprobe's names. ffprobe does not tell the
+# members of a family apart (MP4 and MOV, Matroska and WebM), so neither does the warning; and
+# .mpg names any kind of MPEG file, recordings in MPEG-TS included.
+EXTENSION_FORMATS: dict[str, frozenset[str]] = {
+    ".mp4": _ISO,
+    ".m4v": _ISO | {"m4v"},  # Also raw MPEG-4 video.
+    ".mov": _ISO,
+    ".3gp": _ISO,
+    ".mkv": _MATROSKA,
+    ".webm": _MATROSKA,
+    ".avi": frozenset({"avi"}),
+    ".divx": frozenset({"avi"}),
+    ".wmv": _ASF,
+    ".asf": _ASF,
+    ".flv": frozenset({"flv", "live_flv"}),
+    ".ts": _MPEGTS,
+    ".m2ts": _MPEGTS,
+    ".mts": _MPEGTS,
+    ".mpg": _MPEG,
+    ".mpeg": _MPEG,
+    ".vob": frozenset({"mpeg"}),
+    ".ogv": frozenset({"ogg"}),
+    ".rmvb": frozenset({"rm"}),
+}
+# What messages call each container, and the extension to suggest for it.
+_FORMAT_LABELS: dict[str, tuple[str, str]] = {
+    **dict.fromkeys(_ISO, ("MP4 or MOV", ".mp4")),
+    **dict.fromkeys(_MATROSKA, ("Matroska or WebM", ".mkv")),
+    **dict.fromkeys(_MPEGTS, ("MPEG-TS", ".ts")),
+    **dict.fromkeys(_ASF, ("ASF (WMV)", ".wmv")),
+    "mpeg": ("MPEG program stream", ".mpg"),
+    "avi": ("AVI", ".avi"),
+    "flv": ("FLV", ".flv"),
+    "ogg": ("Ogg", ".ogv"),
+    "rm": ("RealMedia", ".rmvb"),
+}
+# Extensions some downloaders give a video by mistake, whatever its container. Such a file is
+# not collected until it is renamed (``misnamed_message``).
+MISNAMED_EXTENSIONS = frozenset({".vid"})
 INT64_MAX = 2**63 - 1
 # Where in the file the primary stream's frames are sampled for scan type, as fractions of the
 # duration, and how many packets are decoded at each point.
@@ -268,7 +312,9 @@ def distinct_frames(frames: list[object]) -> list[object]:
     return kept
 
 
-def container_name(format_name: object, path: Path) -> str | None:
+def container_name(format_name: object, path: Path, major_brand: object = None) -> str | None:
+    """The container by the specification in the package docstring; ``major_brand`` is the brand
+    an MP4 or MOV file declares."""
     if not isinstance(format_name, str) or not format_name.strip():
         return None
     names = [n.strip() for n in format_name.split(",") if n.strip()]
@@ -278,7 +324,36 @@ def container_name(format_name: object, path: Path) -> str | None:
             return preferred
         if "matroska" in names:
             return "matroska"
+        if "mp4" in names:
+            return "mov" if isinstance(major_brand, str) and major_brand.strip() == "qt" else "mp4"
     return names[0] if names else None
+
+
+def extension_warning(path: Path, container: str | None) -> str | None:
+    """A warning when the extension of ``path`` belongs to another container than the file's;
+    None when they match, or when either is unknown."""
+    extension = path.suffix.lower()
+    matching = EXTENSION_FORMATS.get(extension)
+    if container is None or matching is None or container in matching:
+        return None
+    label, _ = _FORMAT_LABELS.get(container, (container, ""))
+    return f"The extension {extension} does not match the file's container, which is {label}."
+
+
+def misnamed_message(path: Path, container: str | None) -> str:
+    """Why a file with one of ``MISNAMED_EXTENSIONS`` is not collected, and what to rename it
+    to; ``container`` is None when it could not be found out."""
+    extension = path.suffix.lower()
+    if container in _FORMAT_LABELS:
+        label, usual = _FORMAT_LABELS[container]
+        return (
+            f"Not collected: the file is {label}, saved with the wrong extension {extension}. "
+            f"Rename it to {usual} and add it again."
+        )
+    return (
+        f"Not collected: {extension} is not a usual video extension. Rename the file to the one "
+        "of its container, such as .mp4 or .mkv, and add it again."
+    )
 
 
 def from_ffprobe(data: object, path: Path, frames: list[object] | None = None) -> Inspection:
@@ -315,7 +390,9 @@ def from_ffprobe(data: object, path: Path, frames: list[object] | None = None) -
         bitrate = None
     technical = TechnicalMetadata(
         duration_us=duration,
-        container=container_name(fmt.get("format_name"), path),
+        container=container_name(
+            fmt.get("format_name"), path, as_object(fmt.get("tags")).get("major_brand")
+        ),
         primary_video=primary,
         bitrate_bps=bitrate,
     )

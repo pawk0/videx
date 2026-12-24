@@ -38,19 +38,10 @@ version for one that needs a full read (`videx_contracts.detections`). A new cod
   for a long 4K file, and runs only when the file is read, after the inspection has set the
   scan type, so it can only add a detected issue unless the timeline is allowed to change
   technical metadata.
-- Compare every audio and video stream in `audio_video_length_mismatch`, not only the primary
-  video stream with the longest audio stream, so a second audio track cut short is found.
 - Decoding the whole file (`ffmpeg -v error -f null`) is the only reliable way to find corrupt
   data, but it takes many times longer than hashing. Offer it only on request. At `-v error` it
   does not report MPEG-TS continuity breaks (ffmpeg 6.1), so it does not replace
   `continuity_breaks`.
-- Low bits per pixel (bitrate divided by width × height × frame rate). The threshold depends on
-  codec and resolution, and audio dominates the overall bitrate of small files, so this needs
-  real files to tune. It also judges quality rather than a defect.
-- Variable frame rate (nominal and average rates disagree) and several eligible video streams
-  (the primary stream was a guess) are worth knowing but are not defects.
-- An extension that does not match the container depends on the filename, not the bytes, so it
-  cannot be a detected issue. Show it as a collector warning instead.
 
 Upscaling, watermarks, burned-in subtitles, and compression quality are not reliably detectable;
 FFmpeg's `blockdetect` and `blurdetect` give too many false alarms to flag files.

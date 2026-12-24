@@ -92,6 +92,13 @@ def test_select_files_and_folders(tmp_path: Path) -> None:
     assert sorted(p.name for p in deep) == ["a.mkv", "b.mp4", "notes.txt"]
 
 
+def test_folders_contribute_misnamed_videos(tmp_path: Path) -> None:
+    for name in ("a.VID", "b.mp4", "notes.txt"):
+        (tmp_path / name).write_bytes(b"1")
+    selection = select([tmp_path], include_subfolders=False)
+    assert [p.name for p in selection.files] == ["a.VID", "b.mp4"] and selection.left_out == 1
+
+
 def test_base_url_normalization() -> None:
     assert normalize_base_url(" https://videx.lan/ ") == "https://videx.lan"
     assert normalize_base_url("http://192.168.1.10:8000") == "http://192.168.1.10:8000"

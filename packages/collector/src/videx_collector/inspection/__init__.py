@@ -3,7 +3,9 @@
 Extraction specification (docs/API.md section 12, first item), using ``ffprobe`` JSON:
 
 - Container: ``format.format_name``; a comma-separated list is narrowed by file extension
-  (for example ``mov,mp4,...`` with ``.mp4`` gives ``mp4``), otherwise its first entry.
+  (for example ``mov,mp4,...`` with ``.mp4`` gives ``mp4``). When the extension is none of
+  them, ``matroska,webm`` is ``matroska`` and ``mov,mp4,...`` is ``mp4``, or ``mov`` when the
+  file's ``major_brand`` is QuickTime's (``qt``); any other list gives its first entry.
 - Duration: ``format.duration``, else the selected stream's ``duration``; seconds are
   converted exactly to integer microseconds (half up). Missing or negative means unknown.
 - Bitrate: ``format.bit_rate`` (whole file, all streams and overhead); never a stream rate.
@@ -29,6 +31,10 @@ Extraction specification (docs/API.md section 12, first item), using ``ffprobe``
   declared interlaced with a mix stays interlaced. No decoded frames, frames without the flag,
   or a failed run leave the declared order, else unknown.
   Unknown is never assumed progressive.
+
+``extension_warning`` compares the container with the filename's extension. It is not part of
+the inspection, which the hash cache keeps for a file that is renamed. ``misnamed_message``
+says what to rename a file to that has one of the extensions downloaders give by mistake.
 
 The probe checks for detected issues (``videx_collector.detection.probe``) run with the
 inspection and are kept with it; one more ffprobe run reads the packets near the end of the
@@ -66,15 +72,18 @@ from videx_collector.inspection.ffprobe import (
 )
 from videx_collector.inspection.metadata import (
     FRAME_SAMPLE_PACKETS,
+    MISNAMED_EXTENSIONS,
     UNKNOWN,
     Inspection,
     as_int,
     as_list,
     as_object,
     distinct_frames,
+    extension_warning,
     frame_probe_stream,
     frame_sample_intervals,
     from_ffprobe,
+    misnamed_message,
     primary_stream,
     scan_type,
 )
@@ -83,19 +92,22 @@ from videx_contracts.detections import DetectionInput
 
 __all__ = [
     "INSPECTION_VERSION",
+    "MISNAMED_EXTENSIONS",
     "UNKNOWN",
     "Inspection",
     "InspectionError",
     "ScanCancelled",
     "UnreadableFile",
+    "extension_warning",
     "find_ffprobe",
     "inspect",
+    "misnamed_message",
     "scan_timeline",
 ]
 
 # Increase whenever a change in this package can give different results for the same file, so
 # inspections remembered in the local hash cache (videx_collector.cache) are made again.
-INSPECTION_VERSION = 6
+INSPECTION_VERSION = 7
 # The end the tail packet read is given, in seconds: later than any packet. ffprobe leaves the
 # end fields of a read interval without an end unset (parse_read_interval, FFmpeg 6.1 to 9.1 at
 # least), yet its packet loop reads them, so where new memory is not zeroed, as on Windows, an
