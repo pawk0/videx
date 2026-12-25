@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from videx_collector.batch import Batch
+from videx_collector.batch import Batch, Cancelled, unchanged_copies
 from videx_collector.cache import HashCache
 from videx_collector.client import VidexClient
 from videx_collector.collecting import VIDEO_EXTENSIONS
@@ -210,36 +210,67 @@ class LocalCopies(QObject):
 
     def _find(self, purpose: Purpose, file_ids: list[int]) -> None:
         """Look for local copies on a worker thread, then compare or play them. This runs
-        beside collection and other work, and a newer link replaces a search still running."""
+        beside collection and other work, and a newer link replaces a search still running.
+
+        The list is tried first; the server is needed only for files not found there."""
         self._drop_lookup()
-        listed = self.batch.listed_copies()
-        if all(file_id in listed for file_id in file_ids):
-            self._use_paths(purpose, [listed[file_id] for file_id in file_ids], [])
+        copies = self.batch.listed_copies(file_ids)
+        if not copies:
+            self._search(purpose, file_ids, {})
             return
+
+        def checked(listed: dict[int, Path]) -> None:
+            if all(file_id in listed for file_id in file_ids):
+                self._use_paths(purpose, [listed[file_id] for file_id in file_ids], [])
+                return
+            self.say("")  # In case there is no client to go on with.
+            self._search(purpose, file_ids, listed)
+
+        self._look(
+            purpose, file_ids, lambda cancelled: unchanged_copies(copies, cancelled), checked
+        )
+
+    def _search(self, purpose: Purpose, file_ids: list[int], listed: dict[int, Path]) -> None:
+        """Look for the files not in ``listed`` in the library folders."""
         client = self.connect_client()
         if client is None:
             return
         folders = [Path(f) for f in self.settings.compare.folders]
         cache = self.cache
+
+        def search(cancelled: Cancelled) -> tuple[list[Located], list[str]]:
+            with client:
+                return locate(client, file_ids, listed, folders, cache, cancelled)
+
+        def found(value: tuple[list[Located], list[str]]) -> None:
+            results, problems = value
+            self.use_located(purpose, results, problems, bool(folders))
+
+        self._look(purpose, file_ids, search, found)
+
+    def _look[T](
+        self,
+        purpose: Purpose,
+        file_ids: list[int],
+        work: Callable[[Cancelled], T],
+        done: Callable[[T], None],
+    ) -> None:
+        """Run ``work`` on a worker thread as the current lookup; ``done`` gets its result
+        unless the lookup is stopped or replaced."""
         lookup = threading.Event()
         self.lookup = lookup
         self.stop_button.setEnabled(True)
         self.stop_button.setVisible(True)
         self.say(f"Looking for {' and '.join(f'#{i}' for i in file_ids)}…")
 
-        def run(_: tasks.Report) -> tuple[list[Located], list[str]]:
-            with client:
-                return locate(client, file_ids, listed, folders, cache, lookup.is_set)
-
-        def finished(value: tuple[list[Located], list[str]]) -> None:
+        def finished(value: T) -> None:
             if self.lookup is not lookup:  # Replaced by a newer link, or the window closed.
                 return
             self._end_lookup()
             if lookup.is_set():
                 self.say(f"{WORDING[purpose].noun} cancelled.")
                 return
-            results, problems = value
-            self.use_located(purpose, results, problems, bool(folders))
+            done(value)
 
         def failed(error: str) -> None:
             if self.lookup is not lookup:
@@ -247,7 +278,7 @@ class LocalCopies(QObject):
             self._end_lookup()
             self.say(f"Could not look for the files: {error}")
 
-        _ = tasks.start(run, finished, failed)
+        _ = tasks.start(lambda _: work(lookup.is_set), finished, failed)
 
     def stop_lookup(self) -> None:
         """Stop looking for a catalog link's files; the search ends before the next folder."""

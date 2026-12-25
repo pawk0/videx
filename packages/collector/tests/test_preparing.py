@@ -101,8 +101,9 @@ def test_a_misnamed_file_is_only_inspected(
         assert item.hashed is None and item.detections is None and not ready(item)
         assert item.warnings == []
     assert done == ["inspect"] * 2
-    job = CollectJob([path, good], [5, 7], None, [], cache, verify=True)
-    assert job.bytes_to_read() == [0, 7]
+    other = old_file(tmp_path / "b.mkv")
+    job = CollectJob([path, other], None, [], cache, verify=True)
+    assert job.bytes_to_read() == [0, other.stat().st_size]
 
     # Without a usable inspection it is refused all the same.
     def failing(_path: Path, _ffprobe: str | None) -> Inspection:

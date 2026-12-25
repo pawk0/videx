@@ -8,7 +8,8 @@ from typing import cast
 import pytest
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
-from qt_helpers import make_window, wait_until
+from qt_helpers import add_files, make_window, wait_until
+from videx_collector.batch import unchanged_copies
 from videx_collector.client import VidexClient
 from videx_collector.collecting import CollectedFile
 from videx_collector.comparing import CompareSettings
@@ -159,7 +160,7 @@ def test_a_viewer_that_stops_soon_after_starting_is_reported(
 
 
 def test_comparing_needs_two_selected_files(tmp_path: Path, window: MainWindow) -> None:
-    window.add_paths([write(tmp_path / "a.mkv")])
+    add_files(window, [write(tmp_path / "a.mkv")])
     window.table.selectAll()
     window.compare_selected()
     assert window.copies.status.text() == "Select two files to compare."
@@ -293,7 +294,8 @@ def test_only_listed_files_unchanged_since_hashing_are_used(
     _ = listed("unsaved.mkv", None)
     listed("unhashed.mkv", 4).hashed = None
     _ = write(changed.path, 9)
-    assert window.batch.listed_copies() == {1: first.path}
+    copies = window.batch.listed_copies([1, 2, 3, 4])
+    assert unchanged_copies(copies, lambda: False) == {1: first.path}
 
 
 def test_a_failed_search_is_reported_beside_the_work(
@@ -333,3 +335,27 @@ def test_a_link_needs_the_server_settings(
     window.open_link(play_link(7))
     assert shown == ["Set the server URL and API key in Settings first."]
     assert window.copies.lookup is None and window.copies.status.text() == ""
+
+
+def test_a_link_for_a_listed_file_that_changed_goes_on_to_the_server(
+    tmp_path: Path, window: MainWindow, played: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = write(tmp_path / "a.mkv")
+    fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
+    item = CollectedFile(path, hashed=HashResult(fingerprint, LocalSnapshot.of(path)))
+    item.result = CollectionResult.model_validate(
+        {"file_id": 7, "created": True, "revision": 1}, strict=False
+    )
+    window.items.append(item)
+    _ = write(path, 9)
+    asked: list[str] = []
+
+    def no_client() -> None:
+        asked.append(window.copies.status.text())
+
+    monkeypatch.setattr(window.copies, "connect_client", no_client)
+    window.open_link(play_link(7))
+    assert window.copies.status.text() == "Looking for #7…"
+    wait_until(lambda: asked)
+    assert window.copies.lookup is None and played == []
+    assert window.copies.status.text() == ""  # Not left saying that it is looking.

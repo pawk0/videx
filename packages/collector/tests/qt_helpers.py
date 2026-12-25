@@ -45,3 +45,9 @@ def make_window(
     _ = qt_app()
     settings = QSettings(str(tmp_path / settings_file), QSettings.Format.IniFormat)
     return MainWindow(KeyStore(backend=Keyring()), settings, cache=cache)
+
+
+def add_files(window: MainWindow, paths: list[Path]) -> None:
+    """Add ``paths`` to the window's list and wait until they are listed."""
+    window.add_paths(paths)
+    wait_until(lambda: window.adding is None)

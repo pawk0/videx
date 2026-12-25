@@ -4,11 +4,11 @@ import httpx
 import pytest
 
 from videx_collector import collecting
-from videx_collector.batch import Batch, Refreshed, retry
+from videx_collector.batch import Batch, Refreshed, retry, unchanged_copies
 from videx_collector.client import ApiError, VidexClient
-from videx_collector.collecting import CollectedFile
+from videx_collector.collecting import CollectedFile, select
 from videx_collector.hashing import HashResult, LocalSnapshot
-from videx_collector.lifecycle import InvalidTransition
+from videx_collector.lifecycle import InvalidTransition, SavedFile
 from videx_collector.renaming import RenameItem
 from videx_contracts.api.previews import CollectionResult, CollectionSave
 from videx_contracts.api.resources import IdentificationResult
@@ -105,13 +105,14 @@ def test_batch_lists_files_and_applies_results(tmp_path: Path) -> None:
     for name in ("a.mkv", "b.mkv", "notes.txt"):
         (tmp_path / name).write_bytes(b"1")
     batch = Batch()
-    batch.add([tmp_path], include_subfolders=False)
-    batch.add([tmp_path / "a.mkv"], include_subfolders=False)  # Already listed.
+    batch.add(select([tmp_path], include_subfolders=False))
+    batch.add(select([tmp_path / "a.mkv"], include_subfolders=False))  # Already listed.
     assert [i.path.name for i in batch.items] == ["a.mkv", "b.mkv"]
 
     targets, job = batch.collect_job(None, [])
     assert targets == batch.items and job.paths == [i.path for i in targets]
-    assert job.total == 2
+    assert job.bytes_to_read() == [1, 1]
+    assert job.bytes_to_read(lambda: True) == [0, 0]  # Cancelled: checks no more files.
 
     first = batch.items[0]
     updated = first.copy()
@@ -141,6 +142,34 @@ def test_batch_rename_and_trash_inputs_use_saved_files_only(tmp_path: Path) -> N
 
     batch.drop_paths({saved.path})
     assert [i.path.name for i in batch.items] == ["b.mkv"]
+
+
+def test_renames_are_followed_by_their_own_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    batch = Batch()
+    # Two copies of file 7, renamed differently, and many other files.
+    first, second = saved_item(tmp_path / "a.mkv"), saved_item(tmp_path / "b.mkv")
+    others = [saved_item(tmp_path / f"{n}.mkv", n) for n in range(100, 150)]
+    batch.items = [first, *others, second]
+    renames = batch.rename_items([])
+    for rename in renames:
+        rename.renamed_to = rename.path.with_name(f"new {rename.path.name}")
+    renames[1].renamed_to = None  # Not renamed after all.
+    compared: list[None] = []
+    original = RenameItem.renames
+
+    def counting(rename: RenameItem, saved: SavedFile) -> bool:
+        compared.append(None)
+        return original(rename, saved)
+
+    monkeypatch.setattr(RenameItem, "renames", counting)
+    batch.sync_renamed(renames)
+    assert [first.path.name, second.path.name] == ["new a.mkv", "new b.mkv"]
+    assert second.message == "Renamed to new b.mkv"
+    assert [i.path.name for i in others[:2]] == ["100.mkv", "new 101.mkv"]
+    # Not every rename with every file, which froze the window after a long rename.
+    assert len(compared) == 2 * 2 + 49
 
 
 def test_batch_refresh_targets_and_results(tmp_path: Path) -> None:
@@ -179,8 +208,22 @@ def test_adding_counts_new_and_already_listed_files(tmp_path: Path) -> None:
     for name in ("a.mkv", "b.mkv"):
         (tmp_path / name).write_bytes(b"1")
     batch = Batch()
-    first = batch.add([tmp_path / "a.mkv"], False)
+    first = batch.add(select([tmp_path / "a.mkv"], False))
     assert (first.added, first.already_listed) == (1, 0)
-    second = batch.add([tmp_path], False)
+    second = batch.add(select([tmp_path], False))
     assert (second.added, second.already_listed) == (1, 1)
     assert [i.path.name for i in batch.items] == ["a.mkv", "b.mkv"]
+
+
+def test_a_listed_copy_is_the_first_one_unchanged_since_hashing(tmp_path: Path) -> None:
+    first, second, other = (saved_item(tmp_path / f"{n}.mkv", 7) for n in "abc")
+    other.result = None  # Not known to be in the catalog.
+    elsewhere = saved_item(tmp_path / "d.mkv", 8)
+    batch = Batch()
+    batch.items = [first, second, other, elsewhere]
+    copies = batch.listed_copies([7])
+    assert [c.path for c in copies] == [first.path, second.path]
+    assert unchanged_copies(copies, lambda: False) == {7: first.path}
+    first.path.write_bytes(b"22")
+    assert unchanged_copies(copies, lambda: False) == {7: second.path}
+    assert unchanged_copies(copies, lambda: True) == {}

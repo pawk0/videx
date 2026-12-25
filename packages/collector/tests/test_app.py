@@ -1,6 +1,7 @@
 import gc
 import threading
 import weakref
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -12,17 +13,24 @@ from keyring.backends.fail import Keyring
 from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QMessageBox, QTableWidget
+from PySide6.QtWidgets import (
+    QDialogButtonBox,
+    QInputDialog,
+    QLineEdit,
+    QMessageBox,
+    QTableWidget,
+)
 
-from qt_helpers import make_window, wait_until
-from videx_collector import app
+from qt_helpers import add_files, make_window, wait_until
+from videx_collector import app, batch
 from videx_collector.batch import Collected, CollectJob
 from videx_collector.cache import HashCache
 from videx_collector.client import UncertainOutcome, VidexClient
-from videx_collector.collecting import CollectedFile
+from videx_collector.collecting import CollectedFile, Selection, select
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import HashResult, LocalSnapshot
 from videx_collector.lifecycle import SavedFile
+from videx_collector.links import play_link
 from videx_collector.renaming import RenameItem
 from videx_collector.trashing import RejectedCheck
 from videx_collector.ui import connection, main_window, tasks
@@ -65,7 +73,7 @@ def test_main_window_lists_selected_files(tmp_path: Path) -> None:
     (tmp_path / "a.mkv").write_bytes(b"1")
     (tmp_path / "skip.txt").write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path])
+    add_files(window, [tmp_path])
     assert window.table.rowCount() == 1
     cell = window.table.item(0, 0)
     assert cell is not None and cell.text() == "a.mkv"
@@ -283,7 +291,7 @@ def test_sorted_rows_still_map_to_their_files(tmp_path: Path) -> None:
     for name in ("b.mkv", "a.mkv", "c.mkv"):
         (tmp_path / name).write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path / "b.mkv", tmp_path / "a.mkv", tmp_path / "c.mkv"])
+    add_files(window, [tmp_path / "b.mkv", tmp_path / "a.mkv", tmp_path / "c.mkv"])
     window.items[2].state = "failed"
     window.refresh_table()
     window.table.sortByColumn(1, Qt.SortOrder.AscendingOrder)  # Status: failed first.
@@ -301,7 +309,7 @@ def test_clearing_the_sort_restores_the_collecting_order(tmp_path: Path) -> None
     for name in ("b.mkv", "a.mkv", "c.mkv"):
         (tmp_path / name).write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path / "b.mkv", tmp_path / "a.mkv", tmp_path / "c.mkv"])
+    add_files(window, [tmp_path / "b.mkv", tmp_path / "a.mkv", tmp_path / "c.mkv"])
     window.show()
     header = window.table.horizontalHeader()
 
@@ -326,7 +334,7 @@ def test_results_redraw_only_their_rows_together(tmp_path: Path) -> None:
     for name in ("b.mkv", "a.mkv", "c.mkv"):
         (tmp_path / name).write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path / "b.mkv", tmp_path / "a.mkv", tmp_path / "c.mkv"])
+    add_files(window, [tmp_path / "b.mkv", tmp_path / "a.mkv", tmp_path / "c.mkv"])
     window.table.sortByColumn(0, Qt.SortOrder.AscendingOrder)  # a, b, c
     untouched = window.table.item(1, 0)
     for original in (window.items[1], window.items[2]):  # a and c
@@ -347,7 +355,7 @@ def test_results_redraw_only_their_rows_together(tmp_path: Path) -> None:
 def test_details_read_as_sentences(tmp_path: Path) -> None:
     (tmp_path / "a.mkv").write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path / "a.mkv"])
+    add_files(window, [tmp_path / "a.mkv"])
     item = window.items[0]
     item.move_to("saved", "Added to the catalog")
     item.warnings += ["Detected: The file has no audio track.", "Inspection failed: no ffprobe"]
@@ -382,7 +390,7 @@ def test_closing_with_unconfirmed_saves_asks_first(
 ) -> None:
     (tmp_path / "a.mkv").write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path])
+    add_files(window, [tmp_path])
     window.items[0].state = "uncertain"
     asked: list[str] = []
 
@@ -411,7 +419,7 @@ def test_fit_columns_resizes_to_contents(tmp_path: Path) -> None:
     (tmp_path / ("long " * 20 + ".mkv")).write_bytes(b"1")
     window = make_window(tmp_path)
     window.auto_size_columns = False  # As after restoring saved widths.
-    window.add_paths([tmp_path])
+    add_files(window, [tmp_path])
     window.table.setColumnWidth(0, 20)
     window.fit_columns()
     assert window.table.columnWidth(0) > 100
@@ -431,7 +439,7 @@ def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
 
     settings = QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
     window = MainWindow(KeyStore(backend=Keyring()), settings, trash=trash)
-    window.add_paths([gone, changed])
+    add_files(window, [gone, changed])
     snapshots = {p: LocalSnapshot.of(p) for p in (gone, changed)}
     changed.write_bytes(b"22")
     fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
@@ -500,6 +508,109 @@ def test_confirmed_duplicates_go_to_the_trash_and_one_copy_stays(
 
     window.duplicates_button.click()
     assert window.status.text() == "No duplicates among the collected files."
+
+
+class ClosingClient:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+    def __enter__(self) -> ClosingClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+class HistoryClient(ClosingClient):
+    """Answers the names a file had, or fails, noting which thread asked."""
+
+    def __init__(self, answer: list[str] | Exception) -> None:
+        super().__init__()
+        self.answer = answer
+        self.release = threading.Event()
+        self.on_ui_thread: list[bool] = []
+
+    def restorable_filenames(self, file_id: int) -> list[str]:
+        assert file_id == 1
+        self.on_ui_thread.append(threading.current_thread() is threading.main_thread())
+        assert self.release.wait(5)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.mark.parametrize(
+    ("answer", "chosen", "shown"),
+    [
+        (["now.mkv", "old.mkv", "older.mkv"], True, []),
+        (["now.mkv", "old.mkv", "older.mkv"], False, []),
+        (["now.mkv"], True, ["This file has no other names in its rename history."]),
+        (UncertainOutcome("no answer"), True, ["Could not load rename history: no answer"]),
+    ],
+)
+def test_previous_names_are_loaded_off_the_ui_thread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: list[str] | Exception,
+    chosen: bool,
+    shown: list[str],
+) -> None:
+    path = tmp_path / "now.mkv"
+    path.write_bytes(b"1")
+    fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
+    item = CollectedFile(path, hashed=HashResult(fingerprint, LocalSnapshot.of(path)))
+    item.result = CollectionResult.model_validate(
+        {"file_id": 1, "created": True, "revision": 1}, strict=False
+    )
+    item.move_to("saved", "")
+    window = make_window(tmp_path)
+    window.items.append(item)
+    window.refresh_table()
+    window.table.selectRow(0)
+    clients: list[HistoryClient] = []
+
+    def client() -> HistoryClient:
+        clients.append(HistoryClient(answer))
+        return clients[-1]
+
+    said: list[str] = []
+
+    def say(_parent: object, _title: str, text: str) -> QMessageBox.StandardButton:
+        said.append(text)
+        return QMessageBox.StandardButton.Ok
+
+    offered: list[list[str]] = []
+
+    def choose(
+        _parent: object, _title: str, _text: str, names: list[str], *_args: object
+    ) -> tuple[str, bool]:
+        offered.append(names)
+        return names[1], chosen
+
+    renamed: list[tuple[str | None, bool]] = []
+
+    def run_renames(client: HistoryClient, items: list[RenameItem]) -> None:
+        renamed.extend((i.restore_filename, client.closed) for i in items)
+
+    monkeypatch.setattr(window, "client", client)
+    monkeypatch.setattr(QMessageBox, "information", say)
+    monkeypatch.setattr(QMessageBox, "warning", say)
+    monkeypatch.setattr(QInputDialog, "getItem", choose)
+    monkeypatch.setattr(window, "_run_renames", run_renames)
+    window.restore_button.click()  # Returns while the server has yet to answer.
+    assert window.running and not window.restore_button.isEnabled()
+    assert window.status.text() == "Loading the previous names of now.mkv…"
+    clients[0].release.set()
+    wait_until(lambda: not window.running)
+    assert clients[0].on_ui_thread == [False]
+    assert said == shown and window.status.text() == ""
+    assert offered == ([] if shown else [["old.mkv", "older.mkv"]])
+    # With an open client, not the closed one that loaded the names.
+    assert renamed == ([("older.mkv", False)] if chosen and not shown else [])
+    assert all(c.closed for c in clients)
 
 
 class DownClient:
@@ -593,7 +704,7 @@ def test_reread_option_reaches_the_collect_job(tmp_path: Path) -> None:
     window = make_window(tmp_path, "ui2.ini", cache)
     assert not window.reread.isHidden() and not window.reread.isChecked()
     (tmp_path / "a.mkv").write_bytes(b"1")
-    window.add_paths([tmp_path / "a.mkv"])
+    add_files(window, [tmp_path / "a.mkv"])
     window.reread.setChecked(True)
     _, job = window.batch.collect_job(
         window.settings.ffprobe, [], window.cache, window.reread.isChecked()
@@ -609,7 +720,7 @@ def test_read_outdated_option_is_remembered_and_reaches_the_collect_job(
     window = make_window(tmp_path, "ui2.ini", cache)
     assert not window.read_outdated.isHidden() and window.read_outdated.isChecked()
     (tmp_path / "a.mkv").write_bytes(b"1")
-    window.add_paths([tmp_path / "a.mkv"])
+    add_files(window, [tmp_path / "a.mkv"])
     jobs: list[CollectJob] = []
 
     def collect_batch(_client: object, job: CollectJob, *_args: object) -> None:
@@ -629,20 +740,6 @@ def test_read_outdated_option_is_remembered_and_reaches_the_collect_job(
     assert not window.read_outdated.isEnabled()
     window.reread.setChecked(False)
     assert window.read_outdated.isEnabled()
-
-
-class ClosingClient:
-    def __init__(self) -> None:
-        self.closed = False
-
-    def close(self) -> None:
-        self.closed = True
-
-    def __enter__(self) -> ClosingClient:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self.close()
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -677,7 +774,7 @@ def test_dropping_unconfirmed_saves_from_the_list_asks_first(
     for name in ("a.mkv", "b.mkv"):
         (tmp_path / name).write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path])
+    add_files(window, [tmp_path])
     asked: list[str] = []
     answers = [QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes]
 
@@ -707,7 +804,7 @@ def test_dropping_files_without_unconfirmed_saves_does_not_ask(
     for name in ("a.mkv", "b.mkv"):
         (tmp_path / name).write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path])
+    add_files(window, [tmp_path])
     window.items[0].state = "uncertain"
 
     def fail(*_args: object) -> QMessageBox.StandardButton:
@@ -728,7 +825,7 @@ def test_the_origin_is_cleared_after_its_batch(
 ) -> None:
     (tmp_path / "a.mkv").write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path])
+    add_files(window, [tmp_path])
     window.origin_value.setText("example.org")
     window.origin_label.setText("Forum")
     sent: list[str] = []
@@ -762,7 +859,7 @@ def test_files_the_cache_spared_reading_are_counted_after_the_batch(
     for name in ("a.mkv", "b.mkv", "c.mkv"):
         (tmp_path / name).write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path])
+    add_files(window, [tmp_path])
     if origin:
         window.origin_value.setText("example.org")
 
@@ -790,7 +887,7 @@ def test_read_again_collects_only_the_files_it_can_complete(
     for name in ("a.mkv", "b.mkv", "c.mkv", "d.mkv"):
         (tmp_path / name).write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path])
+    add_files(window, [tmp_path])
     spared, pending, complete, queued = window.items
     spared.state, spared.needs_read = "saved", True
     # A save waiting for review would be lost with its row: it stays.
@@ -943,7 +1040,7 @@ def test_identification_column_sorts_video_ids_as_numbers(tmp_path: Path) -> Non
     for name in names:
         (tmp_path / name).write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path / name for name in names])
+    add_files(window, [tmp_path / name for name in names])
     for item in window.items:
         if item.path.name in answers:
             item.identification = identification(answers[item.path.name])
@@ -965,7 +1062,7 @@ def test_identification_column_sorts_video_ids_as_numbers(tmp_path: Path) -> Non
 def test_catalog_column_shows_an_exact_match_before_it_is_saved(tmp_path: Path) -> None:
     (tmp_path / "a.mkv").write_bytes(b"1")
     window = make_window(tmp_path)
-    window.add_paths([tmp_path])
+    add_files(window, [tmp_path])
     [item] = window.items
     item.identification = identification(summary(22, 3, "kept"))
     item.state = "review"
@@ -989,13 +1086,13 @@ def test_adding_says_what_was_added_and_left_out(tmp_path: Path) -> None:
     (tmp_path / "a.mkv").write_bytes(b"1")
     window = make_window(tmp_path)
     assert not window.placeholder.isHidden()
-    window.add_paths([tmp_path / "a.mkv", folder])
+    add_files(window, [tmp_path / "a.mkv", folder])
     assert window.placeholder.isHidden()
     text = window.status.text()
     assert text.startswith("Added 1 file; 1 file in the list.")
     assert "Left out 1 non-video file." in text
     assert "Show has no videos directly inside; tick Include subfolders" in text
-    window.add_paths([tmp_path / "a.mkv"])
+    add_files(window, [tmp_path / "a.mkv"])
     assert window.status.text() == "Added 0 files; 1 file in the list. 1 already listed."
     window.clear()
     assert not window.placeholder.isHidden()
@@ -1006,9 +1103,183 @@ def test_files_dropped_while_work_runs_are_added_for_the_next_collect(tmp_path: 
     window = make_window(tmp_path)
     window._busy(True)  # pyrefly: ignore[protected-access]
     assert window.add_files_button.isEnabled() and not window.clear_button.isEnabled()
-    window.add_paths([tmp_path / "a.mkv"])
+    add_files(window, [tmp_path / "a.mkv"])
     assert [i.state for i in window.items] == ["queued"]
     assert "next Collect" in window.status.text()
+
+
+class HeldSelect:
+    """Stands in for ``select``: looks for the files once ``release`` is set or it is cancelled."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self.cancelled = 0
+
+    def __call__(
+        self, paths: list[Path], include_subfolders: bool, cancelled: Callable[[], bool]
+    ) -> Selection:
+        while not self.release.wait(0.01):
+            if cancelled():
+                self.cancelled += 1
+                break
+        return select(paths, include_subfolders)
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[HeldSelect]:
+    held = HeldSelect()
+    monkeypatch.setattr(main_window, "select", held)
+    yield held
+    held.release.set()
+
+
+def test_collect_waits_until_the_files_are_listed_in_order(
+    tmp_path: Path, held: HeldSelect
+) -> None:
+    for name in ("a.mkv", "b.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path / "b.mkv"])
+    window.add_paths([tmp_path / "gone.mkv", tmp_path / "a.mkv"])
+    assert window.status.text() == "Looking for files to add…" and window.items == []
+    window._busy(True)  # pyrefly: ignore[protected-access]
+    window._busy(False)  # pyrefly: ignore[protected-access] — other work ending meanwhile.
+    assert not window.collect_button.isEnabled()
+    held.release.set()
+    wait_until(lambda: window.adding is None)
+    assert [i.path.name for i in window.items] == ["b.mkv", "a.mkv"]
+    assert window.collect_button.isEnabled()
+    assert window.status.text() == (
+        "Added 1 file; 2 files in the list. 1 selected item could not be found."
+    )
+
+
+@pytest.mark.parametrize("action", ["clear", "close"])
+def test_clearing_or_closing_drops_files_still_being_added(
+    tmp_path: Path, held: HeldSelect, action: str
+) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.add_paths([tmp_path])
+    window.add_paths([tmp_path / "a.mkv"])
+    _ = window.clear() if action == "clear" else window.close()
+    assert window.adding is None and window.collect_button.isEnabled()
+    wait_until(lambda: held.cancelled == 1 and not tasks._running)
+    assert window.items == []
+    if action == "clear":
+        assert window.status.text() == "The list is empty."
+        held.release.set()
+        add_files(window, [tmp_path])
+        assert len(window.items) == 1
+
+
+def test_files_that_cannot_be_added_are_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def denied(*_args: object) -> Selection:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(main_window, "select", denied)
+    window = make_window(tmp_path)
+    add_files(window, [tmp_path])
+    assert window.status.text() == "Could not add the files: PermissionError: denied"
+    assert window.collect_button.isEnabled()
+
+
+def test_a_selection_stays_on_its_files_when_more_are_added(tmp_path: Path) -> None:
+    for name in ("a.mkv", "b.mkv", "c.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    add_files(window, [tmp_path / "c.mkv", tmp_path / "b.mkv"])
+    window.table.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+    window.table.selectRow(1)
+    assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
+    add_files(window, [tmp_path / "a.mkv"])
+    assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
+    cells = [window.table.item(row, 0) for row in range(3)]
+    assert [c.text() for c in cells if c is not None] == ["a.mkv", "b.mkv", "c.mkv"]
+
+
+def test_files_are_not_checked_on_the_ui_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a slow disk, each check would freeze the window for as long as it takes."""
+    folder = tmp_path / "videos"
+    folder.mkdir()
+    names = ("a.mkv", "b.mkv")
+    for name in names:
+        (folder / name).write_bytes(b"1")
+    fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
+    snapshots = {name: LocalSnapshot.of(folder / name) for name in names}
+    window = make_window(tmp_path)
+    checks: list[tuple[str, bool]] = []  # What was called, and whether on the UI thread.
+
+    def watch(method: str) -> None:
+        original = getattr(Path, method)
+
+        def watched(path: Path, *args: Any, **kwargs: Any) -> Any:
+            if path.is_relative_to(folder):
+                checks.append((method, threading.current_thread() is threading.main_thread()))
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, watched)
+
+    for method in ("stat", "is_file", "is_dir", "exists", "resolve", "iterdir"):
+        watch(method)
+
+    def checked() -> set[str]:
+        assert not [method for method, on_ui_thread in checks if on_ui_thread]
+        found = {method for method, _ in checks}
+        checks.clear()
+        return found
+
+    add_files(window, [folder])
+    assert checked() >= {"is_dir", "is_file", "resolve", "iterdir"}
+
+    monkeypatch.setattr(window, "client", ClosingClient)
+    monkeypatch.setattr(ClosingClient, "batch_limit", MAX_BATCH_ITEMS, raising=False)
+
+    def prepare(path: Path, *_args: object) -> CollectedFile:
+        item = CollectedFile(path, hashed=HashResult(fingerprint, snapshots[path.name]))
+        item.result = CollectionResult.model_validate(
+            {"file_id": 7, "created": True, "revision": 1}, strict=False
+        )
+        item.move_to("failed", "")  # Final, so nothing is sent.
+        return item
+
+    monkeypatch.setattr(batch, "prepare", prepare)
+    window.collect()
+    wait_until(lambda: not window.running)
+    assert checked() == {"stat"}
+
+    used: list[list[Path]] = []
+
+    def use(_purpose: object, paths: list[Path], _notes: object) -> None:
+        used.append(paths)
+
+    monkeypatch.setattr(window.copies, "_use_paths", use)
+    window.open_link(play_link(7))
+    wait_until(lambda: used)
+    assert used == [[folder / "a.mkv"]] and checked() == {"stat"}
+
+    for item in window.items:
+        item.state = "saved"
+    asked_after: list[set[str]] = []
+
+    def yes(*_args: object) -> QMessageBox.StandardButton:
+        asked_after.append(checked())
+        return QMessageBox.StandardButton.Yes
+
+    def trash(_path: Path) -> bool:
+        return True
+
+    monkeypatch.setattr(QMessageBox, "question", yes)
+    monkeypatch.setattr(window, "trash", trash)
+    window.trash_duplicates()
+    wait_until(lambda: not window.running)
+    assert asked_after == [set()]  # Duplicates are found from what hashing recorded.
+    assert checked() == {"stat"}  # Checked again just before moving.
+    assert [i.path.name for i in window.items] == ["a.mkv"]
 
 
 def test_review_dialog_is_freed_when_unreferenced() -> None:
