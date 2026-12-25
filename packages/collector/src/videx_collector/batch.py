@@ -4,10 +4,14 @@ Threading rule: the UI thread owns ``Batch.items`` and every object in it. Backg
 gets plain values or copies (``CollectedFile.copy``) and returns results; only the UI thread
 puts them back (``replace``, ``apply_refresh``, ``sync_renamed``), so no object is ever read
 by one thread while another changes it.
+
+``Batch`` works in memory, except ``duplicates``: a slow or sleeping disk would freeze the
+window. What has to look at files is a background step (``collecting.select``,
+``collect_batch``, ``unchanged_copies``).
 """
 
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -23,9 +27,9 @@ from videx_collector.collecting import (
     ready,
     resolve_review,
     save,
-    select,
     submit_many,
 )
+from videx_collector.hashing import LocalSnapshot
 from videx_collector.lifecycle import SavedFile
 from videx_collector.renaming import RenameItem
 from videx_collector.trashing import DuplicateCheck, find_duplicates
@@ -70,7 +74,6 @@ class CollectJob:
     """Everything a collection run needs, as values: the worker never touches the list."""
 
     paths: list[Path]
-    sizes: list[int]
     ffprobe: str | None
     origins: list[CollectionOrigin]
     cache: HashCache | None = None
@@ -80,29 +83,35 @@ class CollectJob:
     # need a full read.
     read_outdated: bool = False
 
-    @property
-    def total(self) -> int:
-        return sum(self.sizes)
-
     def must_read(self, index: int) -> bool:
         """Read this file even if the cache knows it."""
         return self.verify or index in self.read_again
 
-    def reads(self) -> list[bool]:
-        """Whether each file is read: the cache does not know it unchanged, it must be read
+    def _reads(self, index: int, path: Path) -> bool:
+        """Whether the file is read: the cache does not know it unchanged, it must be read
         anyway, or (with ``read_outdated``) its last read was under an older read version. A
         ``misnamed`` file never is."""
-        return [not misnamed(path) and self._reads(i, path) for i, path in enumerate(self.paths)]
-
-    def _reads(self, index: int, path: Path) -> bool:
+        if misnamed(path):
+            return False
         if self.cache is None or self.must_read(index):
             return True
         cached = self.cache.lookup(path)
         return cached is None or (self.read_outdated and not cached.full_read_current)
 
-    def bytes_to_read(self) -> list[int]:
-        """Each file's size, or 0 when the cache already knows it unchanged."""
-        return [size if read else 0 for read, size in zip(self.reads(), self.sizes, strict=True)]
+    def bytes_to_read(self, cancelled: Cancelled = lambda: False) -> list[int]:
+        """Each file's size, or 0 when it is not read or its size is unknown. This checks every
+        file on disk; those left once ``cancelled`` count as 0."""
+        return [
+            _size(path) if not cancelled() and self._reads(index, path) else 0
+            for index, path in enumerate(self.paths)
+        ]
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
 
 
 def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: Cancelled) -> None:
@@ -116,7 +125,7 @@ def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: C
     Progress counts only bytes actually read, so files known to the cache do not distort the
     rate and time-left estimate."""
     started = time.monotonic()
-    to_read = job.bytes_to_read()
+    to_read = job.bytes_to_read(cancelled)
     total = sum(to_read)
     finished_bytes = 0
     pending: list[tuple[int, CollectedFile]] = []
@@ -208,6 +217,26 @@ def refresh(
     return Refreshed(results, errors)
 
 
+@dataclass(frozen=True, slots=True)
+class ListedCopy:
+    """A listed file that was catalog file ``file_id`` when it was hashed."""
+
+    file_id: int
+    path: Path
+    snapshot: LocalSnapshot
+
+
+def unchanged_copies(copies: Iterable[ListedCopy], cancelled: Cancelled) -> dict[int, Path]:
+    """The first copy of each catalog file that is still as it was when it was hashed."""
+    unchanged: dict[int, Path] = {}
+    for copy in copies:
+        if cancelled():
+            break
+        if copy.file_id not in unchanged and copy.snapshot.matches(copy.path):
+            unchanged[copy.file_id] = copy.path
+    return unchanged
+
+
 # ---------------------------------------------------------------- the working list
 
 
@@ -228,9 +257,8 @@ class Batch:
 
     # ------------------------------------------------------------ selection
 
-    def add(self, paths: Iterable[Path], include_subfolders: bool) -> Added:
+    def add(self, selection: Selection) -> Added:
         """Add the selected files not listed yet; says what was added and left out."""
-        selection = select(paths, include_subfolders)
         known = {i.path for i in self.items}
         added = 0
         for path in selection.files:
@@ -299,16 +327,9 @@ class Batch:
         """The rows still to collect (among ``only``, when given), and the job for them
         (``Collected.index`` is the row)."""
         targets = [i for i in (self.items if only is None else only) if i.collectable]
-        sizes: list[int] = []
-        for item in targets:
-            try:
-                sizes.append(item.path.stat().st_size)
-            except OSError:
-                sizes.append(0)
         read_again = frozenset(n for n, item in enumerate(targets) if item.read_again)
         return targets, CollectJob(
             [i.path for i in targets],
-            sizes,
             ffprobe,
             origins,
             cache,
@@ -342,16 +363,16 @@ class Batch:
         chosen = {item.path for item in selection} if selection else None
         return find_duplicates(self.saved_files([]), chosen)
 
-    def listed_copies(self) -> dict[int, Path]:
-        """Catalog files in the list whose local copy is unchanged since hashing."""
-        listed: dict[int, Path] = {}
-        for item in self.items:
-            file_id = item.catalog_file_id
-            if file_id is None or file_id in listed or item.hashed is None:
-                continue
-            if item.hashed.snapshot.matches(item.path):
-                listed[file_id] = item.path
-        return listed
+    def listed_copies(self, file_ids: Collection[int]) -> list[ListedCopy]:
+        """The listed copies of these catalog files, in list order. They may have changed since
+        they were hashed: ``unchanged_copies`` checks that."""
+        return [
+            ListedCopy(file_id, item.path, item.hashed.snapshot)
+            for item in self.items
+            if (file_id := item.catalog_file_id) in file_ids
+            and file_id is not None
+            and item.hashed is not None
+        ]
 
     # ------------------------------------------------------------ summaries
 

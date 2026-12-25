@@ -522,7 +522,7 @@ def test_batch_progress_counts_only_files_read(
     _ = make_old(known, b"\x01" * 4096)
     assert collect_one(client, known, cache=cache).state == "saved"
     _ = make_old(new, b"\x02" * 8192)
-    job = CollectJob([known, new], [4096, 8192], None, [], cache)
+    job = CollectJob([known, new], None, [], cache)
     assert job.bytes_to_read() == [0, 8192]
     events: list[object] = []
     collect_batch(client, job, events.append, lambda: False)
@@ -531,10 +531,10 @@ def test_batch_progress_counts_only_files_read(
     items = [e.item for e in events if isinstance(e, Collected)]
     assert [i.from_cache for i in items] == [True, False]
     assert job.bytes_to_read() == [0, 0]
-    verify = CollectJob([known, new], [4096, 8192], None, [], cache, verify=True)
+    verify = CollectJob([known, new], None, [], cache, verify=True)
     assert verify.bytes_to_read() == [4096, 8192]
     # "Read again" reads only the files it names, though the cache knows both.
-    again = CollectJob([known, new], [4096, 8192], None, [], cache, read_again=frozenset({0}))
+    again = CollectJob([known, new], None, [], cache, read_again=frozenset({0}))
     assert again.bytes_to_read() == [4096, 0]
     events.clear()
     collect_batch(client, again, events.append, lambda: False)
@@ -560,9 +560,9 @@ def test_batch_reads_only_files_with_outdated_checks(
         older.setattr(cache_module, "READ_CHECKS_VERSION", READ_CHECKS_VERSION - 1)
         assert collect_one(client, outdated, cache=cache).state == "saved"
     assert collect_one(client, current, cache=cache).state == "saved"
-    paths, sizes = [outdated, current], [4096, 8192]
-    assert CollectJob(paths, sizes, None, [], cache).bytes_to_read() == [0, 0]
-    job = CollectJob(paths, sizes, None, [], cache, read_outdated=True)
+    paths = [outdated, current]
+    assert CollectJob(paths, None, [], cache).bytes_to_read() == [0, 0]
+    job = CollectJob(paths, None, [], cache, read_outdated=True)
     assert job.bytes_to_read() == [4096, 0]
     events: list[object] = []
     collect_batch(client, job, events.append, lambda: False)
@@ -623,7 +623,7 @@ def test_batch_sends_prepared_files_together(
         assert collect_one(client, path, cache=cache).state == "saved"
     recorder.paths.clear()
 
-    collected = run_job(client, CollectJob(paths, [4096] * 4, None, [], cache))
+    collected = run_job(client, CollectJob(paths, None, [], cache))
     # The two cached files go before New.mkv is read; New.mkv and C.mkv go together at the end.
     assert recorder.paths == [
         "/identification-batches",
@@ -648,7 +648,7 @@ def test_batch_items_keep_their_own_outcome(
     _ = make_old(second, b"\x02" * 4096)
     assert collect_one(client, first).state == "saved"
     inspected[0] = "h264"  # First.mkv now disagrees with the catalog's codec.
-    collected = run_job(client, CollectJob([first, second], [4096, 4096], None, []))
+    collected = run_job(client, CollectJob([first, second], None, []))
     review, saved = (c.item for c in collected)
     assert review.state == "review" and review.conflicts[0].key == "/technical/primary_video"
     assert saved.state == "saved" and saved.result is not None and saved.result.created
@@ -664,7 +664,7 @@ def test_lost_batch_response_leaves_every_item_retryable(
     for number, path in enumerate(paths):
         _ = make_old(path, bytes([number + 1]) * 4096)
     recorder.lose.add("/collection-batches")
-    items = [c.item for c in run_job(client, CollectJob(paths, [4096, 4096], None, []))]
+    items = [c.item for c in run_job(client, CollectJob(paths, None, []))]
     assert [i.state for i in items] == ["uncertain", "uncertain"]
 
     recorder.lose.clear()
@@ -707,7 +707,7 @@ def test_refresh_identifies_targets_in_one_request(
     paths = [tmp_path / "One.mkv", tmp_path / "Two.mkv"]
     for number, path in enumerate(paths):
         _ = make_old(path, bytes([number + 1]) * 4096)
-    items = [c.item for c in run_job(client, CollectJob(paths, [4096, 4096], None, []))]
+    items = [c.item for c in run_job(client, CollectJob(paths, None, []))]
     targets = []
     for item in items:
         assert item.hashed is not None
@@ -740,7 +740,7 @@ def test_batches_follow_a_smaller_server_limit(
     for number, path in enumerate(paths):
         _ = make_old(path, bytes([number + 1]) * 4096)
     recorder.paths.clear()
-    items = [c.item for c in run_job(client, CollectJob(paths, [4096, 4096], None, []))]
+    items = [c.item for c in run_job(client, CollectJob(paths, None, []))]
     assert recorder.paths == ["/identification-batches", "/collection-batches"] * 2
     assert [i.state for i in items] == ["saved", "saved"]
 

@@ -2,7 +2,7 @@ import os
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -10,8 +10,8 @@ import pytest
 from keyring.backends.fail import Keyring
 from PySide6.QtWidgets import QMessageBox
 
-from qt_helpers import make_window, wait_until
-from videx_collector.batch import Batch
+from qt_helpers import add_files, make_window, wait_until
+from videx_collector.batch import Batch, ListedCopy
 from videx_collector.cache import CachedFile, HashCache
 from videx_collector.client import ApiError, VidexClient
 from videx_collector.comparing import CompareSettings, compare_argv, launch
@@ -367,7 +367,7 @@ def test_two_listed_files_open_in_the_viewer(tmp_path: Path, window: MainWindow)
     out = tmp_path / "args.txt"
     recording_viewer(window, out)
     a, b = write(tmp_path / "a.mkv", 1), write(tmp_path / "b b.mkv", 1)
-    window.add_paths([a, b])
+    add_files(window, [a, b])
     window.table.selectAll()
     window.compare_selected()
     wait_until(out.exists)
@@ -471,16 +471,24 @@ def test_a_player_that_cannot_open_the_file_is_reported(
     assert window.copies.status.text() == "Not played."
 
 
+def list_copy(monkeypatch: pytest.MonkeyPatch, file_id: int, path: Path) -> None:
+    """Make ``path`` the only listed copy of a catalog file."""
+    copy = ListedCopy(file_id, path, LocalSnapshot.of(path))
+
+    def listed(_self: Batch, file_ids: Collection[int]) -> list[ListedCopy]:
+        return [copy] if file_id in file_ids else []
+
+    monkeypatch.setattr(Batch, "listed_copies", listed)
+
+
 def test_a_play_link_for_a_listed_file_plays_it(
     tmp_path: Path, window: MainWindow, played: list[Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     video = write(tmp_path / "a.mkv", 1)
 
-    def listed(_self: Batch) -> dict[int, Path]:
-        return {5: video}
-
-    monkeypatch.setattr(Batch, "listed_copies", listed)
+    list_copy(monkeypatch, 5, video)
     window.open_link(play_link(5))
+    wait_until(lambda: played)
     assert played == [video]
 
 
@@ -552,11 +560,9 @@ def test_a_link_for_a_listed_file_opens_while_the_collector_works(
     window = collecting
     video = write(tmp_path / "a.mkv", 1)
 
-    def listed(_self: Batch) -> dict[int, Path]:
-        return {5: video}
-
-    monkeypatch.setattr(Batch, "listed_copies", listed)
+    list_copy(monkeypatch, 5, video)
     window.open_link(play_link(5))
+    wait_until(lambda: played)
     assert played == [video]
     assert window.copies.status.text() == "Playing a.mkv in the default player."
     assert window.status.text() == "Hashing big.mkv"

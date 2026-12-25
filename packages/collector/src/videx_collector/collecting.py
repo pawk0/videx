@@ -19,7 +19,7 @@ cache remembers the zero-block check and the timeline from a read under the curr
 import dataclasses
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -179,21 +179,36 @@ class Selection:
     unsearched: list[tuple[Path, int]] = field(default_factory=list[tuple[Path, int]])
 
 
-def select(paths: Iterable[Path], include_subfolders: bool) -> Selection:
+def _until[T](cancelled: Callable[[], bool] | None, values: Iterable[T]) -> Iterator[T]:
+    """``values``, ending early once ``cancelled`` says so."""
+    for value in values:
+        if cancelled is not None and cancelled():
+            return
+        yield value
+
+
+def select(
+    paths: Iterable[Path],
+    include_subfolders: bool,
+    cancelled: Callable[[], bool] | None = None,
+) -> Selection:
     """Explicit files always; folders contribute video files (recursively only if asked), and
-    those with one of ``MISNAMED_EXTENSIONS``, so that they are listed with what is wrong."""
+    those with one of ``MISNAMED_EXTENSIONS``, so that they are listed with what is wrong.
+
+    This checks every file on disk, so the window runs it off the UI thread. Once ``cancelled``,
+    it stops with only part of the selection."""
     wanted = VIDEO_EXTENSIONS | MISNAMED_EXTENSIONS
     seen: set[Path] = set()
     out: list[Path] = []
     left_out = missing = 0
     unsearched: list[tuple[Path, int]] = []
-    for path in paths:
+    for path in _until(cancelled, paths):
         candidates: list[Path]
         if path.is_dir():
             walker = path.rglob("*") if include_subfolders else path.iterdir()
             files: list[Path] = []
             subfolders = 0
-            for entry in walker:
+            for entry in _until(cancelled, walker):
                 if entry.is_file():
                     files.append(entry)
                 elif entry.is_dir():
@@ -207,7 +222,7 @@ def select(paths: Iterable[Path], include_subfolders: bool) -> Selection:
         else:
             missing += 1
             continue
-        for candidate in candidates:
+        for candidate in _until(cancelled, candidates):
             key = candidate.resolve()
             if key not in seen:
                 seen.add(key)

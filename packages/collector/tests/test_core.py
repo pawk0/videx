@@ -99,6 +99,19 @@ def test_folders_contribute_misnamed_videos(tmp_path: Path) -> None:
     assert [p.name for p in selection.files] == ["a.VID", "b.mp4"] and selection.left_out == 1
 
 
+def test_a_cancelled_selection_stops_looking(tmp_path: Path) -> None:
+    for name in ("a.mkv", "b.mkv", "c.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    asked: list[None] = []
+
+    def after_two() -> bool:
+        asked.append(None)
+        return len(asked) > 2
+
+    assert select([tmp_path / "a.mkv", tmp_path], False, after_two).files == [tmp_path / "a.mkv"]
+    assert len(asked) <= 5  # Not once for every file left.
+
+
 def test_base_url_normalization() -> None:
     assert normalize_base_url(" https://videx.lan/ ") == "https://videx.lan"
     assert normalize_base_url("http://192.168.1.10:8000") == "http://192.168.1.10:8000"

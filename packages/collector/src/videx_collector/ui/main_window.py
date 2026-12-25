@@ -3,6 +3,7 @@ duplicate copies."""
 
 import threading
 import webbrowser
+from collections import deque
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -60,7 +61,9 @@ from videx_collector.cache import HashCache
 from videx_collector.client import VidexClient
 from videx_collector.collecting import (
     CollectedFile,
+    Selection,
     needs_read_note,
+    select,
 )
 from videx_collector.credentials import KeyStore
 from videx_collector.renaming import RenameItem
@@ -127,6 +130,10 @@ class MainWindow(QMainWindow):
         self.running = False
         self.cancel_event = threading.Event()
         self.current_file = ""
+        # Selections still to add, each with whether to include subfolders, and what stops the
+        # one being looked through; None when none is.
+        self.to_add: deque[tuple[list[Path], bool]] = deque()
+        self.adding: threading.Event | None = None
         self.copies = LocalCopies(self, self.settings, self.batch, cache, self.client)
         # Items whose rows are out of date; ``_redraw_changed`` draws them in one pass.
         self.changed: list[CollectedFile] = []
@@ -400,11 +407,13 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self.cancel_event.set()
+            self._drop_adding()  # Before the wait, which covers every worker thread.
             self.status.setText("Stopping…")
             QThreadPool.globalInstance().waitForDone(STOP_WAIT_MS)
         if not self.running and not self._may_forget(self.items, "Closing", "Close"):
             event.ignore()
             return
+        self._drop_adding()
         self.copies.close()
         self.server_status.stop()
         self.settings.window_geometry = self.saveGeometry()
@@ -439,15 +448,59 @@ class MainWindow(QMainWindow):
             self.add_paths([Path(name)])
 
     def add_paths(self, paths: list[Path]) -> None:
-        """Add files to the list, also while work runs: they wait for the next Collect."""
+        """Add files to the list, also while work runs: they wait for the next Collect.
+
+        They are looked through on a worker thread, one selection at a time, so that they are
+        listed in the order they were added. Collect waits until all are listed."""
         if not paths:
             return
-        added = self.batch.add(paths, self.subfolders.isChecked())
-        self.refresh_table()
+        self.to_add.append((paths, self.subfolders.isChecked()))
+        if self.adding is None:
+            self.status.setText("Looking for files to add…")
+            self._add_next()
+
+    def _add_next(self) -> None:
+        """Look through the next selection waiting in ``to_add``, if any."""
+        self.adding = None
+        if self.to_add:
+            paths, include_subfolders = self.to_add.popleft()
+            adding = self.adding = threading.Event()
+
+            def finished(selection: Selection) -> None:
+                if self.adding is adding:  # Else the list was cleared, or the window closed.
+                    self._add(selection)
+                    self._add_next()
+
+            def failed(error: str) -> None:
+                if self.adding is adding:
+                    self.status.setText(f"Could not add the files: {error}")
+                    self._add_next()
+
+            tasks.start(
+                lambda _: select(paths, include_subfolders, adding.is_set), finished, failed
+            )
+        self._enable_collect()
+
+    def _add(self, selection: Selection) -> None:
+        added = self.batch.add(selection)
+        self._draw_added()
         message = adding_message(added, len(self.items))
         if self.running:
             message += " They are collected by the next Collect."
+        if self.to_add:
+            message += " Looking for more files to add…"
         self.status.setText(message)
+
+    def _drop_adding(self) -> None:
+        """Stop looking for files to add, and add none of those still waiting."""
+        self.to_add.clear()
+        if self.adding is not None:
+            self.adding.set()
+            self.adding = None
+        self._enable_collect()
+
+    def _enable_collect(self) -> None:
+        self.collect_button.setEnabled(not self.running and self.adding is None)
 
     def _may_forget(self, items: list[CollectedFile], doing: str, verb: str) -> bool:
         """Whether dropping ``items`` from the list is fine: asks first when any has a save
@@ -466,6 +519,7 @@ class MainWindow(QMainWindow):
     def clear(self) -> None:
         if self.running or not self._may_forget(self.items, "Clearing the list", "Clear"):
             return
+        self._drop_adding()
         self.batch.clear()
         self.status.setText("The list is empty.")
         self.refresh_table()
@@ -485,10 +539,19 @@ class MainWindow(QMainWindow):
     def refresh_table(self) -> None:
         self.changed.clear()  # Every row is drawn again.
         self.redraw_timer.stop()
+        self._draw_rows(0)
+
+    def _draw_added(self) -> None:
+        """Draw only the items added at the end of the list. The rows already there keep their
+        cells, so a selection made while files were looked for stays on its files."""
+        self._draw_rows(self.table.rowCount())
+
+    def _draw_rows(self, first: int) -> None:
+        """Draw the items from index ``first`` on in the rows from ``first`` on."""
         self.table.setSortingEnabled(False)  # Rows would move while they are filled.
         self.table.setRowCount(len(self.items))
-        for row, item in enumerate(self.items):
-            self._fill_row(row, row, item)
+        for index in range(first, len(self.items)):
+            self._fill_row(index, index, self.items[index])
         self.table.setSortingEnabled(True)  # Re-applies the current sort, if any.
         self.placeholder.setVisible(not self.items)
         if self.auto_size_columns:
@@ -629,7 +692,6 @@ class MainWindow(QMainWindow):
         self.running = busy
         for widget in (
             self.clear_button,
-            self.collect_button,
             self.reread,
             self.retry_button,
             self.rename_button,
@@ -643,6 +705,7 @@ class MainWindow(QMainWindow):
             self.origin_filenames,
         ):
             widget.setEnabled(not busy)
+        self._enable_collect()
         self.read_outdated.setEnabled(not busy and not self.reread.isChecked())
         self.remove_action.setEnabled(not busy)
         self.cancel_button.setVisible(busy and cancellable)
@@ -744,6 +807,7 @@ class MainWindow(QMainWindow):
         if origins:
             self.remember_origin(origins[0].origin.value)
         job = replace(job, origins=origins)
+        self.status.setText(f"Checking {counted(len(targets), 'file')}…")
         cancelled = self.cancel_event.is_set
         needing_read: list[CollectedFile] = []  # Sent with incomplete detected issues.
 

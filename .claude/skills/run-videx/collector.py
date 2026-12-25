@@ -140,6 +140,7 @@ def select(spec: str) -> None:
 
 def add(rest: str) -> None:
     window.add_paths([Path(p) for p in shlex.split(rest)])
+    pump(lambda: window.adding is None)
     print(window.status.text())
 
 

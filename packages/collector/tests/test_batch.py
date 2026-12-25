@@ -4,9 +4,9 @@ import httpx
 import pytest
 
 from videx_collector import collecting
-from videx_collector.batch import Batch, Refreshed, retry
+from videx_collector.batch import Batch, Refreshed, retry, unchanged_copies
 from videx_collector.client import ApiError, VidexClient
-from videx_collector.collecting import CollectedFile
+from videx_collector.collecting import CollectedFile, select
 from videx_collector.hashing import HashResult, LocalSnapshot
 from videx_collector.lifecycle import InvalidTransition
 from videx_collector.renaming import RenameItem
@@ -105,13 +105,14 @@ def test_batch_lists_files_and_applies_results(tmp_path: Path) -> None:
     for name in ("a.mkv", "b.mkv", "notes.txt"):
         (tmp_path / name).write_bytes(b"1")
     batch = Batch()
-    batch.add([tmp_path], include_subfolders=False)
-    batch.add([tmp_path / "a.mkv"], include_subfolders=False)  # Already listed.
+    batch.add(select([tmp_path], include_subfolders=False))
+    batch.add(select([tmp_path / "a.mkv"], include_subfolders=False))  # Already listed.
     assert [i.path.name for i in batch.items] == ["a.mkv", "b.mkv"]
 
     targets, job = batch.collect_job(None, [])
     assert targets == batch.items and job.paths == [i.path for i in targets]
-    assert job.total == 2
+    assert job.bytes_to_read() == [1, 1]
+    assert job.bytes_to_read(lambda: True) == [0, 0]  # Cancelled: checks no more files.
 
     first = batch.items[0]
     updated = first.copy()
@@ -179,8 +180,22 @@ def test_adding_counts_new_and_already_listed_files(tmp_path: Path) -> None:
     for name in ("a.mkv", "b.mkv"):
         (tmp_path / name).write_bytes(b"1")
     batch = Batch()
-    first = batch.add([tmp_path / "a.mkv"], False)
+    first = batch.add(select([tmp_path / "a.mkv"], False))
     assert (first.added, first.already_listed) == (1, 0)
-    second = batch.add([tmp_path], False)
+    second = batch.add(select([tmp_path], False))
     assert (second.added, second.already_listed) == (1, 1)
     assert [i.path.name for i in batch.items] == ["a.mkv", "b.mkv"]
+
+
+def test_a_listed_copy_is_the_first_one_unchanged_since_hashing(tmp_path: Path) -> None:
+    first, second, other = (saved_item(tmp_path / f"{n}.mkv", 7) for n in "abc")
+    other.result = None  # Not known to be in the catalog.
+    elsewhere = saved_item(tmp_path / "d.mkv", 8)
+    batch = Batch()
+    batch.items = [first, second, other, elsewhere]
+    copies = batch.listed_copies([7])
+    assert [c.path for c in copies] == [first.path, second.path]
+    assert unchanged_copies(copies, lambda: False) == {7: first.path}
+    first.path.write_bytes(b"22")
+    assert unchanged_copies(copies, lambda: False) == {7: second.path}
+    assert unchanged_copies(copies, lambda: True) == {}

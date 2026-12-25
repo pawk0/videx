@@ -205,4 +205,5 @@ def test_the_last_folder_is_remembered(tmp_path: Path, monkeypatch: pytest.Monke
     window.add_folder()
     window.add_files()
     assert starts == ["", str(video.parent), str(tmp_path)]
+    wait_until(lambda: window.adding is None)
     assert [i.path for i in window.items] == [video]
