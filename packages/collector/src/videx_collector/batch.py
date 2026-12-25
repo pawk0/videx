@@ -5,9 +5,8 @@ gets plain values or copies (``CollectedFile.copy``) and returns results; only t
 puts them back (``replace``, ``apply_refresh``, ``sync_renamed``), so no object is ever read
 by one thread while another changes it.
 
-``Batch`` works in memory, except ``duplicates``: a slow or sleeping disk would freeze the
-window. What has to look at files is a background step (``collecting.select``,
-``collect_batch``, ``unchanged_copies``).
+``Batch`` never looks at files, since a slow or sleeping disk would freeze the window. What has
+to is a background step (``collecting.select``, ``collect_batch``, ``unchanged_copies``).
 """
 
 import time

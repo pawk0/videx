@@ -1167,6 +1167,25 @@ def test_files_are_not_checked_on_the_ui_thread(
     wait_until(lambda: used)
     assert used == [[folder / "a.mkv"]] and checked() == {"stat"}
 
+    for item in window.items:
+        item.state = "saved"
+    asked_after: list[set[str]] = []
+
+    def yes(*_args: object) -> QMessageBox.StandardButton:
+        asked_after.append(checked())
+        return QMessageBox.StandardButton.Yes
+
+    def trash(_path: Path) -> bool:
+        return True
+
+    monkeypatch.setattr(QMessageBox, "question", yes)
+    monkeypatch.setattr(window, "trash", trash)
+    window.trash_duplicates()
+    wait_until(lambda: not window.running)
+    assert asked_after == [set()]  # Duplicates are found from what hashing recorded.
+    assert checked() == {"stat"}  # Checked again just before moving.
+    assert [i.path.name for i in window.items] == ["a.mkv"]
+
 
 def test_review_dialog_is_freed_when_unreferenced() -> None:
     # A dialog kept alive by its own signal connections is deleted only after the
