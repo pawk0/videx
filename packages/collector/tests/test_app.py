@@ -13,7 +13,13 @@ from keyring.backends.fail import Keyring
 from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QMessageBox, QTableWidget
+from PySide6.QtWidgets import (
+    QDialogButtonBox,
+    QInputDialog,
+    QLineEdit,
+    QMessageBox,
+    QTableWidget,
+)
 
 from qt_helpers import add_files, make_window, wait_until
 from videx_collector import app, batch
@@ -504,6 +510,109 @@ def test_confirmed_duplicates_go_to_the_trash_and_one_copy_stays(
     assert window.status.text() == "No duplicates among the collected files."
 
 
+class ClosingClient:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+    def __enter__(self) -> ClosingClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+class HistoryClient(ClosingClient):
+    """Answers the names a file had, or fails, noting which thread asked."""
+
+    def __init__(self, answer: list[str] | Exception) -> None:
+        super().__init__()
+        self.answer = answer
+        self.release = threading.Event()
+        self.on_ui_thread: list[bool] = []
+
+    def restorable_filenames(self, file_id: int) -> list[str]:
+        assert file_id == 1
+        self.on_ui_thread.append(threading.current_thread() is threading.main_thread())
+        assert self.release.wait(5)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.mark.parametrize(
+    ("answer", "chosen", "shown"),
+    [
+        (["now.mkv", "old.mkv", "older.mkv"], True, []),
+        (["now.mkv", "old.mkv", "older.mkv"], False, []),
+        (["now.mkv"], True, ["This file has no other names in its rename history."]),
+        (UncertainOutcome("no answer"), True, ["Could not load rename history: no answer"]),
+    ],
+)
+def test_previous_names_are_loaded_off_the_ui_thread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: list[str] | Exception,
+    chosen: bool,
+    shown: list[str],
+) -> None:
+    path = tmp_path / "now.mkv"
+    path.write_bytes(b"1")
+    fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
+    item = CollectedFile(path, hashed=HashResult(fingerprint, LocalSnapshot.of(path)))
+    item.result = CollectionResult.model_validate(
+        {"file_id": 1, "created": True, "revision": 1}, strict=False
+    )
+    item.move_to("saved", "")
+    window = make_window(tmp_path)
+    window.items.append(item)
+    window.refresh_table()
+    window.table.selectRow(0)
+    clients: list[HistoryClient] = []
+
+    def client() -> HistoryClient:
+        clients.append(HistoryClient(answer))
+        return clients[-1]
+
+    said: list[str] = []
+
+    def say(_parent: object, _title: str, text: str) -> QMessageBox.StandardButton:
+        said.append(text)
+        return QMessageBox.StandardButton.Ok
+
+    offered: list[list[str]] = []
+
+    def choose(
+        _parent: object, _title: str, _text: str, names: list[str], *_args: object
+    ) -> tuple[str, bool]:
+        offered.append(names)
+        return names[1], chosen
+
+    renamed: list[tuple[str | None, bool]] = []
+
+    def run_renames(client: HistoryClient, items: list[RenameItem]) -> None:
+        renamed.extend((i.restore_filename, client.closed) for i in items)
+
+    monkeypatch.setattr(window, "client", client)
+    monkeypatch.setattr(QMessageBox, "information", say)
+    monkeypatch.setattr(QMessageBox, "warning", say)
+    monkeypatch.setattr(QInputDialog, "getItem", choose)
+    monkeypatch.setattr(window, "_run_renames", run_renames)
+    window.restore_button.click()  # Returns while the server has yet to answer.
+    assert window.running and not window.restore_button.isEnabled()
+    assert window.status.text() == "Loading the previous names of now.mkv…"
+    clients[0].release.set()
+    wait_until(lambda: not window.running)
+    assert clients[0].on_ui_thread == [False]
+    assert said == shown and window.status.text() == ""
+    assert offered == ([] if shown else [["old.mkv", "older.mkv"]])
+    # With an open client, not the closed one that loaded the names.
+    assert renamed == ([("older.mkv", False)] if chosen and not shown else [])
+    assert all(c.closed for c in clients)
+
+
 class DownClient:
     batch_limit = MAX_BATCH_ITEMS
 
@@ -631,20 +740,6 @@ def test_read_outdated_option_is_remembered_and_reaches_the_collect_job(
     assert not window.read_outdated.isEnabled()
     window.reread.setChecked(False)
     assert window.read_outdated.isEnabled()
-
-
-class ClosingClient:
-    def __init__(self) -> None:
-        self.closed = False
-
-    def close(self) -> None:
-        self.closed = True
-
-    def __enter__(self) -> ClosingClient:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self.close()
 
 
 @pytest.mark.parametrize("fails", [False, True])

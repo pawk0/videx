@@ -8,7 +8,7 @@ from videx_collector.batch import Batch, Refreshed, retry, unchanged_copies
 from videx_collector.client import ApiError, VidexClient
 from videx_collector.collecting import CollectedFile, select
 from videx_collector.hashing import HashResult, LocalSnapshot
-from videx_collector.lifecycle import InvalidTransition
+from videx_collector.lifecycle import InvalidTransition, SavedFile
 from videx_collector.renaming import RenameItem
 from videx_contracts.api.previews import CollectionResult, CollectionSave
 from videx_contracts.api.resources import IdentificationResult
@@ -142,6 +142,34 @@ def test_batch_rename_and_trash_inputs_use_saved_files_only(tmp_path: Path) -> N
 
     batch.drop_paths({saved.path})
     assert [i.path.name for i in batch.items] == ["b.mkv"]
+
+
+def test_renames_are_followed_by_their_own_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    batch = Batch()
+    # Two copies of file 7, renamed differently, and many other files.
+    first, second = saved_item(tmp_path / "a.mkv"), saved_item(tmp_path / "b.mkv")
+    others = [saved_item(tmp_path / f"{n}.mkv", n) for n in range(100, 150)]
+    batch.items = [first, *others, second]
+    renames = batch.rename_items([])
+    for rename in renames:
+        rename.renamed_to = rename.path.with_name(f"new {rename.path.name}")
+    renames[1].renamed_to = None  # Not renamed after all.
+    compared: list[None] = []
+    original = RenameItem.renames
+
+    def counting(rename: RenameItem, saved: SavedFile) -> bool:
+        compared.append(None)
+        return original(rename, saved)
+
+    monkeypatch.setattr(RenameItem, "renames", counting)
+    batch.sync_renamed(renames)
+    assert [first.path.name, second.path.name] == ["new a.mkv", "new b.mkv"]
+    assert second.message == "Renamed to new b.mkv"
+    assert [i.path.name for i in others[:2]] == ["100.mkv", "new 101.mkv"]
+    # Not every rename with every file, which froze the window after a long rename.
+    assert len(compared) == 2 * 2 + 49
 
 
 def test_batch_refresh_targets_and_results(tmp_path: Path) -> None:

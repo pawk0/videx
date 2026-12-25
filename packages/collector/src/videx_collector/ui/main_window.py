@@ -951,24 +951,41 @@ class MainWindow(QMainWindow):
         if client is None:
             return
         [item] = items
-        with client:
+        file_id = item.file_id
+        self.status.setText(f"Loading the previous names of {item.path.name}…")
+
+        def work(client: VidexClient, _: tasks.Report) -> list[str] | str:
+            """The names, or why they could not be loaded."""
             try:
-                names = client.restorable_filenames(item.file_id)
+                return client.restorable_filenames(file_id)
             except Exception as exc:  # noqa: BLE001 — any failure becomes a dialog, not a crash.
-                QMessageBox.warning(self, "Videx", f"Could not load rename history: {exc}")
+                return str(exc)
+
+        def done(names: list[str] | str) -> None:
+            self.status.setText("")
+            if isinstance(names, str):
+                QMessageBox.warning(self, "Videx", f"Could not load rename history: {names}")
                 return
-            names = [n for n in names if n != item.path.name]
-            if not names:
-                QMessageBox.information(
-                    self, "Videx", "This file has no other names in its rename history."
-                )
-                return
-            name, ok = QInputDialog.getItem(
-                self, "Restore name", "Previous filename:", names, 0, False
+            self._restore_name(item, names)
+
+        self._run(client, work, done, "Restoring stopped")
+
+    def _restore_name(self, item: RenameItem, names: list[str]) -> None:
+        """Ask which of the previous ``names`` to restore, then run the rename dialog for it."""
+        names = [n for n in names if n != item.path.name]
+        if not names:
+            QMessageBox.information(
+                self, "Videx", "This file has no other names in its rename history."
             )
-            if not ok:
-                return
-            item.restore_filename = name
+            return
+        name, ok = QInputDialog.getItem(self, "Restore name", "Previous filename:", names, 0, False)
+        if not ok:
+            return
+        item.restore_filename = name
+        client = self.client()  # The one that loaded the names is closed.
+        if client is None:
+            return
+        with client:
             self._run_renames(client, [item])
 
     def _run_renames(self, client: VidexClient, items: list[RenameItem]) -> None:

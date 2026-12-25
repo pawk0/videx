@@ -303,14 +303,20 @@ class Batch:
 
     def sync_renamed(self, renamed: Iterable[RenameItem]) -> None:
         """Follow files the rename dialog moved, so later actions use their new paths."""
+        # By catalog file, so each listed file is compared only with renames of its own copies:
+        # comparing every pair froze the window for seconds after a long rename.
+        moved: dict[int, list[tuple[RenameItem, Path]]] = {}
         for rename in renamed:
-            if rename.renamed_to is None:
+            if rename.renamed_to is not None:
+                moved.setdefault(rename.file_id, []).append((rename, rename.renamed_to))
+        for item in self.items:
+            record = item.saved_record
+            if record is None:
                 continue
-            for item in self.items:
-                record = item.saved_record
-                if record is not None and rename.renames(record):
-                    item.path = rename.renamed_to
-                    item.message = f"Renamed to {rename.renamed_to.name}"
+            for rename, path in moved.get(record.file_id, []):
+                if rename.renames(record):
+                    item.path = path
+                    item.message = f"Renamed to {path.name}"
 
     # ------------------------------------------------------------ inputs for actions
 
