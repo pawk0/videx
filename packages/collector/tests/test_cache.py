@@ -1,5 +1,8 @@
 import os
+import sqlite3
+import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -76,6 +79,107 @@ def test_renamed_file_still_matches(tmp_path: Path) -> None:
     moved = path.rename(tmp_path / "b [vx-v1-abcdef12].mkv")
     found = cache.lookup(moved)
     assert found is not None and found.fingerprint == entry.fingerprint
+
+
+def keys(cache: HashCache) -> list[str]:
+    with closing(sqlite3.connect(cache.path)) as conn:
+        return [str(row[0]) for row in conn.execute("SELECT key FROM files ORDER BY key")]
+
+
+def execute(cache: HashCache, sql: str, *values: object) -> None:
+    with closing(sqlite3.connect(cache.path)) as conn, conn:
+        _ = conn.execute(sql, values)
+
+
+def as_stored(cache: HashCache, entry: CachedFile, *, device: int = 0, inode: int = 0) -> str:
+    """Make the entry one stored when its file had another device number (and file ID)."""
+    now = entry.snapshot
+    if not now.inode:
+        pytest.skip("this filesystem reports no file IDs")
+    key = f"id:{now.device + device}:{now.inode + inode}"
+    execute(cache, "UPDATE files SET key = ? WHERE key = ?", key, f"id:{now.device}:{now.inode}")
+    return key
+
+
+def test_file_on_a_remounted_volume_still_matches(tmp_path: Path) -> None:
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mkv")
+    entry = remember(cache, path, Inspection(TECHNICAL))
+    _ = as_stored(cache, entry, device=1)
+    # Also after a rename, and in a cache from before paths were stored.
+    path = path.rename(tmp_path / "b.mkv")
+    execute(cache, "UPDATE files SET path = NULL")
+    assert cache.lookup(path) == entry
+    # The entry moved to the present identity rather than leaving a stale one behind.
+    assert keys(cache) == [f"id:{entry.snapshot.device}:{entry.snapshot.inode}"]
+    assert cache.lookup(path) == entry
+
+
+def test_file_renumbered_by_a_remount_matches_by_path(tmp_path: Path) -> None:
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mkv")
+    entry = remember(cache, path)
+    # An entry from before paths were stored learns its path when it is next used.
+    execute(cache, "UPDATE files SET path = NULL")
+    assert cache.lookup(path) == entry
+    _ = as_stored(cache, entry, device=1, inode=1)
+    assert cache.lookup(path) == entry
+    _ = as_stored(cache, entry, device=1, inode=1)
+    assert cache.lookup(path.rename(tmp_path / "b.mkv")) is None
+
+
+def test_file_replaced_at_the_same_path_is_a_miss(tmp_path: Path) -> None:
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mkv")
+    entry = remember(cache, path)
+    # Another file ID on the same device, though the size and modification time are the same.
+    _ = as_stored(cache, entry, inode=1)
+    assert cache.lookup(path) is None
+
+
+def test_changed_file_on_a_remounted_volume_is_a_miss(tmp_path: Path) -> None:
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mkv")
+    entry = remember(cache, path)
+    _ = as_stored(cache, entry, device=1)
+    mtime = entry.snapshot.mtime_ns + 1_000_000_000
+    os.utime(path, ns=(mtime, mtime))
+    assert cache.lookup(path) is None
+
+
+def test_entries_that_disagree_are_a_miss(tmp_path: Path) -> None:
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mkv")
+    entry = remember(cache, path)
+    first = as_stored(cache, entry, device=1)
+    _ = remember(cache, path)
+    second = as_stored(cache, entry, device=2)
+    execute(cache, "UPDATE files SET full_hash = ? WHERE key = ?", "0" * 64, second)
+    assert cache.lookup(path) is None
+    assert keys(cache) == sorted([first, second])
+
+
+def test_volumes_that_swap_device_numbers_keep_both_entries(tmp_path: Path) -> None:
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / "a.mkv")
+    entry = remember(cache, path)
+    stored = as_stored(cache, entry, device=1)
+    # A file of the other volume, with the same file ID, holds this file's present key.
+    _ = remember(cache, path)
+    execute(cache, "UPDATE files SET size = size + 1, path = 'other' WHERE key != ?", stored)
+    before = keys(cache)
+    assert len(before) == 2
+    assert cache.lookup(path) == entry
+    assert keys(cache) == before
+    assert cache.lookup(path) == entry
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a filename that is not valid UTF-8")
+def test_filename_that_is_not_valid_unicode_is_cached(tmp_path: Path) -> None:
+    cache = HashCache(tmp_path / "cache.sqlite3")
+    path = old_file(tmp_path / os.fsdecode(b"caf\xe9.mkv"))
+    entry = remember(cache, path)
+    assert cache.lookup(path) == entry
 
 
 def test_new_inspection_version_drops_only_the_inspection(
