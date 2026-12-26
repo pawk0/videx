@@ -15,7 +15,6 @@ from PySide6.QtCore import (
     QSettings,
     QStringListModel,
     Qt,
-    QThreadPool,
     QTimer,
 )
 from PySide6.QtGui import (
@@ -102,7 +101,9 @@ from videx_contracts.common import OriginInput
 ORIGIN_KIND_LABELS = {"website": "Website name", "url": "Web URL", "magnet": "Magnet link"}
 RECENT_ORIGINS_LIMIT = 20
 ITEM_INDEX_ROLE = Qt.ItemDataRole.UserRole
-STOP_WAIT_MS = 35_000  # Longer than the HTTP timeout, so an in-flight save can finish.
+# How long closing waits for running work to stop: longer than the HTTP timeout, so an in-flight
+# save can finish.
+STOP_WAIT_MS = 35_000
 CONFIRM_LIST_LIMIT = 15
 # Results that arrive together (a whole group of saves) are drawn together, at most this often.
 ROW_REDRAW_MS = 100
@@ -129,6 +130,13 @@ class MainWindow(QMainWindow):
         self.batch = Batch()
         self.running = False
         self.cancel_event = threading.Event()
+        # Set once closing was confirmed while work ran. The window then closes when that work
+        # ends, or when the timer does.
+        self.stopping = False
+        self.stop_timer = QTimer(self)
+        self.stop_timer.setSingleShot(True)
+        self.stop_timer.setInterval(STOP_WAIT_MS)
+        self.stop_timer.timeout.connect(self.close)
         self.current_file = ""
         # Selections still to add, each with whether to include subfolders, and what stops the
         # one being looked through; None when none is.
@@ -326,9 +334,9 @@ class MainWindow(QMainWindow):
         copies_row.addWidget(self.copies.status, 1)
         copies_row.addWidget(self.copies.stop_button)
         layout.addLayout(copies_row)
-        root = QWidget()
-        root.setLayout(layout)
-        self.setCentralWidget(root)
+        self.content = QWidget()
+        self.content.setLayout(layout)
+        self.setCentralWidget(self.content)
         geometry = self.settings.window_geometry
         if geometry is None or not self.restoreGeometry(geometry):
             self.resize(1100, 620)
@@ -397,20 +405,7 @@ class MainWindow(QMainWindow):
 
     @override
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.running:
-            answer = QMessageBox.question(
-                self,
-                "Videx",
-                "Work is still running. Stop it and close? Files not saved yet stay unsaved.",
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                event.ignore()
-                return
-            self.cancel_event.set()
-            self._drop_adding()  # Before the wait, which covers every worker thread.
-            self.status.setText("Stopping…")
-            QThreadPool.globalInstance().waitForDone(STOP_WAIT_MS)
-        if not self.running and not self._may_forget(self.items, "Closing", "Close"):
+        if self.stop_timer.isActive() or not (self.stopping or self._may_close()):
             event.ignore()
             return
         self._drop_adding()
@@ -419,6 +414,35 @@ class MainWindow(QMainWindow):
         self.settings.window_geometry = self.saveGeometry()
         self.settings.table_header = self.table.horizontalHeader().saveState()
         super().closeEvent(event)
+
+    def _may_close(self) -> bool:
+        """Whether the window can close now, asking first when that would lose something.
+
+        When work has to stop first, this starts stopping it, and the window closes later."""
+        if self.running:
+            answer = QMessageBox.question(
+                self,
+                "Videx",
+                "Work is still running. Stop it and close? Files not saved yet stay unsaved.",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+            if self.running:  # Else it ended while the question was open.
+                self._stop_and_close()
+                return False
+        return self._may_forget(self.items, "Closing", "Close")
+
+    def _stop_and_close(self) -> None:
+        """Cancel the running work and close the window once it ends, without blocking the UI
+        thread. Until then the window takes no input, so nothing else can start."""
+        self.stopping = True
+        self.cancel_event.set()
+        self._drop_adding()
+        self.copies.close()
+        self.setAcceptDrops(False)
+        self.content.setEnabled(False)
+        self.status.setText("Stopping…")
+        self.stop_timer.start()
 
     # ------------------------------------------------------------ selection
 
@@ -714,6 +738,9 @@ class MainWindow(QMainWindow):
         if busy:
             self.cancel_event.clear()
             self.progress.setValue(0)
+        elif self.stop_timer.isActive():  # Closing waited only for this.
+            self.stop_timer.stop()
+            self.close()
 
     def cancel(self) -> None:
         if self.running:
@@ -738,6 +765,7 @@ class MainWindow(QMainWindow):
 
         The window is busy until it ends: then ``done`` gets the result, or the status line
         reads ``"{stopped}: {error}"``. Check ``self.cancel_event`` in ``done`` if cancellable.
+        ``done`` is not called when the window is closing, since it may ask or start something.
         """
         self._busy(True, cancellable=cancellable)
 
@@ -747,7 +775,8 @@ class MainWindow(QMainWindow):
 
         def finished(value: T) -> None:
             self._busy(False)
-            done(value)
+            if not self.stopping:
+                done(value)
 
         def failed(error: str) -> None:
             self._busy(False)
@@ -1166,4 +1195,5 @@ class MainWindow(QMainWindow):
             self.showNormal()
         self.raise_()
         self.activateWindow()
-        self.copies.open_link(text)
+        if not self.stopping:
+            self.copies.open_link(text)

@@ -10,7 +10,7 @@ from typing import Any, cast
 import httpx
 import pytest
 from keyring.backends.fail import Keyring
-from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtCore import QPoint, QSettings, Qt, QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -402,6 +402,92 @@ def test_closing_with_unconfirmed_saves_asks_first(
     event = QCloseEvent()
     window.closeEvent(event)
     assert not event.isAccepted() and "not confirmed" in asked[0]
+
+
+class RunningWork:
+    """Work a window runs, as an unfinished save would, until ``release`` is set."""
+
+    def __init__(self, window: MainWindow, error: Exception | None = None) -> None:
+        self.release = threading.Event()
+        self.error = error
+        self.done: list[None] = []
+        client = VidexClient("http://127.0.0.1:1/", "k" * 40)
+        window._run(client, self.work, self.done.append, "Stopped")  # pyrefly: ignore[protected-access]
+
+    def work(self, _client: VidexClient, _report: tasks.Report) -> None:
+        assert self.release.wait(5)
+        if self.error is not None:
+            raise self.error
+
+
+def answer_yes(monkeypatch: pytest.MonkeyPatch, meanwhile: Callable[[], None]) -> list[str]:
+    """Answer Yes to every question after ``meanwhile()``; the texts asked are added to the
+    list returned."""
+    asked: list[str] = []
+
+    def answer(*args: object) -> QMessageBox.StandardButton:
+        asked.append(str(args[2]))
+        meanwhile()
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    return asked
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("no answer")])
+def test_closing_while_work_runs_keeps_the_window_responsive_until_it_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception | None
+) -> None:
+    window = make_window(tmp_path)
+    window.show()
+    running = RunningWork(window, error)
+    asked = answer_yes(monkeypatch, lambda: None)
+    assert not window.close()  # Returns at once, with the work still running.
+    assert window.cancel_event.is_set() and window.status.text() == "Stopping…"
+    assert not window.close() and len(asked) == 1  # Closing again neither asks nor closes.
+    assert not window.table.isEnabled() and not window.acceptDrops()
+    window.open_link(play_link(1))
+    assert window.copies.lookup is None and window.copies.status.text() == ""
+    ticks: list[None] = []
+    QTimer.singleShot(0, lambda: ticks.append(None))
+    wait_until(lambda: ticks)
+    assert window.isVisible() and window.running
+    running.release.set()
+    wait_until(lambda: not window.isVisible())
+    assert not window.running and running.done == []
+    assert len(asked) == 1
+
+
+def test_closing_gives_up_on_work_that_does_not_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = make_window(tmp_path)
+    window.show()
+    window.stop_timer.setInterval(20)
+    running = RunningWork(window)
+    asked = answer_yes(monkeypatch, lambda: None)
+    assert not window.close()
+    wait_until(lambda: not window.isVisible())
+    assert window.running and len(asked) == 1
+    running.release.set()
+    wait_until(lambda: not window.running)
+    assert running.done == []
+
+
+def test_closing_at_once_when_the_work_ends_during_the_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = make_window(tmp_path)
+    window.show()
+    running = RunningWork(window)
+
+    def end_work() -> None:
+        running.release.set()
+        wait_until(lambda: not window.running)
+
+    _ = answer_yes(monkeypatch, end_work)
+    assert window.close() and not window.isVisible()
+    assert running.done == [None]
 
 
 def test_formatting_helpers() -> None:
