@@ -44,14 +44,14 @@
   <h2>Identify this file</h2>
   <p class="muted">Suggestions use name similarity, duration, and technical metadata, best first. They are hints, not proof; check before assigning.</p>
   {% if matches %}
-  <table>
+  <table class="cards">
     <thead><tr><th>Number</th><th>Possible match</th><th></th><th>Score</th><th>Why</th><th>Watch</th><th></th></tr></thead>
     <tbody>
     {% for m in matches %}
     <tr>
       {% set href = ("/videos/" if m.kind == "video" else "/files/") ~ m.id %}
       <td><a href="{{ href }}">{{ m.ref }}</a></td>
-      <td class="wrap"><a href="{{ href }}">{{ m.label }}</a></td>
+      <td class="wrap main"><a href="{{ href }}">{{ m.label }}</a></td>
       <td class="muted">{{ m.extra }}</td>
       <td>{{ m.score }}%</td>
       <td>{{ m.reasons | join(", ") }}</td>
@@ -232,9 +232,9 @@
 
 {% if events %}
 <h2>Rename history</h2>
-<table>
+<table class="cards">
   <thead><tr><th>Completed</th><th>From</th><th>To</th></tr></thead>
-  <tbody>{% for e in events %}<tr><td>{{ e.completed_at | ts }}</td><td class="wrap"><code>{{ e.previous_filename }}</code></td><td class="wrap"><code>{{ e.new_filename }}</code></td></tr>{% endfor %}</tbody>
+  <tbody>{% for e in events %}<tr><td>{{ e.completed_at | ts }}</td><td class="wrap" data-label="From"><code>{{ e.previous_filename }}</code></td><td class="wrap" data-label="To"><code>{{ e.new_filename }}</code></td></tr>{% endfor %}</tbody>
 </table>
 {% endif %}
 

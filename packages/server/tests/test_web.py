@@ -1329,9 +1329,12 @@ def test_compare_list_shows_and_sorts_what_is_left_to_decide(client: TestClient,
             r'<td><a href="/videos/(\d+)">v\d+</a></td>(.*?)</tr>', listing, re.DOTALL
         )
     }
-    assert "<td>1</td>" in rows[pair] and "3.0 GiB" in rows[pair]
-    assert "<td>2</td>" in rows[many] and "1.0 GiB" in rows[many]
-    assert "<td>2</td>" in rows[unknown] and ">2 unknown</span>" in rows[unknown]
+    assert '<td data-label="Unreviewed">1</td>' in rows[pair] and "3.0 GiB" in rows[pair]
+    assert '<td data-label="Unreviewed">2</td>' in rows[many] and "1.0 GiB" in rows[many]
+    assert (
+        '<td data-label="Unreviewed">2</td>' in rows[unknown]
+        and ">2 unknown</span>" in rows[unknown]
+    )
     assert "Unreviewed size" not in client.get("/videos").text
 
     def order(query: str) -> list[int]:

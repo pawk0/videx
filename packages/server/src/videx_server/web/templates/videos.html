@@ -1,10 +1,12 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, sort_th, pager, per_page_select, picker, assessment_summary, start_queue_form with context %}
+{% from "macros.html" import hidden, more_filters, sort_th, pager, per_page_select, picker, assessment_summary, start_queue_form with context %}
 {% block title %}Videos{% endblock %}
 {% block content %}
 <h1>{% if clip == without_source %}Clips without a known source{% else %}Videos{% endif %}</h1>
 <form method="get" action="/videos" class="filters">
   <input type="search" name="q" value="{{ q or '' }}" placeholder="Search names">
+  {{ more_filters([clip, file_filter] | select | list | length) }}
+  <div class="folded">
   <label>Clip: <select name="clip">
     <option value="">Any</option>
     {% for key, label in clip_filters.items() %}<option value="{{ key }}" {% if key == clip %}selected{% endif %}>{{ label }}</option>{% endfor %}
@@ -16,6 +18,7 @@
   {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
   {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
   {{ per_page_select(listing) }}
+  </div>
   <button type="submit">Filter</button>
   {% if q or clip or file_filter %}<a href="{{ query_url('/videos', params, q=none, clip=none, files=none) }}">Clear filters</a>{% endif %}
 </form>
@@ -24,21 +27,21 @@
 {% endif %}
 {{ pager("/videos", params, page, "videos") }}
 
-<table>
+<table class="cards">
   <thead><tr>{{ sort_th("/videos", params, listing, "id", "No.") }}{{ sort_th("/videos", params, listing, "name", "Name") }}{{ sort_th("/videos", params, listing, "clip", "Clip") }}{{ sort_th("/videos", params, listing, "source", "Source") }}{{ sort_th("/videos", params, listing, "files", "Files") }}<th>Assessments</th>{% if start_queue %}{{ sort_th("/videos", params, listing, "unreviewed", "Unreviewed", first="desc", hint="How many of the video's files are unreviewed: the decisions left to make.") }}{{ sort_th("/videos", params, listing, "unreviewed_size", "Unreviewed size", first="desc", hint="What the unreviewed files take up together, the space rejecting them all would free. Sizes not yet known are left out.") }}{{ sort_th("/videos", params, listing, "gap", "Easy call", first="desc", hint="How far the best file is ahead of the worst: the larger of its pixel and bitrate ratios, the bitrate only between files of the same codec. Blank where neither is ahead on both.") }}{{ sort_th("/videos", params, listing, "same_stream", "Same stream", first="desc", hint="How many of the unreviewed files have the same video stream (same size and codec, similar duration) as another accepted or unreviewed file of the video, so the picture is probably identical. Blank where none has.") }}{% endif %}</tr></thead>
   <tbody>
   {% for v in page.items %}
     <tr>
       <td><a href="/videos/{{ v.id }}">v{{ v.id }}</a></td>
-      <td><a href="/videos/{{ v.id }}">{{ v.name }}</a></td>
-      <td>{{ v.clip_classification | clip_label }}</td>
-      <td>{% if v.source_video_id %}<a href="/videos/{{ v.source_video_id }}">v{{ v.source_video_id }}</a>{% endif %}</td>
-      <td>{% set n = counts[v.id].values() | sum %}{% if n %}<a href="/files?video={{ v.id }}">{{ n }}</a>{% else %}<span class="muted">0</span>{% endif %}</td>
+      <td class="main"><a href="/videos/{{ v.id }}">{{ v.name }}</a></td>
+      <td data-label="Clip">{{ v.clip_classification | clip_label }}</td>
+      <td data-label="Source">{% if v.source_video_id %}<a href="/videos/{{ v.source_video_id }}">v{{ v.source_video_id }}</a>{% endif %}</td>
+      <td data-label="Files">{% set n = counts[v.id].values() | sum %}{% if n %}<a href="/files?video={{ v.id }}">{{ n }}</a>{% else %}<span class="muted">0</span>{% endif %}</td>
       <td>{{ assessment_summary(counts[v.id]) }}</td>
-      {% if start_queue %}<td>{{ counts[v.id].get("unreviewed", 0) }}</td>
-      <td class="nowrap">{% set u = unreviewed_sizes.get(v.id) %}{% if u %}{% if u.known is not none %}{{ u.known | short_size }}{% endif %}{% if u.unknown %} <span class="muted small" title="{{ u.unknown }} unreviewed file{{ 's' if u.unknown != 1 }} of unknown size, not counted">{{ '+ ' if u.known is not none }}{{ u.unknown }} unknown</span>{% endif %}{% endif %}</td>
-      <td>{% set g = gaps.get(v.id) %}{% if g %}<span title="#{{ g.best_id }} against #{{ g.worst_id }}: {{ '%.2f' | format(g.pixels) }}× the pixels, {% if g.bitrate is none %}bitrates not compared (different or unknown codecs){% else %}{{ '%.2f' | format(g.bitrate) }}× the bitrate{% endif %}">×{{ '%.1f' | format(g.score) }}</span> <span class="muted small">#{{ g.best_id }} vs #{{ g.worst_id }}</span>{% endif %}</td>
-      <td class="nowrap">{% if v.id in same_streams %}{{ same_streams[v.id] }} <span class="muted small">of {{ counts[v.id].get("unreviewed", 0) }}</span>{% endif %}</td>{% endif %}
+      {% if start_queue %}<td data-label="Unreviewed">{{ counts[v.id].get("unreviewed", 0) }}</td>
+      <td class="nowrap" data-label="Unreviewed size">{% set u = unreviewed_sizes.get(v.id) %}{% if u %}{% if u.known is not none %}{{ u.known | short_size }}{% endif %}{% if u.unknown %} <span class="muted small" title="{{ u.unknown }} unreviewed file{{ 's' if u.unknown != 1 }} of unknown size, not counted">{{ '+ ' if u.known is not none }}{{ u.unknown }} unknown</span>{% endif %}{% endif %}</td>
+      <td data-label="Easy call">{% set g = gaps.get(v.id) %}{% if g %}<span title="#{{ g.best_id }} against #{{ g.worst_id }}: {{ '%.2f' | format(g.pixels) }}× the pixels, {% if g.bitrate is none %}bitrates not compared (different or unknown codecs){% else %}{{ '%.2f' | format(g.bitrate) }}× the bitrate{% endif %}">×{{ '%.1f' | format(g.score) }}</span> <span class="muted small">#{{ g.best_id }} vs #{{ g.worst_id }}</span>{% endif %}</td>
+      <td class="nowrap" data-label="Same stream">{% if v.id in same_streams %}{{ same_streams[v.id] }} <span class="muted small">of {{ counts[v.id].get("unreviewed", 0) }}</span>{% endif %}</td>{% endif %}
     </tr>
   {% else %}
     <tr><td colspan="{{ 10 if start_queue else 6 }}" class="muted">No videos match.</td></tr>

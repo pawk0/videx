@@ -25,7 +25,7 @@
 {% set queue_params = queue.params if queue else {} %}
 {% set files_params = dict(queue_params, files_show="all" if show_all else none) %}
 {% set files_table %}
-<table id="files">
+<table id="files" class="cards">
   <thead><tr>{% for key, label in [("id", "File"), ("assessment", "Assessment"), ("resolution", "Resolution"), ("bitrate", "Bitrate"), ("codec", "Codec"), ("duration", "Duration"), ("size", "Size")] %}{{ sort_th("/videos/" ~ video.id, files_params, listing, key, label, prefix="files_", fragment="#files") }}{% endfor %}<th>Flaws</th><th></th></tr></thead>
   <tbody>
   {% for f in files %}
@@ -37,8 +37,8 @@
     <td>{{ f.technical.primary_video.video_codec or "" }}</td>
     <td>{{ f.technical.duration_us | short_duration }}</td>
     <td>{{ f.fingerprint.byte_size | size }}</td>
-    <td class="wrap">{{ f.flaws or "" }}{{ issue_list(f) }}{{ origin_warnings(flagged[f.id]) }}</td>
-    <td>
+    <td class="wrap" data-label="Flaws">{{ f.flaws or "" }}{{ issue_list(f) }}{{ origin_warnings(flagged[f.id]) }}</td>
+    <td class="end">
       <form method="post" action="/videos/{{ video.id }}/files/{{ f.id }}/unassign" class="inline">
         {{ hidden(user, f.revision) }}
         <button type="submit" class="danger small" title="Detach file #{{ f.id }} from this video" aria-label="Detach file #{{ f.id }} from this video">✕</button>
@@ -166,21 +166,21 @@
 <summary>{{ "Edit components" if video.components else "Add components" }}</summary>
 <form method="post" action="/videos/{{ video.id }}/components">
   {{ hidden(user, video.revision) }}
-  <table>
+  <table class="cards fields">
     <thead><tr><th>Position</th><th>Video number</th><th>Notes</th></tr></thead>
     <tbody>
     {% for comp in video.components %}
       <tr>
-        <td><input type="hidden" name="component_id" value="{{ comp.id }}"><input name="position" value="{{ comp.position }}" size="4"></td>
-        <td>{{ picker("component_video_id", "videos", "v%d %s" % (comp.component_video_id, names.get(comp.component_video_id, "")), label="Component video") }}</td>
-        <td><input name="component_notes" value="{{ comp.notes or '' }}"></td>
+        <td data-label="Position"><input type="hidden" name="component_id" value="{{ comp.id }}"><input name="position" value="{{ comp.position }}" size="4"></td>
+        <td data-label="Video number">{{ picker("component_video_id", "videos", "v%d %s" % (comp.component_video_id, names.get(comp.component_video_id, "")), label="Component video") }}</td>
+        <td data-label="Notes"><input name="component_notes" value="{{ comp.notes or '' }}"></td>
       </tr>
     {% endfor %}
     {% for _ in range(2) %}
       <tr>
-        <td><input type="hidden" name="component_id" value=""><input name="position" size="4" placeholder="new"></td>
-        <td>{{ picker("component_video_id", "videos", label="New component video") }}</td>
-        <td><input name="component_notes"></td>
+        <td data-label="Position"><input type="hidden" name="component_id" value=""><input name="position" size="4" placeholder="new"></td>
+        <td data-label="Video number">{{ picker("component_video_id", "videos", label="New component video") }}</td>
+        <td data-label="Notes"><input name="component_notes"></td>
       </tr>
     {% endfor %}
     </tbody>

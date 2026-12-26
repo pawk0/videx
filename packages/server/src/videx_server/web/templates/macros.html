@@ -3,6 +3,12 @@
 <input type="hidden" name="operation_id" value="{{ new_op() }}">
 {% if revision is not none %}<input type="hidden" name="expected_revision" value="{{ revision }}">{% endif %}
 {%- endmacro %}
+{#- On a narrow screen, hides the rest of a filter form behind this switch until it is wanted; on
+    a wide one the switch is not shown. ``active`` is how many of the hidden filters are set.
+    The checkbox has no name, so it is never submitted. -#}
+{% macro more_filters(active) -%}
+<input type="checkbox" id="more-filters" class="fold-switch"><label for="more-filters" class="fold-label">More filters{% if active %} ({{ active }} set){% endif %}</label>
+{%- endmacro %}
 {% macro issue_list(f) -%}
 {% for d in f.detections | display_order if not d.dismissed %}<div class="warn small" title="Detected by the collector in this file's bytes">⚠ {{ d | issue }}</div>{% endfor %}
 {%- endmacro %}
@@ -32,17 +38,17 @@
 {%- endmacro %}
 {% macro origin_list(file_id, revision, origins, user, editable=True, all_filenames=[]) -%}
 {% if origins %}
-<table>
+<table class="cards">
   <thead><tr><th>Kind</th><th>Locator</th><th>Label</th><th>Notes</th><th>Added</th><th>Names here</th>{% if editable %}<th></th>{% endif %}</tr></thead>
   <tbody>
   {% for o in origins %}
   <tr>
     <td>{{ o.kind }}</td>
-    <td class="wrap locator"><div><span>{% if o.kind == "url" %}<a href="{{ o.value }}" rel="noreferrer noopener" target="_blank">{{ o.value }}</a>{% else %}{{ o.value }}{% endif %}</span> <a class="small nowrap" href="/origins/{{ o.origin_id }}" title="Every file recorded from this origin">all files</a></div></td>
-    <td>{{ o.label or "" }}</td>
-    <td class="wrap">{{ o.notes or "" }}</td>
-    <td>{{ o.added_at | ts }}</td>
-    <td class="wrap">{{ o.filenames | join(", ") }}</td>
+    <td class="wrap locator main"><div><span>{% if o.kind == "url" %}<a href="{{ o.value }}" rel="noreferrer noopener" target="_blank">{{ o.value }}</a>{% else %}{{ o.value }}{% endif %}</span> <a class="small nowrap" href="/origins/{{ o.origin_id }}" title="Every file recorded from this origin">all files</a></div></td>
+    <td data-label="Label">{{ o.label or "" }}</td>
+    <td class="wrap" data-label="Notes">{{ o.notes or "" }}</td>
+    <td data-label="Added">{{ o.added_at | ts }}</td>
+    <td class="wrap" data-label="Names here">{{ o.filenames | join(", ") }}</td>
     {% if editable %}
     <td>
       <form method="post" action="/files/{{ file_id }}/origins/{{ o.origin_id }}/remove" class="inline">

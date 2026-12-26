@@ -46,6 +46,10 @@ table { width: 100%; border-collapse: collapse; margin: .5rem 0; }
 th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-weight: 600; color: var(--muted); font-size: .85rem; }
 .wrap { overflow-wrap: anywhere; }
+.scroll { overflow-x: auto; }
+/* Only used on narrow screens; see the end of this file. */
+.narrow-only, .fold-switch, .filters .fold-label { display: none; }
+.folded { display: contents; }
 .muted { color: var(--muted); }
 .error { color: var(--danger); }
 .warn { color: var(--warn); }
@@ -79,11 +83,11 @@ label.check { display: flex; flex-direction: row; gap: .4rem; align-items: cente
 .origin-warnings { margin: .8rem 0; padding: .5rem 1rem; border-left: 3px solid var(--warn); background: var(--panel); }
 details.panel > summary { cursor: pointer; font-weight: 600; }
 details.panel[open] > summary { margin-bottom: .6rem; }
-.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 1.5rem; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .8rem; margin: 0; }
 dt { color: var(--muted); }
 dd { margin: 0; }
-.actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: .8rem; }
+.actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: .8rem; }
 .actions form { display: flex; flex-direction: column; gap: .5rem; }
 .actions form.panel > button { align-self: flex-start; }
 .parent { border-left: 3px solid var(--line); padding-left: .8rem; margin: .6rem 0; }
@@ -148,7 +152,6 @@ th.select, td.select { width: 1.5rem; padding-right: 0; }
 .assign-by-hand label > input, .assign-by-hand .picker { flex: 1; min-width: 0; }
 .assign-by-hand .picker input { width: 100%; }
 .compare h2 { margin-top: 0; }
-.compare .scroll { overflow-x: auto; }
 .compare th[scope], .compare tbody th { white-space: nowrap; }
 .compare td.best { font-weight: 600; }
 /* Files with the same video stream: one colour and letter per group; the letter tells groups
@@ -160,3 +163,94 @@ th.select, td.select { width: 1.5rem; padding-right: 0; }
 .compare td.stream { background: color-mix(in srgb, var(--stream) 5%, transparent); }
 .stream-group { display: inline-block; min-width: 1.4em; padding: 0 .3em; border-radius: 4px; background: color-mix(in srgb, var(--stream) 16%, transparent); color: var(--stream); font-size: .8rem; font-weight: 600; text-align: center; }
 .decide { display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; }
+
+/* Fingers need larger targets, and iOS zooms the page into any field with text under 16px. */
+@media (max-width: 800px), (pointer: coarse) {
+  input, select, textarea { font-size: 1rem; }
+  button, a.button, select, input:not([type="checkbox"], [type="radio"]) { min-height: 2.5rem; }
+  button.small, a.button.small { min-height: 2.25rem; padding: .3rem .7rem; }
+  a.button { display: inline-flex; align-items: center; }
+  input[type="checkbox"], input[type="radio"] { flex: none; width: 1.35rem; height: 1.35rem; margin: 0; }
+  label.check { min-height: 2.25rem; }
+  summary { padding: .4rem 0; }
+  header.top nav a, .pager a, .queue a { padding: .4rem 0; }
+}
+
+/* Narrow screens. A table with class "cards" shows each row as a block: its number and name
+   (td.main) first, then the other values in line, those with a data-label after that label.
+   Its header becomes a line of sort links that scrolls sideways. */
+@media (max-width: 800px) {
+  .narrow-only { display: inline; }
+  main { padding: .75rem; }
+  footer.site { padding-inline: .75rem; }
+  fieldset { min-width: 0; }
+  label.check { overflow-wrap: anywhere; }
+  h1 { font-size: 1.3rem; overflow-wrap: anywhere; }
+  .panel { padding: .6rem .75rem; }
+  .narrow { margin-top: 1rem; }
+
+  header.top { gap: 0 1rem; padding: .3rem .75rem; justify-content: space-between; }
+  header.top nav { order: 1; flex: 1 0 100%; justify-content: space-between; }
+
+  .tiles { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: .6rem; }
+  .tile { padding: .6rem .75rem; }
+
+  .filters > input[type="search"] { flex: 1 0 100%; }
+  .fold-switch { display: block; position: absolute; opacity: 0; pointer-events: none; }
+  .filters .fold-label { display: inline-flex; min-height: 2.5rem; padding: 0 .9rem; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--fg); cursor: pointer; }
+  .fold-label::after { content: "▾"; }
+  .fold-switch:checked + .fold-label::after { content: "▴"; }
+  .fold-switch:focus-visible + .fold-label { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .folded { display: none; }
+  .fold-switch:checked ~ .folded { display: flex; flex-direction: column; gap: .5rem; flex: 1 0 100%; }
+  .folded label:not(.check) { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); }
+
+  table.cards, .cards > tbody { display: block; }
+  .cards > thead { display: none; }
+  .cards > thead:has(a.sort) { display: block; }
+  .cards > thead > tr { display: flex; gap: .2rem 1.1rem; align-items: center; overflow-x: auto; border-bottom: 1px solid var(--line); }
+  .cards > thead th { flex: none; width: auto; padding: 0; border: 0; }
+  .cards > thead th:not(.select, :has(a.sort)) { display: none; }
+  .cards > thead th:has(a.active) { order: -1; }
+  .cards > thead th.select { order: -2; }
+  .cards > thead label { display: flex; gap: .4rem; align-items: center; }
+  .cards > thead a.sort { display: block; padding: .6rem 0; }
+  .cards > tbody > tr { display: flex; flex-wrap: wrap; gap: .15rem .9rem; align-items: baseline; padding: .65rem 0; border-bottom: 1px solid var(--line); }
+  .cards > tbody > tr > td { min-width: 0; max-width: 100%; padding: 0; border: 0; }
+  .cards > tbody > tr > td:empty { display: none; }
+  /* Wide enough that only the row's number, and any checkbox, fit beside it. */
+  .cards > tbody > tr > td.main { flex: 1 1 calc(100% - 4.5rem); overflow-wrap: anywhere; }
+  .cards > tbody > tr > td.select ~ td.main { flex-basis: calc(100% - 7.5rem); }
+  .cards > tbody > tr > td.wrap:not(.main) { flex: 1 0 100%; }
+  .cards tr:has(> td.end) > td.wrap { order: 1; }
+  .cards td.select { width: auto; align-self: flex-start; }
+  .cards td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font-size: .85rem; }
+  .cards td.end { margin-left: auto; }
+  .cards .decide { flex-flow: row wrap; gap: .4rem; margin-top: .3rem; }
+  .cards tr:has(+ tr.origin-manage) { border-bottom: 0; padding-bottom: 0; }
+  .cards tr.origin-manage { padding-top: 0; }
+  .cards tr.origin-manage > td { flex: 1 0 100%; }
+  .cards.fields td { flex: 1 0 100%; display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); align-items: center; }
+  .cards.fields .picker input { width: 100%; }
+
+  /* The changes to selected files appear once one is selected, and stay in reach. */
+  fieldset.bulk { padding: .5rem .75rem; }
+  fieldset.bulk legend { float: left; width: 100%; padding: 0; }
+  fieldset.bulk .inline { display: none; }
+  #bulk:has(input[name="file"]:checked) fieldset.bulk { position: sticky; top: 0; z-index: 5; }
+  #bulk:has(input[name="file"]:checked) fieldset.bulk > .inline { display: flex; flex-wrap: nowrap; flex: 1 1 18rem; min-width: 0; }
+  fieldset.bulk .inline > :is(.picker, input, select) { flex: 1; min-width: 0; }
+  fieldset.bulk .picker input { width: 100%; }
+  fieldset.bulk button[name] { padding: .35rem .6rem; }
+
+  .assign-by-hand label { flex: 1 0 100%; flex-direction: column; align-items: stretch; gap: .2rem; }
+  .assign-by-hand label > input, .assign-by-hand .picker { flex: none; }
+  .picks { width: 100%; max-width: 100%; }
+  .picks button { padding: .55rem .6rem; }
+
+  .scroll th, .scroll td { padding-inline: .3rem; }
+
+  /* Comparing stays side by side: the row labels stay put and the files scroll beside them. */
+  .compare tbody th, .compare thead th:first-child { position: sticky; left: 0; z-index: 1; width: 5.6rem; min-width: 5.6rem; white-space: normal; background: var(--panel); box-shadow: 1px 0 var(--line); }
+  .compare td, .compare thead th:not(:first-child) { min-width: 8.5rem; }
+}

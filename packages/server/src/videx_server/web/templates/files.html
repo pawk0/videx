@@ -1,10 +1,12 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, issue_list, sort_th, pager, per_page_select, picker, start_queue_form with context %}
+{% from "macros.html" import hidden, issue_list, more_filters, sort_th, pager, per_page_select, picker, start_queue_form with context %}
 {% block title %}{{ title or "All files" }}{% endblock %}
 {% block content %}
 <h1>{% if filters.video is number %}{{ title ~ " files" if title else "Files" }} of {% if video %}<a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% else %}v{{ filters.video }}{% endif %}{% else %}{{ title or "All files" }}{% endif %}</h1>
 <form method="get" action="/files" class="filters">
   <input type="search" name="q" value="{{ filters.text or '' }}" placeholder="Search filenames" aria-label="Search filenames">
+  {{ more_filters([filters.video, filters.assessment, fingerprint, filters.issue, filters.checks] | select | list | length) }}
+  <div class="folded">
   <label>Video: <select name="video">
     <option value="">Any</option>
     {% if filters.video is number %}<option value="{{ filters.video }}" selected>v{{ filters.video }}{% if video %} {{ video.name }}{% endif %}</option>{% endif %}
@@ -33,6 +35,7 @@
   {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
   {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
   {{ per_page_select(listing) }}
+  </div>
   <button type="submit">Filter</button>
   {% if filter_params.values() | select | list %}<a href="{{ query_url('/files', params, q=none, video=none, assessment=none, fingerprint=none, issue=none, checks=none) }}">Clear filters</a>{% endif %}
 </form>
@@ -49,22 +52,22 @@
   <span class="inline"><input name="name" placeholder="New video name" aria-label="New video name"> <button type="submit" name="bulk_action" value="assign_new">Create video and assign</button></span>
   <span class="inline"><select name="assessment" aria-label="Assessment">{% for a in ASSESSMENTS %}<option value="{{ a }}">{{ a }}</option>{% endfor %}</select> <button type="submit" name="bulk_action" value="assess">Set assessment</button></span>
 </fieldset>
-<table>
-  <thead><tr><th class="select"><input type="checkbox" data-select-all aria-label="Select all files on this page"></th>{{ sort_th("/files", params, listing, "id", "File") }}{{ sort_th("/files", params, listing, "filename", "Filename") }}{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}{{ sort_th("/files", params, listing, "codec", "Codec") }}{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}<th>Flaws</th>{% if filters.assessment == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
+<table class="cards">
+  <thead><tr><th class="select"><label><input type="checkbox" data-select-all aria-label="Select all files on this page"><span class="narrow-only">All</span></label></th>{{ sort_th("/files", params, listing, "id", "File") }}{{ sort_th("/files", params, listing, "filename", "Filename") }}{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}{{ sort_th("/files", params, listing, "codec", "Codec") }}{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}<th>Flaws</th>{% if filters.assessment == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
   <tbody>
   {% for f in page.items %}
   <tr class="a-{{ f.assessment }}">
     <td class="select"><input type="checkbox" name="file" value="{{ f.id }}:{{ f.revision }}" aria-label="Select file #{{ f.id }}"></td>
     <td><a href="/files/{{ f.id }}"{% if start_queue %} data-start-queue="{{ f.id }}" hx-boost="false"{% endif %}>#{{ f.id }}</a>{% if f.is_provisional %} <span class="tag">provisional</span>{% endif %}</td>
-    <td class="wrap">{{ names[f.id] }}</td>
+    <td class="wrap main">{{ names[f.id] }}</td>
     <td>{% if f.video_id %}<a href="/videos/{{ f.video_id }}">v{{ f.video_id }} {{ video_names[f.video_id] }}</a>{% else %}<span class="muted">unidentified</span>{% endif %}</td>
     <td>{{ f.assessment | replace("_", " ") }}</td>
     <td>{% if f.technical.primary_video.width %}{{ f.technical.primary_video.width }}×{{ f.technical.primary_video.height }}{% endif %}</td>
     <td>{{ f.technical.primary_video.video_codec or "" }}</td>
     <td>{% if f.technical.duration_us is not none %}{{ f.technical.duration_us | short_duration }}{% endif %}</td>
     <td class="nowrap">{{ f.fingerprint.byte_size | short_size }}</td>
-    <td class="wrap">{{ f.flaws or "" }}{{ issue_list(f) }}</td>
-    {% if filters.assessment == "needs_upgrade" %}<td>{% for pid in parents[f.id] %}<a href="/files/{{ pid }}">#{{ pid }}</a> {% endfor %}</td>{% endif %}
+    <td class="wrap" data-label="Flaws">{{ f.flaws or "" }}{{ issue_list(f) }}</td>
+    {% if filters.assessment == "needs_upgrade" %}<td data-label="Known sources">{% for pid in parents[f.id] %}<a href="/files/{{ pid }}">#{{ pid }}</a> {% endfor %}</td>{% endif %}
   </tr>
   {% else %}<tr><td colspan="11" class="muted">No files match.</td></tr>{% endfor %}
   </tbody>
