@@ -2,6 +2,10 @@
 
 Entries are keyed by filesystem identity (device and file ID), so a file renamed or moved on the
 same volume still matches. Filesystems that report no file ID fall back to the resolved path.
+A network share, a removable disk or a Btrfs or ZFS volume can get another device number each
+time it is mounted, and some shares renumber their files too. So a file without an entry of its
+own also matches one made under another device number, by the file ID or by the path it was last
+seen at (``_choose``), and the entry then moves to the file's present identity.
 An entry is used only when the file's size and modification time are unchanged, and only when
 the file was last modified well before collecting it began: otherwise a write in the same timestamp
 tick (2 s on FAT/exFAT) could change the content without changing the snapshot.
@@ -25,9 +29,10 @@ is never sent to the server.
 import json
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 from videx_collector.detection.read import Continuity, Fragments, Gaps, Timeline, ZeroBlocks
 from videx_collector.detection.repeats import Repeats
@@ -64,7 +69,10 @@ _ADDED_COLUMNS = {
     "read_checks_version": "INTEGER",
     "video_stream_bytes": "INTEGER",
     "repeats": "TEXT",
+    "path": "TEXT",
 }
+# Finds the entries that may be a file's under another identity (``_choose``).
+_INDEX = "CREATE INDEX IF NOT EXISTS files_by_state ON files (size, mtime_ns)"
 
 # The versions' names up to 0.19.0, from when one version covered every check; their values
 # continue as the groups' versions.
@@ -78,6 +86,12 @@ _RENAMED_COLUMNS = {
 # still current): carry that over, so an upgraded cache reads no file again.
 _FILL_READ_VERSION = (
     "UPDATE files SET read_checks_version = probe_checks_version WHERE zero_blocks IS NOT NULL"
+)
+
+_COLUMNS = (
+    "size, mtime_ns, hash_algorithm, full_hash, hashed_at_ns, inspection_version, technical,"
+    " warnings, probe_checks_version, zero_blocks, zero_first_offset, detections, gaps,"
+    " fragments, continuity, read_checks_version, video_stream_bytes, repeats, key, path"
 )
 
 
@@ -127,12 +141,49 @@ def _upgrade(conn: sqlite3.Connection) -> None:
             _ = conn.execute(f"ALTER TABLE files ADD COLUMN {name} {kind}")
     if not had_read_version:
         _ = conn.execute(_FILL_READ_VERSION)
+    _ = conn.execute(_INDEX)
 
 
 def cache_key(path: Path, snapshot: LocalSnapshot) -> str:
     if snapshot.inode:
         return f"id:{snapshot.device}:{snapshot.inode}"
     return f"path:{path.resolve()}"
+
+
+def _path_text(path: Path) -> str:
+    """The ``path`` column: made without reading the disk, and with what SQLite cannot store (a
+    name that is not valid Unicode) escaped."""
+    return str(path.absolute()).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _choose(
+    rows: list[tuple[Any, ...]], key: str, path: str, snapshot: LocalSnapshot
+) -> tuple[Any, ...] | None:
+    """The entry for the file among ``rows`` (in ``_COLUMNS`` order), or None.
+
+    That is the one under its own ``key`` when its size and modification time match. Otherwise
+    it is one with that size and time from another device number, with the same file ID or the
+    same path. An entry for the same path but another file ID on the same device is of a file
+    since replaced. Entries whose fingerprints differ cannot tell which the file is: none is used.
+    """
+    state = (snapshot.size, snapshot.mtime_ns)
+    same_state = [row for row in rows if row[:2] == state]
+    others: list[tuple[Any, ...]] = []
+    for row in same_state:
+        row_key, row_path = row[18:20]
+        if row_key == key:
+            return row
+        kind, _, identity = row_key.partition(":")
+        if kind != "id":
+            continue
+        device, _, inode = identity.partition(":")
+        if device != str(snapshot.device) and (
+            (snapshot.inode and inode == str(snapshot.inode)) or row_path == path
+        ):
+            others.append(row)
+    if len({row[2:4] for row in others}) != 1:
+        return None
+    return max(others, key=lambda row: row[4])  # The last one collected.
 
 
 class HashCache:
@@ -162,17 +213,15 @@ class HashCache:
         """The trusted entry for the file as it is now, or None (also when anything fails)."""
         try:
             snapshot = LocalSnapshot.of(path)
+            key, path_text = cache_key(path, snapshot), _path_text(path)
             with closing(self._connect()) as conn:
-                row = conn.execute(
-                    "SELECT size, mtime_ns, hash_algorithm, full_hash, hashed_at_ns,"
-                    " inspection_version, technical, warnings, probe_checks_version, zero_blocks,"
-                    " zero_first_offset, detections, gaps, fragments, continuity,"
-                    " read_checks_version, video_stream_bytes, repeats"
-                    " FROM files WHERE key = ?",
-                    (cache_key(path, snapshot),),
-                ).fetchone()
+                rows = conn.execute(
+                    f"SELECT {_COLUMNS} FROM files WHERE key = ? OR (size = ? AND mtime_ns = ?)",  # noqa: S608 - fixed column names
+                    (key, snapshot.size, snapshot.mtime_ns),
+                ).fetchall()
         except OSError, sqlite3.Error:
             return None
+        row = _choose(rows, key, path_text, snapshot)
         if row is None:
             return None
         (size, mtime_ns, algorithm, full_hash, hashed_at_ns, version, technical, warnings) = row[:8]
@@ -188,8 +237,6 @@ class HashCache:
         current = probe_version == PROBE_CHECKS_VERSION  # The probe checks with the inspection.
         full_read_version, video_bytes, repeats = row[15:18]
         read = full_read_version == READ_CHECKS_VERSION  # The read checks of the last full read.
-        if (size, mtime_ns) != (snapshot.size, snapshot.mtime_ns):
-            return None
         if hashed_at_ns - mtime_ns < RACY_WINDOW_NS:
             return None
         try:
@@ -217,9 +264,21 @@ class HashCache:
                 )
         except ValueError, TypeError:
             return None  # A damaged row is a miss; the next store replaces it.
+        if row[18:20] != (key, path_text):
+            self._move(row[18], key, path_text)
         return CachedFile(
             fingerprint, snapshot, hashed_at_ns, inspection, zeros, timeline, full_read_version
         )
+
+    def _move(self, old_key: str, key: str, path: str) -> None:
+        """Record an entry's present key and path, best effort: the lookup has succeeded anyway.
+
+        A ``key`` another entry holds is left alone. That entry may be of a file on another
+        volume, when two swapped their device numbers, and this one is still found as it is."""
+        with suppress(sqlite3.Error), closing(self._connect()) as conn, conn:
+            _ = conn.execute(
+                "UPDATE OR IGNORE files SET key = ?, path = ? WHERE key = ?", (key, path, old_key)
+            )
 
     def store(self, path: Path, entry: CachedFile) -> None:
         """Remember ``entry`` for the file at ``path``, replacing any earlier one."""
@@ -233,8 +292,9 @@ class HashCache:
                     "INSERT OR REPLACE INTO files (key, size, mtime_ns, hash_algorithm,"
                     " full_hash, hashed_at_ns, inspection_version, technical, warnings,"
                     " probe_checks_version, zero_blocks, zero_first_offset, detections, gaps,"
-                    " fragments, continuity, repeats, read_checks_version, video_stream_bytes)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " fragments, continuity, repeats, read_checks_version, video_stream_bytes,"
+                    " path)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         cache_key(path, entry.snapshot),
                         entry.snapshot.size,
@@ -254,6 +314,7 @@ class HashCache:
                         *_timeline_columns(entry.timeline),
                         READ_CHECKS_VERSION if zeros is not None else entry.full_read_version,
                         None if entry.timeline is None else entry.timeline.video_bytes,
+                        _path_text(path),
                     ),
                 )
         except (OSError, sqlite3.Error) as exc:
