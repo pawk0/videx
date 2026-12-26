@@ -187,6 +187,24 @@ def _until[T](cancelled: Callable[[], bool] | None, values: Iterable[T]) -> Iter
         yield value
 
 
+def _entries_below(folder: Path) -> Iterator[Path]:
+    """Everything in ``folder`` and its subfolders, without entering linked folders or folders
+    that cannot be listed.
+
+    Unlike the paths of ``Path.rglob``, these know from the listing what they are (``Path.info``),
+    so telling files from folders needs no check on disk for each."""
+    folders = [folder]
+    while folders:
+        try:
+            entries = folders.pop().iterdir()
+        except OSError:
+            continue
+        for entry in entries:
+            yield entry
+            if entry.info.is_dir(follow_symlinks=False):
+                folders.append(entry)
+
+
 def select(
     paths: Iterable[Path],
     include_subfolders: bool,
@@ -195,23 +213,38 @@ def select(
     """Explicit files always; folders contribute video files (recursively only if asked), and
     those with one of ``MISNAMED_EXTENSIONS``, so that they are listed with what is wrong.
 
-    This checks every file on disk, so the window runs it off the UI thread. Once ``cancelled``,
-    it stops with only part of the selection."""
+    This lists folders and checks the selected paths on disk, so the window runs it off the UI
+    thread. A file found in a folder is not checked by itself, only a link is: on a network drive
+    each check can take a round trip. Once ``cancelled``, it stops with only part of the
+    selection."""
     wanted = VIDEO_EXTENSIONS | MISNAMED_EXTENSIONS
     seen: set[Path] = set()
+    resolved: dict[Path, Path] = {}  # The folders of the files found, each resolved once.
     out: list[Path] = []
     left_out = missing = 0
     unsearched: list[tuple[Path, int]] = []
+
+    def real_path(found: Path) -> Path:
+        """``found.resolve()`` for a file found in a folder."""
+        if found.info.is_symlink():
+            return found.resolve()
+        folder = found.parent
+        if folder not in resolved:
+            resolved[folder] = folder.resolve()
+        return resolved[folder] / found.name
+
     for path in _until(cancelled, paths):
         candidates: list[Path]
+        key_of = Path.resolve
         if path.is_dir():
-            walker = path.rglob("*") if include_subfolders else path.iterdir()
+            key_of = real_path
+            walker = _entries_below(path) if include_subfolders else path.iterdir()
             files: list[Path] = []
             subfolders = 0
             for entry in _until(cancelled, walker):
-                if entry.is_file():
+                if entry.info.is_file():
                     files.append(entry)
-                elif entry.is_dir():
+                elif entry.info.is_dir():
                     subfolders += 1
             candidates = sorted(p for p in files if p.suffix.lower() in wanted)
             left_out += len(files) - len(candidates)
@@ -223,7 +256,7 @@ def select(
             missing += 1
             continue
         for candidate in _until(cancelled, candidates):
-            key = candidate.resolve()
+            key = key_of(candidate)
             if key not in seen:
                 seen.add(key)
                 out.append(candidate)

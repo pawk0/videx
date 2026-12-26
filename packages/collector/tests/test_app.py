@@ -1412,7 +1412,7 @@ def test_files_are_not_checked_on_the_ui_thread(
         checks.clear()
         return found
 
-    add_files(window, [folder])
+    add_files(window, [folder, folder / "a.mkv"])
     assert checked() >= {"is_dir", "is_file", "resolve", "iterdir"}
 
     monkeypatch.setattr(window, "client", ClosingClient)

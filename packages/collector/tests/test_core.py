@@ -1,4 +1,5 @@
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import blake3
@@ -97,6 +98,82 @@ def test_folders_contribute_misnamed_videos(tmp_path: Path) -> None:
         (tmp_path / name).write_bytes(b"1")
     selection = select([tmp_path], include_subfolders=False)
     assert [p.name for p in selection.files] == ["a.VID", "b.mp4"] and selection.left_out == 1
+
+
+def test_files_in_folders_are_not_checked_one_by_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "sub").mkdir()
+    for name in ("a.mkv", "b.mkv", "notes.txt", "sub/c.mkv", "sub/d.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    checked: list[Path] = []
+
+    def counted(name: str) -> None:
+        original = getattr(Path, name)
+
+        def check(path: Path, *args: object, **kwargs: object) -> object:
+            checked.append(path)
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, name, check)
+
+    for name in ("stat", "lstat", "is_file", "is_dir", "is_symlink", "resolve"):
+        counted(name)
+    flat = select([tmp_path], include_subfolders=False).files
+    assert len(flat) == 2 and set(checked) == {tmp_path}
+    checked.clear()
+    deep = select([tmp_path], include_subfolders=True).files
+    assert len(deep) == 4 and set(checked) == {tmp_path, tmp_path / "sub"}
+
+
+def test_a_file_reached_twice_is_selected_once(tmp_path: Path) -> None:
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    for path in (tmp_path / "a.mkv", sub / "b.mkv"):
+        path.write_bytes(b"1")
+    # Overlapping folders, and files selected by themselves before or after their folder.
+    files = select([sub / "b.mkv", tmp_path, sub, tmp_path / "a.mkv"], True).files
+    assert files == [sub / "b.mkv", tmp_path / "a.mkv"]
+    # The same folder by another path.
+    assert select([tmp_path, sub / ".." / "sub"], True).files == [tmp_path / "a.mkv", sub / "b.mkv"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_links_in_folders(tmp_path: Path) -> None:
+    videos = tmp_path / "videos"
+    outside = tmp_path / "outside"
+    for folder in (videos, outside):
+        folder.mkdir()
+    (videos / "b.mkv").write_bytes(b"1")
+    (outside / "c.mkv").write_bytes(b"1")
+    (videos / "a.mkv").symlink_to(videos / "b.mkv")  # A link to a file selected anyway.
+    (videos / "c.mkv").symlink_to(outside / "c.mkv")
+    (videos / "gone.mkv").symlink_to(tmp_path / "gone.mkv")
+    (videos / "loop").symlink_to(videos, target_is_directory=True)
+    (videos / "linked").symlink_to(outside, target_is_directory=True)
+    for include_subfolders in (False, True):  # Linked folders are not entered.
+        selection = select([videos, outside], include_subfolders)
+        assert selection.files == [videos / "a.mkv", videos / "c.mkv"]
+        assert selection.left_out == 0
+    # A folder selected through a link is, and its files are the same as in the folder itself.
+    assert select([videos / "linked", outside], True).files == [videos / "linked" / "c.mkv"]
+
+
+def test_a_subfolder_that_cannot_be_listed_is_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("closed", "open"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / f"{name}.mkv").write_bytes(b"1")
+    listing = Path.iterdir
+
+    def iterdir(path: Path) -> Iterator[Path]:
+        if path.name == "closed":
+            raise PermissionError("no access")
+        return listing(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    assert select([tmp_path], True).files == [tmp_path / "open" / "open.mkv"]
 
 
 def test_a_cancelled_selection_stops_looking(tmp_path: Path) -> None:
