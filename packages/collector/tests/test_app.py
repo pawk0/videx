@@ -407,12 +407,16 @@ def test_closing_with_unconfirmed_saves_asks_first(
 class RunningWork:
     """Work a window runs, as an unfinished save would, until ``release`` is set."""
 
-    def __init__(self, window: MainWindow, error: Exception | None = None) -> None:
+    def __init__(
+        self, window: MainWindow, error: Exception | None = None, saving: bool = False
+    ) -> None:
         self.release = threading.Event()
         self.error = error
         self.done: list[None] = []
         client = VidexClient("http://127.0.0.1:1/", "k" * 40)
-        window._run(client, self.work, self.done.append, "Stopped")  # pyrefly: ignore[protected-access]
+        window._run(  # pyrefly: ignore[protected-access]
+            client, self.work, self.done.append, "Stopped", saving=saving
+        )
 
     def work(self, _client: VidexClient, _report: tasks.Report) -> None:
         assert self.release.wait(5)
@@ -454,8 +458,8 @@ def test_closing_while_work_runs_keeps_the_window_responsive_until_it_ends(
     assert window.isVisible() and window.running
     running.release.set()
     wait_until(lambda: not window.isVisible())
-    assert not window.running and running.done == []
-    assert len(asked) == 1
+    assert not window.running and len(asked) == 1
+    assert running.done == ([] if error else [None])
 
 
 def test_closing_gives_up_on_work_that_does_not_stop(
@@ -471,7 +475,96 @@ def test_closing_gives_up_on_work_that_does_not_stop(
     assert window.running and len(asked) == 1
     running.release.set()
     wait_until(lambda: not window.running)
-    assert running.done == []
+
+
+def answer_in_turn(monkeypatch: pytest.MonkeyPatch, *answers: bool) -> list[str]:
+    """Answer each question with the next of ``answers``; the texts asked are added to the
+    list returned."""
+    asked: list[str] = []
+    left = iter(answers)
+
+    def answer(*args: object) -> QMessageBox.StandardButton:
+        asked.append(str(args[2]))
+        return QMessageBox.StandardButton.Yes if next(left) else QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    return asked
+
+
+@pytest.mark.parametrize("leave", [True, False])
+def test_closing_asks_when_the_save_in_progress_is_not_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, leave: bool
+) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.show()
+    add_files(window, [tmp_path])
+    sending, release = threading.Event(), threading.Event()
+
+    def unanswered(
+        _client: VidexClient,
+        job: CollectJob,
+        emit: Callable[[object], None],
+        _cancelled: Callable[[], bool],
+    ) -> None:
+        item = CollectedFile(job.paths[0])
+        sending.set()
+        assert release.wait(5)
+        item.move_to("uncertain", "The save is not confirmed; retry it.")
+        emit(Collected(0, item))
+
+    monkeypatch.setattr(main_window, "collect_batch", unanswered)
+    monkeypatch.setattr(window, "client", ClosingClient)
+    asked = answer_in_turn(monkeypatch, True, leave)
+    window.collect()
+    assert sending.wait(5)
+    assert not window.close()
+    window.setWindowState(Qt.WindowState.WindowMinimized)
+    release.set()
+    wait_until(lambda: len(asked) == 2 and not window.stop_timer.isActive())
+    assert "has not confirmed saving 1 file" in asked[1]
+    assert window.isVisible() is not leave
+    if leave:
+        return
+    # The window is usable again, and the file can be retried.
+    assert not window.isMinimized() and window.acceptDrops()
+    assert window.table.isEnabled() and window.collect_button.isEnabled()
+    assert [i.state for i in window.items] == ["uncertain"]
+    assert window.status.text().startswith("Cancelled. ")
+    assert not window.stopping
+    asked = answer_in_turn(monkeypatch, True)
+    assert window.close() and len(asked) == 1  # Closing later asks as usual.
+
+
+@pytest.mark.parametrize("leave", [True, False])
+def test_closing_asks_when_a_save_may_still_be_in_progress_after_the_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, leave: bool
+) -> None:
+    window = make_window(tmp_path)
+    window.show()
+    window.stop_timer.setInterval(20)
+    running = RunningWork(window, saving=True)
+    asked = answer_in_turn(monkeypatch, True, leave)
+    assert not window.close()
+    wait_until(lambda: len(asked) == 2)
+    assert "a save in progress may not be confirmed" in asked[1]
+    assert window.running and window.isVisible() is not leave
+    if not leave:
+        assert window.table.isEnabled() and window.status.text() == "Cancelling…"
+        assert not window.cancel_button.isEnabled() and not window.collect_button.isEnabled()
+    running.release.set()
+    wait_until(lambda: not window.running)
+    assert len(asked) == 2 and window.isVisible() is not leave
+
+
+def test_checking_for_rejected_files_asks_nothing_while_closing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = make_window(tmp_path)
+    window.stopping = True
+    asked = answer_in_turn(monkeypatch)
+    window.confirm_trash(RejectedCheck(errors=["a.mkv: no answer"]))
+    assert asked == [] and window.status.text() == ""
 
 
 def test_closing_at_once_when_the_work_ends_during_the_question(

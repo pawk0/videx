@@ -129,14 +129,15 @@ class MainWindow(QMainWindow):
         self.keys = keys or KeyStore()
         self.batch = Batch()
         self.running = False
+        self.saving = False  # Whether the running work may be saving files to the catalog.
         self.cancel_event = threading.Event()
         # Set once closing was confirmed while work ran. The window then closes when that work
-        # ends, or when the timer does.
+        # ends, or when the timer does, unless a save is left unconfirmed and the user stays.
         self.stopping = False
         self.stop_timer = QTimer(self)
         self.stop_timer.setSingleShot(True)
         self.stop_timer.setInterval(STOP_WAIT_MS)
-        self.stop_timer.timeout.connect(self.close)
+        self.stop_timer.timeout.connect(self._finish_closing)
         self.current_file = ""
         # Selections still to add, each with whether to include subfolders, and what stops the
         # one being looked through; None when none is.
@@ -436,13 +437,43 @@ class MainWindow(QMainWindow):
         """Cancel the running work and close the window once it ends, without blocking the UI
         thread. Until then the window takes no input, so nothing else can start."""
         self.stopping = True
-        self.cancel_event.set()
+        self.cancel()
         self._drop_adding()
-        self.copies.close()
+        self.copies.stop_lookup()
         self.setAcceptDrops(False)
         self.content.setEnabled(False)
         self.status.setText("Stopping…")
         self.stop_timer.start()
+
+    def _finish_closing(self) -> None:
+        """Close now that the work has ended or had its time, asking first when a save is not
+        confirmed. Staying open gives the window back, with the unconfirmed files in its list."""
+        self.stop_timer.stop()
+        if self.running and self.saving:
+            leave = self._confirm(
+                "The work has not stopped yet, so a save in progress may not be confirmed. "
+                "Closing forgets this, so collecting again may be needed. Close anyway?"
+            )
+        else:
+            leave = self._may_forget(self.items, "Closing", "Close")
+        if leave:
+            self.close()
+            return
+        self.stopping = False
+        self.setAcceptDrops(True)
+        self.content.setEnabled(True)
+        self.cancel()  # Says so in the status line while the work is still ending.
+
+    def _work_ended(self) -> None:
+        """Close if that was only waiting for the work; call once its results are applied."""
+        if self.stop_timer.isActive():
+            self._finish_closing()
+
+    def _confirm(self, question: str) -> bool:
+        """Ask a yes-or-no question, which a minimized window would hide."""
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        answer = QMessageBox.question(self, "Videx", question)
+        return answer == QMessageBox.StandardButton.Yes
 
     # ------------------------------------------------------------ selection
 
@@ -532,13 +563,10 @@ class MainWindow(QMainWindow):
         unconfirmed = sum(1 for item in items if item.state == "uncertain")
         if not unconfirmed:
             return True
-        answer = QMessageBox.question(
-            self,
-            "Videx",
+        return self._confirm(
             f"The server has not confirmed saving {counted(unconfirmed, 'file')}. {doing} "
-            f"forgets this, so collecting again may be needed. {verb} anyway?",
+            f"forgets this, so collecting again may be needed. {verb} anyway?"
         )
-        return answer == QMessageBox.StandardButton.Yes
 
     def clear(self) -> None:
         if self.running or not self._may_forget(self.items, "Clearing the list", "Clear"):
@@ -712,8 +740,9 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ background work
 
-    def _busy(self, busy: bool, cancellable: bool = False) -> None:
+    def _busy(self, busy: bool, cancellable: bool = False, saving: bool = False) -> None:
         self.running = busy
+        self.saving = saving
         for widget in (
             self.clear_button,
             self.reread,
@@ -738,9 +767,6 @@ class MainWindow(QMainWindow):
         if busy:
             self.cancel_event.clear()
             self.progress.setValue(0)
-        elif self.stop_timer.isActive():  # Closing waited only for this.
-            self.stop_timer.stop()
-            self.close()
 
     def cancel(self) -> None:
         if self.running:
@@ -760,14 +786,16 @@ class MainWindow(QMainWindow):
         *,
         progress: Callable[[object], None] | None = None,
         cancellable: bool = False,
+        saving: bool = False,
     ) -> None:
         """Run ``work`` off the UI thread with ``client``, closing the client afterwards.
 
         The window is busy until it ends: then ``done`` gets the result, or the status line
         reads ``"{stopped}: {error}"``. Check ``self.cancel_event`` in ``done`` if cancellable.
-        ``done`` is not called when the window is closing, since it may ask or start something.
+        ``self.stopping`` says the window is about to close: ``done`` must not ask or start
+        anything then. ``saving`` says the work may save files to the catalog.
         """
-        self._busy(True, cancellable=cancellable)
+        self._busy(True, cancellable=cancellable, saving=saving)
 
         def run(report: tasks.Report) -> T:
             with client:
@@ -775,12 +803,15 @@ class MainWindow(QMainWindow):
 
         def finished(value: T) -> None:
             self._busy(False)
-            if not self.stopping:
-                done(value)
+            if self.stopping:
+                self.status.setText("Stopped.")  # Unless ``done`` says more.
+            done(value)
+            self._work_ended()
 
         def failed(error: str) -> None:
             self._busy(False)
             self.status.setText(f"{stopped}: {error}")
+            self._work_ended()
 
         tasks.start(run, finished, failed, progress)
 
@@ -877,7 +908,15 @@ class MainWindow(QMainWindow):
                 )
             show(message)
 
-        self._run(client, work, done, "Collection stopped", progress=progress, cancellable=True)
+        self._run(
+            client,
+            work,
+            done,
+            "Collection stopped",
+            progress=progress,
+            cancellable=True,
+            saving=True,
+        )
 
     def _show_progress(self, value: BatchProgress) -> None:
         if value.total <= 0:
@@ -920,7 +959,13 @@ class MainWindow(QMainWindow):
             self.batch.replace(item, result)
             self.refresh_table()
 
-        self._run(client, lambda c, _: retry(c, working, resolutions), finished, "Retry stopped")
+        self._run(
+            client,
+            lambda c, _: retry(c, working, resolutions),
+            finished,
+            "Retry stopped",
+            saving=True,
+        )
 
     # ------------------------------------------------------------ catalog status
 
@@ -991,6 +1036,8 @@ class MainWindow(QMainWindow):
                 return str(exc)
 
         def done(names: list[str] | str) -> None:
+            if self.stopping:
+                return
             self.status.setText("")
             if isinstance(names, str):
                 QMessageBox.warning(self, "Videx", f"Could not load rename history: {names}")
@@ -1056,6 +1103,8 @@ class MainWindow(QMainWindow):
         )
 
     def confirm_trash(self, check: RejectedCheck) -> None:
+        if self.stopping:
+            return
         notes: list[str] = []
         if check.not_rejected:
             notes.append(f"{counted(check.not_rejected, 'file')} not rejected will stay.")
@@ -1102,11 +1151,13 @@ class MainWindow(QMainWindow):
             if result.problems:
                 message += f" Not moved: {first_few(result.problems)}"
             self.status.setText(message)
+            self._work_ended()
 
         def failed(error: str) -> None:
             self._busy(False)
             self.refresh_table()
             self.status.setText(f"Moving stopped: {error}")
+            self._work_ended()
 
         # Moving needs no catalog client; once confirmed, every file is moved.
         self._busy(True)
