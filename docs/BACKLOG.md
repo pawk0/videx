@@ -55,3 +55,20 @@ needed a migration that rebuilds it (see [SCHEMA.md](SCHEMA.md)): `file_detectio
 nullable and with the same checks (each group's two null together, a positive stream size), and
 keeps only `file_detections` as a separate table. It saves a join whenever files are loaded, an
 extra query per batch of files, and the subquery in the `checks` filter.
+
+## Look up each file in the hash cache once per collection
+
+Collecting looks up every file in the hash cache twice, each time checking the file on disk:
+`CollectJob.bytes_to_read` for the whole batch up front, to know how much will be read, and
+`prepare` at the file's turn. With the check at the end of `prepare`, an unchanged file takes
+three, each of which can be a round trip on a network drive. One snapshot could serve the size
+and the lookup, and `prepare` could take both from the planning, which leaves two checks and one
+cache query per file.
+
+- A file's turn can come hours after the planning. When it changed meanwhile, `prepare` must look
+  it up again and carry on, as it does now, not fail it with "The file changed during
+  collection". This needs a test.
+- A file to read still needs a new snapshot just before its inspection.
+- Keep the check at the end of `prepare`.
+- A folder listing cannot replace the planning check: on Windows it lacks the file ID that the
+  cache's key uses, and its size and modification time can be out of date.
