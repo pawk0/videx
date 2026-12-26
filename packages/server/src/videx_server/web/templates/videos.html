@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, more_filters, sort_th, pager, per_page_select, picker, assessment_summary, start_queue_form with context %}
+{% from "macros.html" import assessment_summary, hidden, listing_fields, more_filters, options, pager, picker, sort_th, start_queue_form, video_link with context %}
 {% block title %}Videos{% endblock %}
 {% block content %}
 <h1>{% if clip == without_source %}Clips without a known source{% else %}Videos{% endif %}</h1>
@@ -9,15 +9,13 @@
   <div class="folded">
   <label>Clip: <select name="clip">
     <option value="">Any</option>
-    {% for key, label in clip_filters.items() %}<option value="{{ key }}" {% if key == clip %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    {{ options(clip_filters, clip) }}
   </select></label>
   <label>Files: <select name="files">
     <option value="">Any</option>
-    {% for key, label in file_filters.items() %}<option value="{{ key }}" {% if key == file_filter %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    {{ options(file_filters, file_filter) }}
   </select></label>
-  {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
-  {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
-  {{ per_page_select(listing) }}
+  {{ listing_fields(listing) }}
   </div>
   <button type="submit">Filter</button>
   {% if q or clip or file_filter %}<a href="{{ query_url('/videos', params, q=none, clip=none, files=none) }}">Clear filters</a>{% endif %}
@@ -32,10 +30,10 @@
   <tbody>
   {% for v in page.items %}
     <tr>
-      <td><a href="/videos/{{ v.id }}">v{{ v.id }}</a></td>
+      <td>{{ video_link(v.id) }}</td>
       <td class="main"><a href="/videos/{{ v.id }}">{{ v.name }}</a></td>
       <td data-label="Clip">{{ v.clip_classification | clip_label }}</td>
-      <td data-label="Source">{% if v.source_video_id %}<a href="/videos/{{ v.source_video_id }}">v{{ v.source_video_id }}</a>{% endif %}</td>
+      <td data-label="Source">{% if v.source_video_id %}{{ video_link(v.source_video_id) }}{% endif %}</td>
       <td data-label="Files">{% set n = counts[v.id].values() | sum %}{% if n %}<a href="/files?video={{ v.id }}">{{ n }}</a>{% else %}<span class="muted">0</span>{% endif %}</td>
       <td>{{ assessment_summary(counts[v.id]) }}</td>
       {% if start_queue %}<td data-label="Unreviewed">{{ counts[v.id].get("unreviewed", 0) }}</td>
@@ -56,9 +54,7 @@
     {{ hidden(user) }}
     <label>Name <input name="name" required></label>
     <label>Classification
-      <select name="clip_classification">
-        <option value="unknown">Unknown</option><option value="clip">Clip</option><option value="not_clip">Not a clip</option>
-      </select>
+      <select name="clip_classification">{{ options(CLIP_LABELS) }}</select>
     </label>
     <label>Source video (clips only) {{ picker("source_video_id", "videos") }}</label>
     <label class="full">Notes <textarea name="notes" rows="3"></textarea></label>

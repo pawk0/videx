@@ -3,6 +3,39 @@
 <input type="hidden" name="operation_id" value="{{ new_op() }}">
 {% if revision is not none %}<input type="hidden" name="expected_revision" value="{{ revision }}">{% endif %}
 {%- endmacro %}
+{#- What every form that opens a preview sends: the action, the records it is about (as keyword
+    arguments, such as ``file_id``), and the page to go ``back`` to. -#}
+{% macro preview_fields(user, action, back) -%}
+{{ hidden(user) }}
+<input type="hidden" name="action" value="{{ action }}">
+{% for name, value in kwargs.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+<input type="hidden" name="back" value="{{ back }}">
+{%- endmacro %}
+{#- The options of a select. ``choices`` is a list of values, or a mapping of values to labels;
+    ``text`` is what each option says around its label. -#}
+{% macro options(choices, selected=none, text="%s") -%}
+{% for value in choices %}<option value="{{ value }}"{% if value == selected %} selected{% endif %}>{{ text | format(choices[value] if choices is mapping else value) }}</option>{% endfor %}
+{%- endmacro %}
+{#- ``starts_queue``: a plain click starts the list's review queue at this file; see catalog.js. -#}
+{% macro file_link(f, starts_queue=False) -%}
+<a href="/files/{{ f.id }}"{% if starts_queue %} data-start-queue="{{ f.id }}" hx-boost="false"{% endif %}>#{{ f.id }}</a>{% if f.is_provisional %} {{ provisional_tag() }}{% endif %}
+{%- endmacro %}
+{% macro provisional_tag() -%}
+<span class="tag">provisional</span>
+{%- endmacro %}
+{% macro video_link(id, name="") -%}
+<a href="/videos/{{ id }}">v{{ id }}{% if name %} {{ name }}{% endif %}</a>
+{%- endmacro %}
+{% macro assigned_video(f, name) -%}
+{% if f.video_id %}{{ video_link(f.video_id, name) }}{% else %}<span class="muted">unidentified</span>{% endif %}
+{%- endmacro %}
+{% macro resolution(f, missing="") -%}
+{% set pv = f.technical.primary_video %}{% if pv.width %}{{ pv.width }}×{{ pv.height }}{% else %}{{ missing }}{% endif %}
+{%- endmacro %}
+{#- Links that open each of ``others`` (left) beside the file ``id`` (right). -#}
+{% macro watch_links(others, id) -%}
+{% for other in others %}<a class="small" href="videx-collector://compare?left={{ other }}&amp;right={{ id }}" title="Opens #{{ other }} (left) and #{{ id }} (right) side by side in the Videx Collector on this computer">▶ beside #{{ other }}</a>{% if not loop.last %}<br>{% endif %}{% endfor %}
+{%- endmacro %}
 {#- On a narrow screen, hides the rest of a filter form behind this switch until it is wanted; on
     a wide one the switch is not shown. ``active`` is how many of the hidden filters are set.
     The checkbox has no name, so it is never submitted. -#}
@@ -36,6 +69,11 @@
   <a href="{{ queue.list_url }}">Back to list</a>
 </nav>
 {%- endmacro %}
+{#- What a file's association with an origin says about it. -#}
+{% macro association_fields(label="", notes="") -%}
+<label>Label <input name="label" value="{{ label or '' }}"></label>
+<label class="full">Notes <textarea name="notes" rows="2">{{ notes or "" }}</textarea></label>
+{%- endmacro %}
 {% macro origin_list(file_id, revision, origins, user, editable=True, all_filenames=[]) -%}
 {% if origins %}
 <table class="cards">
@@ -67,18 +105,16 @@
           <form method="post" action="/files/{{ file_id }}/origins/{{ o.origin_id }}/edit" class="grid">
             {{ hidden(user, revision) }}
             <h3 class="full">Label and notes</h3>
-            <label>Label <input name="label" value="{{ o.label or '' }}"></label>
-            <label class="full">Notes <textarea name="notes" rows="2">{{ o.notes or "" }}</textarea></label>
+            {{ association_fields(o.label, o.notes) }}
             <button type="submit">Save details</button>
           </form>
           <form method="post" action="/files/{{ file_id }}/origins/{{ o.origin_id }}/correct" class="grid">
             {{ hidden(user, revision) }}
             <h3 class="full">Correct the locator</h3>
             <p class="full muted">Moves only this association to the corrected kind and value. Other records using the old locator are unaffected. If this file already has the corrected origin, its label and notes are replaced with the values below and the name links are combined.</p>
-            <label>Kind <select name="kind">{% for k in ORIGIN_KINDS %}<option{% if k == o.kind %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></label>
+            <label>Kind <select name="kind">{{ options(ORIGIN_KINDS, o.kind) }}</select></label>
             <label class="full">Value <input name="value" value="{{ o.value }}" required></label>
-            <label>Label <input name="label" value="{{ o.label or '' }}"></label>
-            <label class="full">Notes <textarea name="notes" rows="2">{{ o.notes or "" }}</textarea></label>
+            {{ association_fields(o.label, o.notes) }}
             <button type="submit">Correct origin</button>
           </form>
           <form method="post" action="/files/{{ file_id }}/origins/{{ o.origin_id }}/filenames">
@@ -120,9 +156,12 @@
   {% endif %}
 </nav>
 {%- endmacro %}
-{% macro per_page_select(listing) -%}
+{#- The end of a filter form: keeps the table's sorting, and sets the rows per page. -#}
+{% macro listing_fields(listing) -%}
+{% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
+{% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
 <select name="per_page" aria-label="Rows per page">
-  {% for n in PER_PAGE_CHOICES %}<option value="{{ n }}" {% if n == listing.per_page %}selected{% endif %}>{{ n }} per page</option>{% endfor %}
+  {{ options(PER_PAGE_CHOICES, listing.per_page, "%s per page") }}
 </select>
 {%- endmacro %}
 {% macro picker(name, kind, value="", required=False, multiple=False, placeholder=None, label=None) -%}
@@ -136,5 +175,5 @@
 </span>
 {%- endmacro %}
 {% macro assessment_summary(counts) -%}
-{% for a, n in counts.items() %}<span class="pill a-{{ a }}">{{ n }} {{ a | replace("_", " ") }}</span>{% endfor %}
+{% for a, n in counts.items() %}<span class="pill a-{{ a }}">{{ n }} {{ a | assessment_label }}</span>{% endfor %}
 {%- endmacro %}

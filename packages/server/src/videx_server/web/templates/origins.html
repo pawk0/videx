@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import more_filters, sort_th, pager, per_page_select, assessment_summary with context %}
+{% from "macros.html" import assessment_summary, listing_fields, more_filters, options, pager, sort_th with context %}
 {% block title %}Origins{% endblock %}
 {% block content %}
 <h1>Origins</h1>
@@ -10,16 +10,14 @@
   <div class="folded">
   <select name="kind" aria-label="Kind">
     <option value="">Any kind</option>
-    {% for k in ORIGIN_KINDS %}<option value="{{ k }}" {% if k == kind %}selected{% endif %}>{{ k }}</option>{% endfor %}
+    {{ options(ORIGIN_KINDS, kind) }}
   </select>
   <select name="assessment" aria-label="Files with assessment">
     <option value="">Any files</option>
-    {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == assessment %}selected{% endif %}>Has {{ a | replace("_", " ") }} files</option>{% endfor %}
+    {{ options(ASSESSMENT_LABELS, assessment, "Has %s files") }}
   </select>
   <label class="check"><input type="checkbox" name="warned" value="1"{% if warned %} checked{% endif %}> With a warning</label>
-  {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
-  {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
-  {{ per_page_select(listing) }}
+  {{ listing_fields(listing) }}
   </div>
   <button type="submit">Filter</button>
 </form>

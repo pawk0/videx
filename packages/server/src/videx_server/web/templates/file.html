@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, origin_list, origin_warnings, picker, queue_field, queue_nav with context %}
+{% from "macros.html" import association_fields, hidden, options, origin_list, origin_warnings, picker, preview_fields, provisional_tag, queue_field, queue_nav, resolution, video_link, watch_links with context %}
 {% set pv = file.technical.primary_video %}
 {% block title %}File #{{ file.id }}{% if file.filenames %} {{ file.filenames[0] }}{% endif %}{% endblock %}
 {% block content %}
@@ -8,10 +8,22 @@
 <label>Size <input name="byte_size" value="{{ file.fingerprint.byte_size if file.fingerprint.byte_size is not none else '' }}" inputmode="numeric" required></label>
 <label class="check full"><input type="checkbox" name="confirmed" value="1" required> This describes the same file's bytes</label>
 {%- endmacro %}
+{#- One way to assign this file to the suggested video ``m``. ``outcome`` ends the tooltip;
+    ``reject`` holds files to reject with it, and keyword arguments are further fields to send. -#}
+{% macro assign_button(m, route, label, outcome, reject=[]) -%}
+<form method="post" action="/files/{{ file.id }}/{{ route }}" class="inline">
+  {{ hidden(user, file.revision) }}{{ queue_field(queue) }}
+  <input type="hidden" name="video_id" value="{{ m.id }}">
+  {% for name, value in kwargs.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+  {% for u in reject %}<input type="hidden" name="reject" value="{{ u }}">{% endfor %}
+  <button type="submit" class="small plain" title="Assigns this file to {{ m.ref }}{{ outcome }}">{{ label }}</button>
+</form>
+{%- endmacro %}
+{% set own_page = queue.item_url(file.id) if queue else "/files/" ~ file.id %}
 <h1 class="wrap"><span class="muted">File #{{ file.id }}</span>{% if file.filenames %} {{ file.filenames[0] }}{% endif %}</h1>
 <p>
-  <span class="pill a-{{ file.assessment }}">{{ file.assessment | replace("_", " ") }}</span>{% if file.is_provisional %} <span class="tag">provisional</span>{% endif %}
-  {% if video %}Video: <a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% else %}<span class="muted">Unidentified (no video assigned)</span>{% endif %}
+  <span class="pill a-{{ file.assessment }}">{{ file.assessment | assessment_label }}</span>{% if file.is_provisional %} {{ provisional_tag() }}{% endif %}
+  {% if video %}Video: {{ video_link(video.id, video.name) }}{% else %}<span class="muted">Unidentified (no video assigned)</span>{% endif %}
   · Revision {{ file.revision }}
   · <a href="videx-collector://play?file={{ file.id }}" title="Opens this file in the default video player on this computer, through the Videx Collector">▶ Play</a>
 </p>
@@ -20,7 +32,7 @@
   {% if file.filenames | length > 1 %}<details><summary class="muted">{{ file.filenames | length - 1 }} more name{{ "" if file.filenames | length == 2 else "s" }}</summary>
     <ul>{% for n in file.filenames[1:] %}<li><code class="wrap">{{ n }}</code></li>{% endfor %}</ul></details>
   {% elif not file.filenames %}<span class="muted">No filename recorded.</span>{% endif %}
-  <p class="muted">{{ file.technical.duration_us | duration }}{% if pv.width %} · {{ pv.width }}×{{ pv.height }}{% endif %} · {{ file.fingerprint.byte_size | size }}</p>
+  <p class="muted">{{ file.technical.duration_us | duration }}{% if pv.width %} · {{ resolution(file) }}{% endif %} · {{ file.fingerprint.byte_size | size }}</p>
 </div>
 {% endif %}
 {% if flagged %}<div class="origin-warnings">{{ origin_warnings(flagged) }}</div>{% endif %}
@@ -30,7 +42,7 @@
 {% endif %}
 {% if done %}
 <div class="note">
-  ✓ <a href="/files/{{ done.file.id }}">#{{ done.file.id }}</a> assigned to <a href="/videos/{{ done.video.id }}">v{{ done.video.id }} {{ done.video.name }}</a>{% if done.file.assessment != "unreviewed" %}, {{ done.file.assessment | replace("_", " ") }}{% endif %}
+  ✓ <a href="/files/{{ done.file.id }}">#{{ done.file.id }}</a> assigned to {{ video_link(done.video.id, done.video.name) }}{% if done.file.assessment != "unreviewed" %}, {{ done.file.assessment | assessment_label }}{% endif %}
   <form method="post" action="/videos/{{ done.video.id }}/files/{{ done.file.id }}/unassign" class="inline">
     {{ hidden(user, done.file.revision) }}
     <input type="hidden" name="back" value="{{ queue.item_url(done.file.id) if queue else '/files/' ~ done.file.id }}">
@@ -55,46 +67,24 @@
       <td class="muted">{{ m.extra }}</td>
       <td>{{ m.score }}%</td>
       <td>{{ m.reasons | join(", ") }}</td>
-      <td class="nowrap">{% for other in m.watch %}<a class="small" href="videx-collector://compare?left={{ other }}&amp;right={{ file.id }}" title="Opens #{{ other }} (left) and this file, #{{ file.id }} (right), side by side in the Videx Collector on this computer">▶ beside #{{ other }}</a>{% if not loop.last %}<br>{% endif %}{% else %}<span class="muted">—</span>{% endfor %}</td>
+      <td class="nowrap">{% if m.watch %}{{ watch_links(m.watch, file.id) }}{% else %}<span class="muted">—</span>{% endif %}</td>
       <td>
         {% if m.kind == "video" %}
         <div class="decide">
-        <form method="post" action="/files/{{ file.id }}/assign" class="inline">
-          {{ hidden(user, file.revision) }}{{ queue_field(queue) }}
-          <input type="hidden" name="video_id" value="{{ m.id }}">
-          <button type="submit" class="small plain" title="Assigns this file to {{ m.ref }}, leaving it unreviewed">Assign</button>
-        </form>
+        {{ assign_button(m, "assign", "Assign", ", leaving it unreviewed") }}
         {% for old in m.accepted %}
-        <form method="post" action="/files/{{ file.id }}/assign-replace" class="inline">
-          {{ hidden(user, file.revision) }}{{ queue_field(queue) }}
-          <input type="hidden" name="video_id" value="{{ m.id }}"><input type="hidden" name="old_file_id" value="{{ old }}">
-          <button type="submit" class="small plain" title="Assigns this file to {{ m.ref }}, then previews keeping it and rejecting #{{ old }} before anything else changes">Assign &amp; keep, reject #{{ old }}…</button>
-        </form>
+        {{ assign_button(m, "assign-replace", "Assign & keep, reject #" ~ old ~ "…", ", then previews keeping it and rejecting #" ~ old ~ " before anything else changes", old_file_id=old) }}
         {% endfor %}
         {% if not m.accepted and m.unreviewed %}
-        <form method="post" action="/files/{{ file.id }}/assign-decide" class="inline">
-          {{ hidden(user, file.revision) }}{{ queue_field(queue) }}
-          <input type="hidden" name="video_id" value="{{ m.id }}"><input type="hidden" name="assessment" value="kept">
-          {% for u in m.unreviewed %}<input type="hidden" name="reject" value="{{ u }}">{% endfor %}
-          <button type="submit" class="small plain" title="Assigns this file to {{ m.ref }} as kept and rejects {{ m.ref }}'s unreviewed {{ 'file' if m.unreviewed | length == 1 else 'files' }}">Assign &amp; keep, reject {% if m.unreviewed | length == 1 %}#{{ m.unreviewed[0].split(':')[0] }}{% else %}the others{% endif %}</button>
-        </form>
+        {% set one = m.unreviewed | length == 1 %}
+        {{ assign_button(m, "assign-decide", "Assign & keep, reject " ~ ("#" ~ m.unreviewed[0].split(":")[0] if one else "the others"), " as kept and rejects " ~ m.ref ~ "'s unreviewed " ~ ("file" if one else "files"), reject=m.unreviewed, assessment="kept") }}
         {% endif %}
-        <form method="post" action="/files/{{ file.id }}/assign-decide" class="inline">
-          {{ hidden(user, file.revision) }}{{ queue_field(queue) }}
-          <input type="hidden" name="video_id" value="{{ m.id }}"><input type="hidden" name="assessment" value="kept">
-          <button type="submit" class="small plain" title="Assigns this file to {{ m.ref }} as kept{% if m.accepted or m.unreviewed %}, leaving its other files as they are{% endif %}">Assign &amp; keep</button>
-        </form>
-        <form method="post" action="/files/{{ file.id }}/assign-decide" class="inline">
-          {{ hidden(user, file.revision) }}{{ queue_field(queue) }}
-          <input type="hidden" name="video_id" value="{{ m.id }}"><input type="hidden" name="assessment" value="rejected">
-          <button type="submit" class="small plain" title="Assigns this file to {{ m.ref }} as rejected, leaving its other files as they are">Assign &amp; reject</button>
-        </form>
+        {{ assign_button(m, "assign-decide", "Assign & keep", " as kept" ~ (", leaving its other files as they are" if m.accepted or m.unreviewed else ""), assessment="kept") }}
+        {{ assign_button(m, "assign-decide", "Assign & reject", " as rejected, leaving its other files as they are", assessment="rejected") }}
         </div>
         {% elif not file.is_provisional and not m.conflict %}
         <form method="post" action="/actions/preview" class="inline">
-          {{ hidden(user) }}
-          <input type="hidden" name="action" value="merge_provisional"><input type="hidden" name="file_id" value="{{ m.id }}">
-          <input type="hidden" name="survivor_file_id" value="{{ file.id }}"><input type="hidden" name="back" value="{{ queue.item_url(file.id) if queue else '/files/' ~ file.id }}">
+          {{ preview_fields(user, "merge_provisional", own_page, file_id=m.id, survivor_file_id=file.id) }}
           <label class="check"><input type="checkbox" name="confirmed" value="1" required> Same file</label>
           <button type="submit">Preview merge into #{{ file.id }}</button>
         </form>
@@ -128,9 +118,7 @@
     <form method="post" action="/files/{{ file.id }}/assessment" class="inline">
       {{ hidden(user, file.revision) }}
       {% if queue %}<input type="hidden" name="back" value="{{ queue.item_url(file.id) }}">{% endif %}
-      <select name="assessment">
-        {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == file.assessment %}selected{% endif %}>{{ a }}</option>{% endfor %}
-      </select>
+      <select name="assessment">{{ options(ASSESSMENT_LABELS, file.assessment) }}</select>
       <button type="submit">Set</button>
     </form>
     <p class="muted">Changes only this file.{% if siblings %} Use the actions below for replacements.{% endif %}</p>
@@ -173,7 +161,7 @@
       <dt>Duration</dt><dd>{{ file.technical.duration_us | duration }}</dd>
       <dt>Container</dt><dd>{{ file.technical.container or "—" }}</dd>
       <dt>Codec</dt><dd>{{ pv.video_codec or "—" }}</dd>
-      <dt>Dimensions</dt><dd>{% if pv.width %}{{ pv.width }}×{{ pv.height }}{% else %}—{% endif %}</dd>
+      <dt>Dimensions</dt><dd>{{ resolution(file, missing="—") }}</dd>
       <dt>Scan</dt><dd>{{ pv.scan_type or "unknown" }}</dd>
       <dt>Bitrate</dt><dd>{% if file.technical.bitrate_bps %}{{ "{:,}".format(file.technical.bitrate_bps) }} bit/s{% else %}—{% endif %}</dd>
       <dt>Video stream</dt><dd>{{ file.technical.video_stream_bytes | size }}</dd>
@@ -200,10 +188,9 @@
   <summary>Attach origin</summary>
   <form method="post" action="/files/{{ file.id }}/origins" class="grid">
     {{ hidden(user, file.revision) }}
-    <label>Kind <select name="kind">{% for k in ORIGIN_KINDS %}<option>{{ k }}</option>{% endfor %}</select></label>
+    <label>Kind <select name="kind">{{ options(ORIGIN_KINDS) }}</select></label>
     <label class="full">Value <input name="value" required></label>
-    <label>Label <input name="label"></label>
-    <label class="full">Notes <textarea name="notes" rows="2"></textarea></label>
+    {{ association_fields() }}
     {% if file.filenames %}
     <fieldset class="full"><legend>Names encountered at this origin</legend>
       {% for n in file.filenames %}<label class="check"><input type="checkbox" name="filenames" value="{{ n }}"> {{ n }}</label>{% endfor %}
@@ -216,7 +203,7 @@
 <h2>Parents</h2>
 {% for parent in parents %}
 <div class="parent">
-  <p><a href="/files/{{ parent.id }}">#{{ parent.id }}</a> · {{ parent.assessment }} · {{ (parent.filenames or [""])[0] }}</p>
+  <p><a href="/files/{{ parent.id }}">#{{ parent.id }}</a> · {{ parent.assessment | assessment_label }} · {{ (parent.filenames or [""])[0] }}</p>
   {% if parent.flaws %}<p class="muted">Parent's flaws (context only): {{ parent.flaws }}</p>{% endif %}
   {% if parent.origins %}
   <p class="muted">Parent's origins (belong to the parent):</p>
@@ -227,7 +214,7 @@
 
 {% if children %}
 <h2>Derived files</h2>
-<ul>{% for ch in children %}<li><a href="/files/{{ ch.id }}">#{{ ch.id }}</a> · {{ ch.derivation_type }} · {{ ch.assessment }}</li>{% endfor %}</ul>
+<ul>{% for ch in children %}<li><a href="/files/{{ ch.id }}">#{{ ch.id }}</a> · {{ ch.derivation_type }} · {{ ch.assessment | assessment_label }}</li>{% endfor %}</ul>
 {% endif %}
 
 {% if events %}
@@ -244,12 +231,10 @@
 <div class="actions">
   {% if siblings %}
   <form method="post" action="/actions/preview" class="panel">
-    {{ hidden(user) }}
-    <input type="hidden" name="action" value="replace"><input type="hidden" name="file_id" value="{{ file.id }}">
-    <input type="hidden" name="back" value="/files/{{ file.id }}">
+    {{ preview_fields(user, "replace", "/files/" ~ file.id, file_id=file.id) }}
     <label>Replace with
       <select name="replacement_file_id">
-        {% for sib in siblings %}<option value="{{ sib.id }}">#{{ sib.id }} · {{ sib.assessment }} · {{ sibling_names[sib.id] }}</option>{% endfor %}
+        {% for sib in siblings %}<option value="{{ sib.id }}">#{{ sib.id }} · {{ sib.assessment | assessment_label }} · {{ sibling_names[sib.id] }}</option>{% endfor %}
       </select>
     </label>
     <button type="submit">Preview replacement</button>
@@ -257,26 +242,20 @@
   {% endif %}
   {% if reencoded %}
   <form method="post" action="/actions/preview" class="panel">
-    {{ hidden(user) }}
-    <input type="hidden" name="action" value="keep_encode_supersede_source"><input type="hidden" name="file_id" value="{{ file.id }}">
-    <input type="hidden" name="back" value="/files/{{ file.id }}">
+    {{ preview_fields(user, "keep_encode_supersede_source", "/files/" ~ file.id, file_id=file.id) }}
     <p>Keep this encode and mark its source superseded.</p>
     <button type="submit">Preview</button>
   </form>
   {% endif %}
   {% if file.is_provisional %}
   <form method="post" action="/actions/preview" class="panel">
-    {{ hidden(user) }}
-    <input type="hidden" name="action" value="complete_fingerprint"><input type="hidden" name="file_id" value="{{ file.id }}">
-    <input type="hidden" name="back" value="/files/{{ file.id }}">
+    {{ preview_fields(user, "complete_fingerprint", "/files/" ~ file.id, file_id=file.id) }}
     <p>Complete the fingerprint</p>
     {{ fingerprint_fields() }}
     <button type="submit">Preview</button>
   </form>
   <form method="post" action="/actions/preview" class="panel">
-    {{ hidden(user) }}
-    <input type="hidden" name="action" value="merge_provisional"><input type="hidden" name="file_id" value="{{ file.id }}">
-    <input type="hidden" name="back" value="/files">
+    {{ preview_fields(user, "merge_provisional", "/files", file_id=file.id) }}
     <p>Merge this provisional record into a complete record.</p>
     <label>Surviving file {{ picker("survivor_file_id", "files", required=True) }}</label>
     <label class="check"><input type="checkbox" name="confirmed" value="1" required> Both records describe the same file</label>
@@ -293,7 +272,7 @@
     <label>Video {{ picker("video_id", "videos", ("v%d %s" % (video.id, video.name)) if video else "") }}</label>
     <label>Derivation
       <select name="derivation_type"><option value="">none</option>
-        {% for d in DERIVATION_TYPES %}<option value="{{ d }}" {% if d == file.derivation_type %}selected{% endif %}>{{ d }}</option>{% endfor %}
+        {{ options(DERIVATION_TYPES, file.derivation_type) }}
       </select>
     </label>
     {% set parent_value %}{% for pid in file.parent_file_ids %}#{{ pid }}{% if not loop.last %}, {% endif %}{% endfor %}{% endset %}
@@ -305,7 +284,7 @@
     <label>Width <input name="width" value="{{ pv.width or '' }}"></label>
     <label>Height <input name="height" value="{{ pv.height or '' }}"></label>
     <label>Scan <select name="scan_type"><option value="">unknown</option>
-      {% for st in ["progressive", "interlaced"] %}<option {% if st == pv.scan_type %}selected{% endif %}>{{ st }}</option>{% endfor %}</select></label>
+      {{ options(["progressive", "interlaced"], pv.scan_type) }}</select></label>
     {% if file.is_provisional %}
     <input type="hidden" name="provisional" value="1">
     <label class="full">Partial hash <input name="full_hash" value="{{ file.fingerprint.full_hash or '' }}"></label>
@@ -322,9 +301,7 @@
 <details class="panel">
   <summary>Correct fingerprint</summary>
   <form method="post" action="/actions/preview" class="grid">
-    {{ hidden(user) }}
-    <input type="hidden" name="action" value="correct_fingerprint"><input type="hidden" name="file_id" value="{{ file.id }}">
-    <input type="hidden" name="back" value="/files/{{ file.id }}">
+    {{ preview_fields(user, "correct_fingerprint", "/files/" ~ file.id, file_id=file.id) }}
     <p class="muted full">Fixes a mistake in a fingerprint entered by hand. You review the change before it is applied.</p>
     {{ fingerprint_fields() }}
     <button type="submit">Preview</button>

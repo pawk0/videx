@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, issue_list, more_filters, sort_th, pager, per_page_select, picker, start_queue_form with context %}
+{% from "macros.html" import assigned_video, file_link, hidden, issue_list, listing_fields, more_filters, options, pager, picker, resolution, sort_th, start_queue_form, video_link with context %}
 {% block title %}{{ title or "All files" }}{% endblock %}
 {% block content %}
-<h1>{% if filters.video is number %}{{ title ~ " files" if title else "Files" }} of {% if video %}<a href="/videos/{{ video.id }}">v{{ video.id }} {{ video.name }}</a>{% else %}v{{ filters.video }}{% endif %}{% else %}{{ title or "All files" }}{% endif %}</h1>
+<h1>{% if filters.video is number %}{{ title ~ " files" if title else "Files" }} of {% if video %}{{ video_link(video.id, video.name) }}{% else %}v{{ filters.video }}{% endif %}{% else %}{{ title or "All files" }}{% endif %}</h1>
 <form method="get" action="/files" class="filters">
   <input type="search" name="q" value="{{ filters.text or '' }}" placeholder="Search filenames" aria-label="Search filenames">
   {{ more_filters([filters.video, filters.assessment, fingerprint, filters.issue, filters.checks] | select | list | length) }}
@@ -10,31 +10,26 @@
   <label>Video: <select name="video">
     <option value="">Any</option>
     {% if filters.video is number %}<option value="{{ filters.video }}" selected>v{{ filters.video }}{% if video %} {{ video.name }}{% endif %}</option>{% endif %}
-    <option value="assigned" {% if filters.video == "assigned" %}selected{% endif %}>Assigned to a video</option>
-    <option value="unidentified" {% if filters.video == "unidentified" %}selected{% endif %}>Unidentified</option>
+    {{ options({"assigned": "Assigned to a video", "unidentified": "Unidentified"}, filters.video) }}
   </select></label>
   <label>Assessment: <select name="assessment">
     <option value="">Any</option>
-    {% for a in ASSESSMENTS %}<option value="{{ a }}" {% if a == filters.assessment %}selected{% endif %}>{{ a | replace("_", " ") }}</option>{% endfor %}
+    {{ options(ASSESSMENT_LABELS, filters.assessment) }}
   </select></label>
   <label>Fingerprint: <select name="fingerprint">
     <option value="">Any</option>
-    <option value="complete" {% if fingerprint == "complete" %}selected{% endif %}>Complete</option>
-    <option value="provisional" {% if fingerprint == "provisional" %}selected{% endif %}>Provisional</option>
+    {{ options({"complete": "Complete", "provisional": "Provisional"}, fingerprint) }}
   </select></label>
   <label>Issue: <select name="issue">
     <option value="">Any</option>
-    <option value="any" {% if filters.issue == "any" %}selected{% endif %}>Has detected issues</option>
-    <option value="none" {% if filters.issue == "none" %}selected{% endif %}>No detected issue</option>
-    {% for code in DETECTION_CODES %}<option value="{{ code }}" {% if code == filters.issue %}selected{% endif %}>{{ DETECTION_LABELS[code] }}</option>{% endfor %}
+    {{ options({"any": "Has detected issues", "none": "No detected issue"}, filters.issue) }}
+    {{ options(DETECTION_LABELS, filters.issue) }}
   </select></label>
   <label>Checks: <select name="checks">
     <option value="">Any</option>
-    {% for key, label in checks_filters.items() %}<option value="{{ key }}" {% if key == filters.checks %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    {{ options(checks_filters, filters.checks) }}
   </select></label>
-  {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
-  {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
-  {{ per_page_select(listing) }}
+  {{ listing_fields(listing) }}
   </div>
   <button type="submit">Filter</button>
   {% if filter_params.values() | select | list %}<a href="{{ query_url('/files', params, q=none, video=none, assessment=none, fingerprint=none, issue=none, checks=none) }}">Clear filters</a>{% endif %}
@@ -50,7 +45,7 @@
   <legend data-selected-count>Select files to change them together.</legend>
   <span class="inline">{{ picker("video_id", "videos", label="Video to assign") }} <button type="submit" name="bulk_action" value="assign">Assign to video</button></span>
   <span class="inline"><input name="name" placeholder="New video name" aria-label="New video name"> <button type="submit" name="bulk_action" value="assign_new">Create video and assign</button></span>
-  <span class="inline"><select name="assessment" aria-label="Assessment">{% for a in ASSESSMENTS %}<option value="{{ a }}">{{ a }}</option>{% endfor %}</select> <button type="submit" name="bulk_action" value="assess">Set assessment</button></span>
+  <span class="inline"><select name="assessment" aria-label="Assessment">{{ options(ASSESSMENT_LABELS) }}</select> <button type="submit" name="bulk_action" value="assess">Set assessment</button></span>
 </fieldset>
 <table class="cards">
   <thead><tr><th class="select"><label><input type="checkbox" data-select-all aria-label="Select all files on this page"><span class="narrow-only">All</span></label></th>{{ sort_th("/files", params, listing, "id", "File") }}{{ sort_th("/files", params, listing, "filename", "Filename") }}{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}{{ sort_th("/files", params, listing, "codec", "Codec") }}{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}<th>Flaws</th>{% if filters.assessment == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
@@ -58,13 +53,13 @@
   {% for f in page.items %}
   <tr class="a-{{ f.assessment }}">
     <td class="select"><input type="checkbox" name="file" value="{{ f.id }}:{{ f.revision }}" aria-label="Select file #{{ f.id }}"></td>
-    <td><a href="/files/{{ f.id }}"{% if start_queue %} data-start-queue="{{ f.id }}" hx-boost="false"{% endif %}>#{{ f.id }}</a>{% if f.is_provisional %} <span class="tag">provisional</span>{% endif %}</td>
+    <td>{{ file_link(f, starts_queue=start_queue) }}</td>
     <td class="wrap main">{{ names[f.id] }}</td>
-    <td>{% if f.video_id %}<a href="/videos/{{ f.video_id }}">v{{ f.video_id }} {{ video_names[f.video_id] }}</a>{% else %}<span class="muted">unidentified</span>{% endif %}</td>
-    <td>{{ f.assessment | replace("_", " ") }}</td>
-    <td>{% if f.technical.primary_video.width %}{{ f.technical.primary_video.width }}×{{ f.technical.primary_video.height }}{% endif %}</td>
+    <td>{{ assigned_video(f, video_names[f.video_id]) }}</td>
+    <td>{{ f.assessment | assessment_label }}</td>
+    <td>{{ resolution(f) }}</td>
     <td>{{ f.technical.primary_video.video_codec or "" }}</td>
-    <td>{% if f.technical.duration_us is not none %}{{ f.technical.duration_us | short_duration }}{% endif %}</td>
+    <td>{{ f.technical.duration_us | short_duration }}</td>
     <td class="nowrap">{{ f.fingerprint.byte_size | short_size }}</td>
     <td class="wrap" data-label="Flaws">{{ f.flaws or "" }}{{ issue_list(f) }}</td>
     {% if filters.assessment == "needs_upgrade" %}<td data-label="Known sources">{% for pid in parents[f.id] %}<a href="/files/{{ pid }}">#{{ pid }}</a> {% endfor %}</td>{% endif %}
@@ -81,12 +76,12 @@
   <form method="post" action="/files" class="grid">
     {{ hidden(user) }}
     <label class="full">Filenames (one per line) <textarea name="filenames" rows="2"></textarea></label>
-    <label>Origin kind <select name="origin_kind">{% for k in ORIGIN_KINDS %}<option>{{ k }}</option>{% endfor %}</select></label>
+    <label>Origin kind <select name="origin_kind">{{ options(ORIGIN_KINDS) }}</select></label>
     <label class="full">Origin value <input name="origin_value"></label>
     <label class="full">BLAKE3 hash <input name="full_hash" pattern="[0-9a-f]{64}" placeholder="64 lowercase hex characters"></label>
     <label>Size in bytes <input name="byte_size" inputmode="numeric"></label>
     <label>Video {{ picker("video_id", "videos") }}</label>
-    <label>Assessment <select name="assessment">{% for a in ASSESSMENTS %}<option>{{ a }}</option>{% endfor %}</select></label>
+    <label>Assessment <select name="assessment">{{ options(ASSESSMENT_LABELS) }}</select></label>
     <label class="full">Notes <textarea name="notes" rows="2"></textarea></label>
     <label class="full">Flaws <textarea name="flaws" rows="2"></textarea></label>
     <button type="submit">Save file</button>

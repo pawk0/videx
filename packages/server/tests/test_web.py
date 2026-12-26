@@ -154,6 +154,22 @@ def test_catalog_pages_render(client: TestClient, api: Api, services: Services) 
     assert "watermark" in client.get("/files?assessment=needs_upgrade").text
 
 
+def test_values_are_worded_the_same_on_every_page(client: TestClient, api: Api) -> None:
+    video = api.mutate("POST", "/videos", name="V", clip_classification="not_clip")["video_id"]
+    add = {"filenames": ["a.mkv"], "assessment": "needs_upgrade"}
+    assigned = api.mutate("POST", "/files", video_id=video, **add)["file_id"]
+    api.mutate("POST", "/files", **add)  # Unidentified, so the overview lists it.
+    sign_in(client)
+    for path in ("/", "/files", f"/files/{assigned}", f"/videos/{video}"):
+        page = client.get(path).text
+        assert "needs upgrade" in page, path
+        assert not re.search(r">\s*needs_upgrade\s*<", page), path
+    for path in ("/videos", f"/videos/{video}"):
+        page = client.get(path).text
+        assert "Not a clip" in page, path
+        assert not re.search(r">\s*not_clip\s*<", page), path
+
+
 def test_action_preview_and_confirm(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="V")["video_id"]
     source = api.mutate("POST", "/files", filenames=["s"], video_id=video)["file_id"]

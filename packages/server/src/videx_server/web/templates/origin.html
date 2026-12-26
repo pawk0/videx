@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden, sort_th with context %}
+{% from "macros.html" import assigned_video, file_link, hidden, sort_th with context %}
 {% block title %}Origin {{ origin.kind }}{% endblock %}
 {% block content %}
 <h1><span class="muted">{{ origin.kind }}</span> <span class="wrap">{{ origin.value }}</span></h1>
@@ -25,10 +25,10 @@
   <tbody>
   {% for u in uses %}
   <tr class="a-{{ u.file.assessment }}">
-    <td><a href="/files/{{ u.file.id }}">#{{ u.file.id }}</a>{% if u.file.is_provisional %} <span class="tag">provisional</span>{% endif %}</td>
+    <td>{{ file_link(u.file) }}</td>
     <td class="wrap main">{{ u.filename }}</td>
-    <td>{% if u.file.video_id %}<a href="/videos/{{ u.file.video_id }}">v{{ u.file.video_id }} {{ u.video_name }}</a>{% else %}<span class="muted">unidentified</span>{% endif %}</td>
-    <td>{{ u.file.assessment }}{% if u.file.flaws %}<div class="muted small">Flaws: {{ u.file.flaws }}</div>{% endif %}</td>
+    <td>{{ assigned_video(u.file, u.video_name) }}</td>
+    <td>{{ u.file.assessment | assessment_label }}{% if u.file.flaws %}<div class="muted small">Flaws: {{ u.file.flaws }}</div>{% endif %}</td>
     <td data-label="Label">{{ u.label or "" }}</td>
     <td class="wrap" data-label="Names here">{{ u.names_here | join(", ") }}</td>
     <td class="wrap" data-label="Notes">{{ u.notes or "" }}</td>
