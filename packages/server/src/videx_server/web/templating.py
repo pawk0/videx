@@ -15,13 +15,11 @@ from fastapi.templating import Jinja2Templates
 
 from videx_contracts.common import (
     ASSESSMENTS,
-    CLIP_CLASSIFICATIONS,
     DERIVATION_TYPES,
     ORIGIN_KINDS,
     format_timestamp,
 )
 from videx_contracts.detections import (
-    DETECTION_CODES,
     DETECTION_LABELS,
     Detection,
     describe,
@@ -111,8 +109,13 @@ def issue_sentence(detection: Detection) -> str:
     return describe(detection.code, detection.details)
 
 
-# Clip classifications as the New video form words them.
+# Assessments and clip classifications as every page words them.
+ASSESSMENT_LABELS = {a: a.replace("_", " ") for a in ASSESSMENTS}
 CLIP_LABELS = {"unknown": "Unknown", "clip": "Clip", "not_clip": "Not a clip"}
+
+
+def _assessment_label(assessment: str) -> str:
+    return ASSESSMENT_LABELS.get(assessment, assessment)
 
 
 def _clip_label(classification: str) -> str:
@@ -130,15 +133,15 @@ _filters.update(
     pretty=_pretty,
     issue=issue_sentence,
     display_order=display_order,
+    assessment_label=_assessment_label,
     clip_label=_clip_label,
 )
 
 _globals = cast(dict[str, object], templates.env.globals)
 _globals.update(
-    ASSESSMENTS=ASSESSMENTS,
-    DETECTION_CODES=DETECTION_CODES,
+    ASSESSMENT_LABELS=ASSESSMENT_LABELS,
     DETECTION_LABELS=DETECTION_LABELS,
-    CLIP_CLASSIFICATIONS=CLIP_CLASSIFICATIONS,
+    CLIP_LABELS=CLIP_LABELS,
     DERIVATION_TYPES=DERIVATION_TYPES,
     ORIGIN_KINDS=ORIGIN_KINDS,
     PER_PAGE_CHOICES=browse.PER_PAGE_CHOICES,

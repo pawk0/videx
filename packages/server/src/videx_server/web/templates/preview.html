@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import hidden with context %}
+{% from "macros.html" import hidden, video_link with context %}
 {% set proposal = preview.proposal %}
 {% block title %}Review {{ preview.action }}{% endblock %}
 {% block content %}
@@ -16,7 +16,7 @@
 <h2>Status changes</h2>
 <div class="scroll"><table>
   <thead><tr><th>File</th><th>Before</th><th>After</th><th>Why</th></tr></thead>
-  <tbody>{% for ch in proposal.status_changes %}<tr><td><a href="/files/{{ ch.file_id }}">#{{ ch.file_id }}</a></td><td>{{ ch.before }}</td><td><strong>{{ ch.after }}</strong></td><td>{{ ch.reason }}</td></tr>{% endfor %}</tbody>
+  <tbody>{% for ch in proposal.status_changes %}<tr><td><a href="/files/{{ ch.file_id }}">#{{ ch.file_id }}</a></td><td>{{ ch.before | assessment_label }}</td><td><strong>{{ ch.after | assessment_label }}</strong></td><td>{{ ch.reason }}</td></tr>{% endfor %}</tbody>
 </table></div>
 {% if proposal.direct_parent_rule %}<p class="muted">Direct-source rule: {{ proposal.direct_parent_rule.reason }}.</p>{% endif %}
 {% endif %}
@@ -40,13 +40,13 @@
 
 {% if preview.action == "merge_video" %}
 {% set dup = proposal.before.duplicate %}{% set sur = proposal.before.survivor %}{% set res = proposal.result %}
-<p>Merge <a href="/videos/{{ dup.id }}">v{{ dup.id }} {{ dup.name }}</a> into <a href="/videos/{{ sur.id }}">v{{ sur.id }} {{ sur.name }}</a>. v{{ dup.id }} is removed and its number is never reused.</p>
+<p>Merge {{ video_link(dup.id, dup.name) }} into {{ video_link(sur.id, sur.name) }}. v{{ dup.id }} is removed and its number is never reused.</p>
 <h2>Survivor after merge</h2>
 <div class="scroll"><table>
   <thead><tr><th></th><th>Survivor now</th><th>Duplicate</th><th>Result</th></tr></thead>
   <tbody>
     <tr><td>Name</td><td>{{ sur.name }}</td><td>{{ dup.name }}</td><td><strong>{{ res.name }}</strong></td></tr>
-    <tr><td>Clip</td><td>{{ sur.clip_classification }}</td><td>{{ dup.clip_classification }}</td><td><strong>{{ res.clip_classification }}</strong></td></tr>
+    <tr><td>Clip</td><td>{{ sur.clip_classification | clip_label }}</td><td>{{ dup.clip_classification | clip_label }}</td><td><strong>{{ res.clip_classification | clip_label }}</strong></td></tr>
     <tr><td>Source</td><td>{{ "v%s" % sur.source_video_id if sur.source_video_id else "—" }}</td><td>{{ "v%s" % dup.source_video_id if dup.source_video_id else "—" }}</td><td><strong>{{ "v%s" % res.source_video_id if res.source_video_id else "—" }}</strong></td></tr>
     <tr><td>Components</td><td>{{ sur.components | map(attribute="component_video_id") | map("string") | join(", ") or "—" }}</td><td>{{ dup.components | map(attribute="component_video_id") | map("string") | join(", ") or "—" }}</td><td><strong>{{ res.components | map(attribute="component_video_id") | map("string") | join(", ") or "—" }}</strong></td></tr>
     <tr><td>Notes</td><td class="wrap">{{ sur.notes or "—" }}</td><td class="wrap">{{ dup.notes or "—" }}</td><td class="wrap"><strong>{{ res.notes or "—" }}</strong></td></tr>
@@ -55,8 +55,8 @@
 <h2>References moved to v{{ sur.id }}</h2>
 <ul>
   <li>Files: {% for f in proposal.moved_file_ids %}<a href="/files/{{ f }}">#{{ f }}</a>{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</li>
-  <li>Clips using it as source: {% for v in proposal.redirected_clip_ids %}<a href="/videos/{{ v }}">v{{ v }}</a>{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</li>
-  <li>Component entries: {% for c in proposal.redirected_components %}<a href="/videos/{{ c.video_id }}">v{{ c.video_id }}</a> position {{ c.position }}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</li>
+  <li>Clips using it as source: {% for v in proposal.redirected_clip_ids %}{{ video_link(v) }}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</li>
+  <li>Component entries: {% for c in proposal.redirected_components %}{{ video_link(c.video_id) }} position {{ c.position }}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</li>
 </ul>
 {% endif %}
 
