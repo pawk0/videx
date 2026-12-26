@@ -1,11 +1,13 @@
 {% extends "base.html" %}
-{% from "macros.html" import sort_th, pager, per_page_select, assessment_summary with context %}
+{% from "macros.html" import more_filters, sort_th, pager, per_page_select, assessment_summary with context %}
 {% block title %}Origins{% endblock %}
 {% block content %}
 <h1>Origins</h1>
 <p class="muted">Where files came from. Search a link, magnet, site name, or label to see whether a release was already checked, and what was decided about it.</p>
 <form method="get" action="/origins" class="filters">
   <input type="search" name="q" value="{{ q or '' }}" placeholder="Search links, names, labels, warnings" aria-label="Search origins">
+  {{ more_filters([kind, assessment, warned] | select | list | length) }}
+  <div class="folded">
   <select name="kind" aria-label="Kind">
     <option value="">Any kind</option>
     {% for k in ORIGIN_KINDS %}<option value="{{ k }}" {% if k == kind %}selected{% endif %}>{{ k }}</option>{% endfor %}
@@ -18,21 +20,22 @@
   {% if listing.sort != "id" %}<input type="hidden" name="sort" value="{{ listing.sort }}">{% endif %}
   {% if listing.descending %}<input type="hidden" name="dir" value="desc">{% endif %}
   {{ per_page_select(listing) }}
+  </div>
   <button type="submit">Filter</button>
 </form>
 {{ pager("/origins", params, page, "origins") }}
 
-<table>
+<table class="cards">
   <thead><tr>{{ sort_th("/origins", params, listing, "kind", "Kind") }}{{ sort_th("/origins", params, listing, "value", "Origin") }}{{ sort_th("/origins", params, listing, "labels", "Labels") }}{{ sort_th("/origins", params, listing, "files", "Files") }}<th>Assessments</th>{{ sort_th("/origins", params, listing, "added", "Last added") }}</tr></thead>
   <tbody>
   {% for o in page.items %}
   <tr>
     <td>{{ o.kind }}</td>
-    <td class="wrap"><a href="/origins/{{ o.id }}">{{ o.value }}</a>{% if o.warning %}<div class="warn small">⚠ {{ o.warning }}</div>{% endif %}</td>
-    <td class="wrap">{{ o.labels | join(", ") }}</td>
-    <td>{{ o.file_count }}</td>
+    <td class="wrap main"><a href="/origins/{{ o.id }}">{{ o.value }}</a>{% if o.warning %}<div class="warn small">⚠ {{ o.warning }}</div>{% endif %}</td>
+    <td class="wrap" data-label="Labels">{{ o.labels | join(", ") }}</td>
+    <td data-label="Files">{{ o.file_count }}</td>
     <td>{{ assessment_summary(o.assessments) }}</td>
-    <td class="nowrap">{% if o.last_added %}{{ o.last_added | ts }}{% endif %}</td>
+    <td class="nowrap" data-label="Last added">{% if o.last_added %}{{ o.last_added | ts }}{% endif %}</td>
   </tr>
   {% else %}<tr><td colspan="6" class="muted">No origins match.</td></tr>{% endfor %}
   </tbody>

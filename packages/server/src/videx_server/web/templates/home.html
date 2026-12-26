@@ -25,13 +25,13 @@
 
 <h2>Recently added unidentified files</h2>
 {% if recent %}
-<table>
+<table class="cards">
   <thead><tr><th>File</th><th>Filename</th><th>Assessment</th><th>Resolution</th><th>Size</th></tr></thead>
   <tbody>
   {% for f in recent %}
   <tr class="a-{{ f.assessment }}">
     <td><a href="/files/{{ f.id }}">#{{ f.id }}</a>{% if f.is_provisional %} <span class="tag">provisional</span>{% endif %}</td>
-    <td class="wrap"><a href="/files/{{ f.id }}#identify">{{ names[f.id] or "—" }}</a></td>
+    <td class="wrap main"><a href="/files/{{ f.id }}#identify">{{ names[f.id] or "—" }}</a></td>
     <td>{{ f.assessment }}</td>
     <td>{% if f.technical.primary_video.width %}{{ f.technical.primary_video.width }}×{{ f.technical.primary_video.height }}{% endif %}</td>
     <td class="nowrap">{{ f.fingerprint.byte_size | short_size }}</td>

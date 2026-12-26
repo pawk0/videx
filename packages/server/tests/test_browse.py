@@ -198,7 +198,9 @@ def test_lists_clear_filters_and_show_readable_values(client: TestClient, api: A
 
     videos = client.get("/videos?clip=not_clip&files=any&sort=name").text
     assert '<a href="/videos?sort=name">Clear filters</a>' in videos
-    assert "<td>Not a clip</td>" in videos
+    assert '<td data-label="Clip">Not a clip</td>' in videos
+    assert "More filters (2 set)" in videos  # On narrow screens the filters are folded away.
+    assert ">More filters</label>" in client.get("/videos?q=anything").text
     assert "Clear filters" not in client.get("/videos?sort=name").text
 
     files = client.get(f"/files?video={video}&issue=none&dir=desc&per_page=25").text
