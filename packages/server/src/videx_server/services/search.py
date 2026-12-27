@@ -104,7 +104,7 @@ def _files(session: Session, text: str, number: int | None, limit: int) -> Group
     ids = [f.id for f in shown]
     # A file can have many names: show the one that matches, where one does.
     matching = select(FileFilename.file_id, func.min(FileFilename.filename)).where(
-        FileFilename.file_id.in_(ids), FileFilename.filename.contains(text, autoescape=True)
+        FileFilename.file_id.in_(ids), q.filename_contains(text)
     )
     names = {
         **q.first_filenames(session, ids),

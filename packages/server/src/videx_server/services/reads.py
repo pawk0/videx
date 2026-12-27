@@ -134,7 +134,7 @@ def filter_files[*Ts](
         stmt = stmt.where(
             exists().where(
                 FileFilename.file_id == File.id,
-                FileFilename.filename.contains(text, autoescape=True),
+                q.filename_contains(text),
             )
         )
     if video_id is not None:

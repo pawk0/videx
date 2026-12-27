@@ -109,7 +109,7 @@ def files(session: Session, text: str) -> list[Choice]:
         .where(
             exists().where(
                 FileFilename.file_id == File.id,
-                FileFilename.filename.contains(text, autoescape=True),
+                q.filename_contains(text),
             )
         )
         .order_by(File.id.desc())
