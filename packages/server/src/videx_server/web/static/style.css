@@ -75,7 +75,7 @@ button.plain:hover, a.button.plain:hover { border-color: var(--muted); }
 .grid label { display: flex; flex-direction: column; gap: .2rem; }
 .grid .full { grid-column: 1 / -1; }
 label.check { display: flex; flex-direction: row; gap: .4rem; align-items: center; }
-.panel, .tile, .picks ul, .picks p { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.panel, .tile, .picks > * { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
 .panel { padding: .7rem 1rem; margin: .8rem 0; }
 .queue, .start-queue { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: baseline; }
 .note, .origin-warnings { margin: .8rem 0; padding: .5rem 1rem; border-left: 3px solid var(--accent); background: var(--panel); }
@@ -127,11 +127,22 @@ th a.sort:hover, th a.sort.active { color: var(--fg); text-decoration: underline
 .grid .picker, .grid .picker input, .assign-by-hand .picker input { width: 100%; }
 .picks { position: absolute; z-index: 10; left: 0; top: 100%; min-width: 100%; width: max-content; max-width: min(36rem, 90vw); }
 .picks:empty { display: none; }
-.picks ul, .picks p { margin: 2px 0 0; padding: .25rem; list-style: none; box-shadow: 0 4px 14px rgb(0 0 0 / .15); }
-.picks p { padding: .4rem .6rem; }
-.picks button { display: block; width: 100%; text-align: left; background: none; color: var(--fg); padding: .3rem .5rem; border-radius: 4px; overflow-wrap: anywhere; }
-.picks button:hover, .picks button:focus { background: color-mix(in srgb, var(--accent) 14%, transparent); outline: none; }
-.picks button .muted { font-size: .85rem; }
+.picks > * { margin: 2px 0 0; padding: .25rem; list-style: none; box-shadow: 0 4px 14px rgb(0 0 0 / .15); }
+.picks > p { padding: .4rem .6rem; }
+.picks :is(a, button) { display: block; width: 100%; text-align: left; text-decoration: none; background: none; color: var(--fg); padding: .3rem .5rem; border-radius: 4px; overflow-wrap: anywhere; }
+.picks :is(a, button):is(:hover, :focus) { background: color-mix(in srgb, var(--accent) 14%, transparent); outline: none; }
+.picks :is(a, button) .muted { font-size: .85rem; }
+/* The search box, and what it finds: in a box under it, or on a page of its own. */
+.site-search input { width: 18rem; }
+.site-search .picks { left: auto; right: 0; }
+.site-search .picks > div { max-height: 75vh; overflow-y: auto; }
+.hits ul { list-style: none; margin: 0; padding: 0; }
+.hits li a { text-decoration: none; overflow-wrap: anywhere; }
+main .hits .hit { text-decoration: underline; }
+main .hits li { padding: .3rem 0; border-bottom: 1px solid var(--line); }
+main .hits .more { display: inline-block; margin-top: .5rem; }
+.picks .hits h2 { margin: .4rem .5rem .1rem; font-size: .8rem; color: var(--muted); }
+.picks .hits .more { color: var(--accent); font-size: .85rem; }
 fieldset.bulk { display: flex; flex-wrap: wrap; gap: .5rem 1.2rem; align-items: center; background: var(--panel); }
 fieldset.bulk legend { font-size: .9rem; color: var(--muted); padding: 0 .3rem; }
 .inline { display: inline-flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
@@ -190,6 +201,7 @@ th.select, td.select { width: 1.5rem; padding-right: 0; }
 
   header.top { gap: 0 1rem; padding: .3rem .75rem; justify-content: space-between; }
   header.top nav { order: 1; flex: 1 0 100%; justify-content: space-between; }
+  .site-search { order: 2; flex: 1 0 100%; margin: .2rem 0 .3rem; }
 
   .tiles { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: .6rem; }
   .tile { padding: .6rem .75rem; }
@@ -244,7 +256,7 @@ th.select, td.select { width: 1.5rem; padding-right: 0; }
   .assign-by-hand label > input, .assign-by-hand .picker { flex: none; }
   .picker input { width: 100%; }
   .picks { width: 100%; max-width: 100%; }
-  .picks button { padding: .55rem .6rem; }
+  .picks :is(a, button) { padding: .55rem .6rem; }
 
   .scroll th, .scroll td { padding-inline: .3rem; }
 
