@@ -4,13 +4,15 @@ duplicate copies."""
 import threading
 import webbrowser
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import override
 
 from pydantic import ValidationError
 from PySide6.QtCore import (
+    QItemSelection,
+    QItemSelectionModel,
     QPoint,
     QSettings,
     QStringListModel,
@@ -264,6 +266,10 @@ class MainWindow(QMainWindow):
         self.remove_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
         self.remove_action.triggered.connect(self.remove_selected)
         self.table.addAction(self.remove_action)
+        self.unselect_action = QAction("Unselect all", self)
+        self.unselect_action.setShortcut(QKeySequence(Qt.Key.Key_Escape))
+        self.unselect_action.triggered.connect(self.unselect_all)
+        self.addAction(self.unselect_action)
         self.auto_size_columns = True
         header_state = self.settings.table_header
         if header_state is not None and header.restoreState(header_state):
@@ -588,10 +594,43 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ table
 
-    def refresh_table(self) -> None:
+    def refresh_table(self, selected: Iterable[CollectedFile] = ()) -> None:
+        """Draw the table anew with only ``selected`` selected, after files left the list;
+        otherwise see ``redraw_rows``.
+
+        Qt keeps the selection on the same row numbers, which are other files' rows by now."""
         self.changed.clear()  # Every row is drawn again.
         self.redraw_timer.stop()
+        self.table.clearSelection()
         self._draw_rows(0)
+        self.select_items(selected)
+
+    def select_items(self, items: Iterable[CollectedFile]) -> None:
+        """Add the rows of those ``items`` that are listed to the selection."""
+        wanted = {id(item) for item in items}
+        if not wanted:
+            return
+        model = self.table.model()
+        rows = QItemSelection()
+        for row in range(self.table.rowCount()):
+            if id(self._item_at(row)) in wanted:
+                index = model.index(row, 0)
+                rows.select(index, index)
+        flags = QItemSelectionModel.SelectionFlag
+        self.table.selectionModel().select(rows, flags.Select | flags.Rows)
+
+    def unselect_all(self) -> None:
+        """Unselect every row, unless Esc was pressed while typing in a text field."""
+        if not isinstance(self.focusWidget(), QLineEdit):
+            self.table.clearSelection()
+
+    def redraw_rows(self) -> None:
+        """Draw every item again in the row it is in, while the list keeps the same files.
+
+        ``refresh_table`` fills the rows in list order, which in a sorted table moves the
+        selection to other files."""
+        self.changed = list(self.items)
+        self._redraw_changed()
 
     def _draw_added(self) -> None:
         """Draw only the items added at the end of the list. The rows already there keep their
@@ -840,7 +879,7 @@ class MainWindow(QMainWindow):
         fresh = self.batch.read_again(self.selected_items())
         if not fresh:
             return
-        self.refresh_table()
+        self.redraw_rows()
         self.collect(only=fresh)
 
     def collect(self, only: list[CollectedFile] | None = None) -> None:
@@ -957,7 +996,7 @@ class MainWindow(QMainWindow):
 
         def finished(result: CollectedFile) -> None:
             self.batch.replace(item, result)
-            self.refresh_table()
+            self.redraw_rows()
 
         self._run(
             client,
@@ -990,7 +1029,7 @@ class MainWindow(QMainWindow):
 
         def done(value: Refreshed) -> None:
             self.batch.apply_refresh(value)
-            self.refresh_table()
+            self.redraw_rows()
             message = f"Refreshed {len(value.results)} of {counted(len(targets), 'file')}."
             if value.errors:
                 message += f" Failed: {first_few(value.errors)}"
@@ -1069,7 +1108,7 @@ class MainWindow(QMainWindow):
         dialog = RenameDialog(self, client, items)
         dialog.exec()  # It refuses to close while work runs, so the client is free afterwards.
         self.batch.sync_renamed(dialog.items)
-        self.refresh_table()
+        self.redraw_rows()
 
     # ------------------------------------------------------------ trashing rejected files
 
@@ -1145,8 +1184,9 @@ class MainWindow(QMainWindow):
 
         def finished(result: Trashed) -> None:
             self._busy(False)
+            selected = self.selected_items()  # Before the list changes under the rows.
             self.batch.drop_paths(result.moved)
-            self.refresh_table()
+            self.refresh_table(selected)
             message = f"Moved {counted(len(result.moved), noun)} to the {TRASH_NAME}."
             if result.problems:
                 message += f" Not moved: {first_few(result.problems)}"
@@ -1155,7 +1195,7 @@ class MainWindow(QMainWindow):
 
         def failed(error: str) -> None:
             self._busy(False)
-            self.refresh_table()
+            self.redraw_rows()
             self.status.setText(f"Moving stopped: {error}")
             self._work_ended()
 
