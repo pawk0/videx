@@ -2,9 +2,9 @@
 
 from collections.abc import Callable
 
-from videx_contracts.common import ASSESSMENTS
 from videx_contracts.detections import DETECTION_CODES
 from videx_server.services import browse
+from videx_server.web.templating import ASSESSMENT_LABELS
 
 
 def sort_params(listing: browse.Listing) -> dict[str, object]:
@@ -47,6 +47,10 @@ def clip_param(value: str | None) -> str | None:
 FINGERPRINT_FILTERS = {"complete": False, "provisional": True}
 
 
+# The file list's ``assessment`` filter, with its labels.
+ASSESSMENT_FILTERS = {**ASSESSMENT_LABELS, browse.IN_USE: "not superseded or rejected"}
+
+
 def file_filters(get: Callable[[str], str | None]) -> browse.FileFilters:
     """The file list's filters from query parameters; anything unknown is ignored."""
     video: int | str | None = get("video") or None
@@ -58,7 +62,7 @@ def file_filters(get: Callable[[str], str | None]) -> browse.FileFilters:
     return browse.FileFilters(
         text=get("q") or None,
         video=video,
-        assessment=assessment if assessment in ASSESSMENTS else None,
+        assessment=assessment if assessment in ASSESSMENT_FILTERS else None,
         provisional=FINGERPRINT_FILTERS.get(fingerprint) if fingerprint else None,
         issue=_issue_param(get("issue")),
         checks=checks if (checks := get("checks")) in browse.CHECKS_FILTERS else None,
@@ -88,7 +92,7 @@ def file_list_title(filters: browse.FileFilters) -> str:
     elif filters.video == browse.ASSIGNED:
         parts.append("Assigned")
     if filters.assessment:
-        parts.append(filters.assessment.replace("_", " ").capitalize())
+        parts.append(ASSESSMENT_FILTERS[filters.assessment].capitalize())
     if filters.provisional is not None:
         parts.append("Provisional" if filters.provisional else "Complete fingerprint")
     return " · ".join(parts)

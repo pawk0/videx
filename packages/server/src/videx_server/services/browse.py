@@ -85,6 +85,11 @@ ANY_ISSUE = "any"
 NO_ISSUE = "none"
 
 
+# The file list's ``assessment`` filter value, besides an assessment, for files not decided
+# against: superseded and rejected ones need no more attention.
+IN_USE = "in_use"
+
+
 def _issue_filters(issue: str | None) -> dict[str, Any]:
     """``filter_files`` arguments for an ``issue`` filter value."""
     if issue in (ANY_ISSUE, NO_ISSUE):
@@ -410,12 +415,16 @@ CHECKS_FILTERS: dict[str, str] = {
     "incomplete": "Some checks didn't run",
     "complete": "All checks ran",
     "older": "Checked by an older collector",
+    "outdated": "Missing or outdated",
 }
 
 
 def _checks_condition(checks: str) -> Any:
     """Files matching a ``checks`` filter value. Both groups of checks must have run every
-    check for a set to be complete; a group that never ran is not older, only incomplete."""
+    check for a set to be complete; a group that never ran is not older, only incomplete.
+    ``outdated`` files are those collecting again helps: a group never ran, or only an older
+    collector's did. A current run that could not finish every check is not outdated, since
+    some files, such as unreadable ones, never let it."""
     checked = exists().where(FileDetectionSet.file_id == File.id)
     if checks == "not_checked":
         return ~checked
@@ -425,6 +434,11 @@ def _checks_condition(checks: str) -> Any:
                 FileDetectionSet.probe_version < PROBE_CHECKS_VERSION,
                 FileDetectionSet.read_version < READ_CHECKS_VERSION,
             )
+        )
+    if checks == "outdated":  # A group that never ran has no version, which matches neither.
+        return ~checked.where(
+            FileDetectionSet.probe_version >= PROBE_CHECKS_VERSION,
+            FileDetectionSet.read_version >= READ_CHECKS_VERSION,
         )
     complete = and_(
         FileDetectionSet.probe_complete.is_(True), FileDetectionSet.read_complete.is_(True)
@@ -446,7 +460,8 @@ class FileFilters:
 
     ``video`` is a video number, ``ASSIGNED``, ``UNIDENTIFIED_FILTER`` or ``None`` for any.
     Unidentified files leave out rejected ones, which need no video, unless the filter asks for
-    rejected files: then it lists the files rejected without being identified.
+    rejected files: then it lists the files rejected without being identified. ``assessment``
+    is an assessment or ``IN_USE``.
     """
 
     text: str | None = None
@@ -467,12 +482,14 @@ class FileFilters:
             text=self.text,
             video_id=self.video if isinstance(self.video, int) else None,
             unassigned=unassigned,
-            assessment=self.assessment,
+            assessment=None if self.assessment == IN_USE else self.assessment,
             provisional=self.provisional,
             **_issue_filters(self.issue),
         )
         if self.video == UNIDENTIFIED_FILTER and self.assessment is None:
             stmt = stmt.where(File.assessment != "rejected")
+        if self.assessment == IN_USE:
+            stmt = stmt.where(File.assessment.in_(_CONSIDERED))
         if self.checks is not None:
             stmt = stmt.where(_checks_condition(self.checks))
         return stmt
@@ -792,11 +809,17 @@ class AttentionCounts:
     needs_upgrade: int
     clips_without_source: int
     to_compare: int
+    no_accepted: int
+    with_issues: int
+    outdated_checks: int
 
 
 def attention_counts(session: Session) -> AttentionCounts:
     def files(**filters: Any) -> int:
-        return _count(session, filter_files(select(File.id), **filters))
+        return _count(session, FileFilters(**filters).apply(select(File.id)))
+
+    def videos(file_filter: str) -> int:
+        return _count(session, _filter_video_files(select(Video.id), file_filter))
 
     return AttentionCounts(
         videos=_count(session, select(Video.id)),
@@ -808,7 +831,10 @@ def attention_counts(session: Session) -> AttentionCounts:
         clips_without_source=_count(
             session, filter_videos(select(Video.id), None, None, source_missing=True)
         ),
-        to_compare=_count(session, _filter_video_files(select(Video.id), "to_compare")),
+        to_compare=videos("to_compare"),
+        no_accepted=videos("no_accepted"),
+        with_issues=files(assessment=IN_USE, issue=ANY_ISSUE),
+        outdated_checks=files(assessment=IN_USE, checks="outdated"),
     )
 
 

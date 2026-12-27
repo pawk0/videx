@@ -14,7 +14,7 @@
   </select></label>
   <label>Assessment: <select name="assessment">
     <option value="">Any</option>
-    {{ options(ASSESSMENT_LABELS, filters.assessment) }}
+    {{ options(assessment_filters, filters.assessment) }}
   </select></label>
   <label>Fingerprint: <select name="fingerprint">
     <option value="">Any</option>
