@@ -495,7 +495,7 @@ The collector can move selected local copies of rejected files to the system tra
 
 1. Only files hashed and saved in the current collector session are considered.
 2. Ask the catalog for each file's current assessment, looking up many files per request by their complete fingerprints; only files that are rejected now are offered. A file whose bytes no longer belong to the record it was saved as, for example after a fingerprint correction, could not be checked and stays, as do all files of a request that failed.
-3. List them and require confirmation.
+3. List them with their total size and require confirmation.
 4. Immediately before moving each file, compare its filesystem identity, size, and modification time with the snapshot from hashing; skip a file that changed or disappeared.
 5. Move it to the trash, never delete it permanently.
 

@@ -1155,10 +1155,12 @@ class MainWindow(QMainWindow):
         names = [item.path.name for item in check.rejected[:CONFIRM_LIST_LIMIT]]
         if len(check.rejected) > CONFIRM_LIST_LIMIT:
             names.append(f"… and {len(check.rejected) - CONFIRM_LIST_LIMIT} more")
+        size = format_bytes(sum(i.hashed.fingerprint.byte_size for i in check.rejected))
         answer = QMessageBox.question(
             self,
             "Videx",
-            f"Move {counted(len(check.rejected), 'rejected file')} to the {TRASH_NAME}?\n\n"
+            f"Move {counted(len(check.rejected), 'rejected file')} ({size}) to the "
+            f"{TRASH_NAME}?\n\n"
             + "\n".join(names)
             + "\n\nThe catalog keeps their records. "
             + " ".join(notes),

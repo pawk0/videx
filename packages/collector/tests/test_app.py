@@ -630,12 +630,10 @@ def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
         not_rejected=2,
     )
 
-    def yes(*_args: object) -> QMessageBox.StandardButton:
-        return QMessageBox.StandardButton.Yes
-
-    monkeypatch.setattr(QMessageBox, "question", yes)
+    asked = answer_yes(monkeypatch, lambda: None)
     window.confirm_trash(check)
     wait_until(lambda: not window.running)
+    assert asked[0].startswith(f"Move 2 rejected files (2 B) to the {TRASH_NAME}?")
     assert trashed == [gone]
     assert [i.path for i in window.items] == [changed]
     assert "Moved 1 rejected file " in window.status.text()
