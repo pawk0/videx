@@ -125,20 +125,6 @@ async def video_page(request: Request, video_id: int) -> Response:
     )
     show_all = params.get("files_show") == "all"
 
-    def next_url(session: Session) -> str | None:
-        """The next video's page, once this one has no files left to compare."""
-        queue = queue_param(session, params.get, VideosToCompare)
-        if queue is None:
-            return None
-        position = queue.position(session, video_id)
-        if position.index is not None or position.next_id is None:
-            return None
-        return queue.item_url(position.next_id, done=video_id)
-
-    # Decisions made in the compare queue come back with ``advance``.
-    if params.get("advance") and (url := await read(request, next_url)) is not None:
-        return see_other(url)
-
     def load(session: Session) -> dict[str, object]:
         video = q.get_video(session, video_id)
         queue = queue_param(session, params.get, VideosToCompare)
@@ -183,6 +169,28 @@ async def video_page(request: Request, video_id: int) -> Response:
 
     context = await read(request, load)
     return render(request, "video.html", user, context)
+
+
+@router.get("/videos/{video_id}/decided")
+async def video_decided(request: Request, video_id: int) -> Response:
+    """Where a decision made in the compare queue leads: on to the next video once this one has
+    no files left to compare, else back to it.
+
+    An address of its own, which only redirects: were it the video's page that moved on, going
+    back to that page would move on again.
+    """
+    await run_in_threadpool(require_user, request)
+
+    def load(session: Session) -> str:
+        queue = queue_param(session, request.query_params.get, VideosToCompare)
+        if queue is None:
+            return f"/videos/{video_id}"
+        position = queue.position(session, video_id)
+        if position.index is not None or position.next_id is None:
+            return queue.item_url(video_id)
+        return queue.item_url(position.next_id, done=video_id)
+
+    return see_other(await read(request, load))
 
 
 async def _edit_video(
