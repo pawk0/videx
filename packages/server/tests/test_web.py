@@ -1544,6 +1544,44 @@ def test_compare_list_counts_files_with_the_same_video_stream(client: TestClient
     assert opened == f"/videos/{pair}?queue=1"
 
 
+def test_compare_list_sorts_by_the_newest_file(client: TestClient, api: Api) -> None:
+    def video(name: str) -> int:
+        return api.mutate("POST", "/videos", name=name)["video_id"]
+
+    early, late, middle = video("Early"), video("Late"), video("Middle")
+    _compare_file(api, late, 1, "kept")
+    _compare_file(api, early, 2, "kept")
+    early_newest = _compare_file(api, early, 3)
+    _compare_file(api, middle, 4)
+    middle_newest = _compare_file(api, middle, 5, "kept")  # Accepted files count too.
+    late_newest = _compare_file(api, late, 6)
+    _compare_file(api, early, 7, "rejected")  # Decided against: not counted.
+    sign_in(client)
+
+    def newest(query: str) -> list[tuple[int, int]]:
+        page = client.get(f"/videos?files=to_compare&{query}").text
+        rows = re.findall(
+            r'<td><a href="/videos/(\d+)">v.*?<td data-label="Newest file">'
+            r'<a href="/files/(\d+)">#\2</a></td>',
+            page,
+            re.DOTALL,
+        )
+        return [(int(video_id), int(file_id)) for video_id, file_id in rows]
+
+    # The first click puts the latest additions first.
+    assert 'href="/videos?files=to_compare&amp;sort=newest&amp;dir=desc">Newest file</a>' in (
+        client.get("/videos?files=to_compare").text
+    )
+    ranked = [(late, late_newest), (middle, middle_newest), (early, early_newest)]
+    assert newest("sort=newest&dir=desc") == ranked
+    assert newest("sort=newest") == ranked[::-1]
+    assert "Newest file" not in client.get("/videos").text
+    # Going one by one follows the sort.
+    opened = start_queue(client, "/videos?files=to_compare&sort=newest&dir=desc")
+    assert opened == f"/videos/{late}?queue=1"
+    assert f'href="/videos/{middle}?queue=1">Skip' in client.get(opened).text
+
+
 def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="V")["video_id"]
     _compare_file(api, video, 1, "kept")

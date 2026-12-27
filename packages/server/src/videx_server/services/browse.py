@@ -216,6 +216,15 @@ SAME_STREAM_COUNT = (
     .scalar_subquery()
 )
 
+# The file last added to the catalog among those of a video the Compare panel shows. File
+# numbers only ever go up, so the highest is the newest; files keep no date of their own.
+_NEWEST_FILE = (
+    select(func.max(File.id))
+    .where(File.video_id == Video.id, File.assessment.in_(_CONSIDERED))
+    .correlate(Video)
+    .scalar_subquery()
+)
+
 VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "id": Video.id,
     "name": func.lower(Video.name),
@@ -226,6 +235,7 @@ VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "unreviewed": _UNREVIEWED_COUNT,
     "unreviewed_size": _UNREVIEWED_SIZE,
     "same_stream": SAME_STREAM_COUNT,
+    "newest": _NEWEST_FILE,
 }
 
 
@@ -638,6 +648,14 @@ def same_stream_counts(session: Session, video_ids: list[int]) -> dict[int, int]
         return {}
     stmt = select(Video.id, SAME_STREAM_COUNT).where(Video.id.in_(video_ids))
     return {video_id: count for video_id, count in session.execute(stmt) if count}
+
+
+def newest_files(session: Session, video_ids: list[int]) -> dict[int, int]:
+    """Per video, the accepted or unreviewed file last added; videos without one are left out."""
+    if not video_ids:
+        return {}
+    stmt = select(Video.id, _NEWEST_FILE).where(Video.id.in_(video_ids))
+    return {video_id: file_id for video_id, file_id in session.execute(stmt) if file_id}
 
 
 # ---------------------------------------------------------------- origins
