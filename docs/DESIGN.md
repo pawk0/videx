@@ -508,7 +508,7 @@ The same release is sometimes downloaded from several sites, under the same name
 1. Only files hashed and saved in the current collector session are considered. Copies are duplicates when their complete fingerprints are equal; they are then one catalog file.
 2. Files in the list that are not saved are never moved and never count as the copy kept.
 3. With files selected, only those are moved, and of each set of identical copies the first one in list order that is not selected stays; when every copy is selected, or nothing is, the first copy in list order stays. A copy that was a hard link to the kept copy when it was hashed takes no extra space and is left alone.
-4. List each copy to move with the copy kept, and require confirmation.
+4. List each copy to move with the copy kept, show the total size of the copies to move, and require confirmation.
 5. Immediately before moving each copy, compare both its own snapshot and the kept copy's with the filesystem; skip it when either changed or disappeared, so the last copy is never moved.
 6. Move it to the trash, never delete it permanently.
 

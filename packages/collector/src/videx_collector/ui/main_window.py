@@ -1233,11 +1233,12 @@ class MainWindow(QMainWindow):
         lines = [duplicate_line(d) for d in duplicates[:CONFIRM_LIST_LIMIT]]
         if len(duplicates) > CONFIRM_LIST_LIMIT:
             lines.append(f"… and {len(duplicates) - CONFIRM_LIST_LIMIT} more")
+        size = format_bytes(sum(d.item.hashed.fingerprint.byte_size for d in duplicates))
         answer = QMessageBox.question(
             self,
             "Videx",
-            f"Move {counted(len(duplicates), 'duplicate file')} to the {TRASH_NAME}? A duplicate "
-            "has exactly the same bytes as the copy that stays.\n\n"
+            f"Move {counted(len(duplicates), 'duplicate file')} ({size}) to the {TRASH_NAME}? "
+            "A duplicate has exactly the same bytes as the copy that stays.\n\n"
             + "\n".join(lines)
             + "\n\nThe catalog keeps every name and origin they were collected with. "
             + " ".join(notes),

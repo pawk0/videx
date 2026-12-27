@@ -673,6 +673,7 @@ def test_confirmed_duplicates_go_to_the_trash_and_one_copy_stays(
 
     monkeypatch.setattr(QMessageBox, "question", answer(QMessageBox.StandardButton.No))
     window.trash_duplicates()
+    assert asked[-1].startswith(f"Move 1 duplicate file (1 B) to the {TRASH_NAME}?")
     assert "b.mkv  (kept: a.mkv)" in asked[-1] and "c.mkv" not in asked[-1]
     assert trashed == [] and window.status.text() == "Nothing moved."
 
