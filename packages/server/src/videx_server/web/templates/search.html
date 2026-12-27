@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}{{ results.text or "Search" }}{% endblock %}
+{% block content %}
+<h1>{% if results.text %}Search: {{ results.text }}{% else %}Search{% endif %}</h1>
+{% if results.groups %}
+{% include "_search_groups.html" %}
+{% elif results.text %}
+<p class="muted">No video, file, or origin matches.</p>
+{% else %}
+<p class="muted">Enter part of a video name, filename, link, label, or origin warning, or a record's number or file hash.</p>
+{% endif %}
+{% endblock %}

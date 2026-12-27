@@ -26,6 +26,24 @@ def leading_number(text: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def hash_prefix(text: str) -> str | None:
+    """The start of a full hash that ``text`` gives: hex digits, or a filename's identity tag."""
+    tag = parse_identity_tag(text).tag
+    if tag is not None:
+        return tag.hash_prefix
+    text = text.lower()
+    return text if _HEX_RE.fullmatch(text) else None
+
+
+def files_by_hash(session: Session, text: str) -> list[File]:
+    """The files whose hash starts with what ``text`` gives (``hash_prefix``), if anything."""
+    prefix = hash_prefix(text)
+    if prefix is None:
+        return []
+    stmt = select(File).where(q.full_hash_starts_with(prefix)).order_by(File.id).limit(LIMIT)
+    return list(session.scalars(stmt))
+
+
 @dataclass(frozen=True, slots=True)
 class Choice:
     """One suggestion: ``value`` is what the field receives, ``detail`` is context only."""
@@ -34,8 +52,8 @@ class Choice:
     detail: str
 
 
-def video_label(video: Video) -> str:
-    return f"v{video.id} {video.name}"
+def video_label(video_id: int, name: str) -> str:
+    return f"v{video_id} {name}"
 
 
 def file_label(file_id: int, name: str) -> str:
@@ -53,7 +71,7 @@ def videos(session: Session, text: str) -> list[Choice]:
         found[video.id] = video
     stmt = (
         select(Video)
-        .where(Video.name.contains(text, autoescape=True))
+        .where(q.video_name_contains(text))
         .order_by(func.lower(Video.name), Video.id)
         .limit(LIMIT)
     )
@@ -67,7 +85,7 @@ def videos(session: Session, text: str) -> list[Choice]:
         detail = f"{count} file{'' if count == 1 else 's'}"
         if video.clip_classification == "clip":
             detail += " · clip"
-        out.append(Choice(video_label(video), detail))
+        out.append(Choice(video_label(video.id, video.name), detail))
     return out
 
 
@@ -85,17 +103,13 @@ def files(session: Session, text: str) -> list[Choice]:
     number = leading_number(text)
     if number is not None and (file := session.get(File, number)) is not None:
         found[file.id] = file
-    tag = parse_identity_tag(text).tag
-    prefix = tag.hash_prefix if tag else text.lower() if _HEX_RE.fullmatch(text.lower()) else None
-    if prefix:
-        hashed = select(File).where(q.full_hash_starts_with(prefix)).order_by(File.id).limit(LIMIT)
-        add(list(session.scalars(hashed)))
+    add(files_by_hash(session, text))
     named = (
         select(File)
         .where(
             exists().where(
                 FileFilename.file_id == File.id,
-                FileFilename.filename.contains(text, autoescape=True),
+                q.filename_contains(text),
             )
         )
         .order_by(File.id.desc())

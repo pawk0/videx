@@ -1,0 +1,12 @@
+{# A magnet link can fill a screen on its own, so long labels are cut. #}
+{% for group in results.groups %}
+<section class="hits">
+  <h2>{{ group.kind | capitalize }}</h2>
+  <ul>
+    {% for hit in group.hits %}
+    <li><a href="/{{ group.kind }}/{{ hit.id }}"><span class="hit">{{ hit.label | truncate(160, true, "…") }}</span> <span class="muted">{% if hit.assessment %}{{ hit.assessment | assessment_label }} · {% endif %}{{ hit.details | join(" · ") }}</span>{% if hit.warning %} <span class="warn small">⚠ {{ hit.warning }}</span>{% endif %}</a></li>
+    {% endfor %}
+  </ul>
+  {% if group.more %}<a class="more" href="{{ list_urls[group.kind] }}">All {{ group.total }} matching {{ group.kind }} →</a>{% endif %}
+</section>
+{% endfor %}

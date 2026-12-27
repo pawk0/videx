@@ -1,6 +1,7 @@
-// Record pickers, bulk selection and review queues for the catalog. Everything here is an
-// enhancement: without it, picker fields still accept typed record numbers, checkboxes still
-// submit, and a list still starts its queue with the button above it.
+// Record pickers, the search box, bulk selection and review queues for the catalog. Everything
+// here is an enhancement: without it, picker fields still accept typed record numbers, the
+// search box still opens its page, checkboxes still submit, and a list still starts its queue
+// with the button above it.
 (() => {
   "use strict";
 
@@ -37,18 +38,18 @@
   document.addEventListener("keydown", (event) => {
     const picker = event.target.closest(".picker");
     if (!picker) return;
-    const buttons = [...picker.querySelectorAll(".picks button")];
-    const index = buttons.indexOf(event.target);
+    const choices = [...picker.querySelectorAll(".picks :is(a, button)")];
+    const index = choices.indexOf(event.target);
     if (event.key === "Escape") {
       clearPicks(null);
       picker.querySelector("input").focus();
-    } else if (event.key === "ArrowDown" && buttons.length) {
+    } else if (event.key === "ArrowDown" && choices.length) {
       event.preventDefault();
-      buttons[Math.min(index + 1, buttons.length - 1)].focus();
+      choices[Math.min(index + 1, choices.length - 1)].focus();
     } else if (event.key === "ArrowUp" && index >= 0) {
       event.preventDefault();
       if (index === 0) picker.querySelector("input").focus();
-      else buttons[index - 1].focus();
+      else choices[index - 1].focus();
     }
   });
 
