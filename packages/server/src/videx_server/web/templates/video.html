@@ -66,7 +66,7 @@
 {% set decided = queue.item_url(video.id, advance=1) if queue else '/videos/' ~ video.id ~ '#compare' %}
 <section class="panel compare" id="compare">
   <h2>Compare</h2>
-  <p class="muted">{{ "Unreviewed files beside the accepted ones." if compare.accepted else "Unreviewed files, none accepted yet." }} ▲ marks the highest value; higher is not always better, so check before deciding. ⚠ marks a duration more than 2 seconds away from, or a codec or scan type unlike, every file it is compared with, and a warning set on a file's origin. = marks a video stream of the same size as another file's; files that share one have the same letter and colour.</p>
+  <p class="muted">{{ "Unreviewed files beside the accepted ones." if compare.accepted else "Unreviewed files, none accepted yet." }} ▲ marks the highest value; higher is not always better, so check before deciding. ⚠ marks a duration more than 2 seconds away from, or a codec or scan type unlike, every {{ "accepted" if compare.accepted else "other" }} file, and a warning set on a file's origin. = marks a video stream of the same size as another file's; files that share one have the same letter and colour.</p>
   <div class="scroll">
   <table>
     <thead><tr><th></th>{% for f in compare.files %}<th><a href="/files/{{ f.id }}">#{{ f.id }}</a> <span class="pill a-{{ f.assessment }}">{{ f.assessment | assessment_label }}</span></th>{% endfor %}</tr></thead>

@@ -12,7 +12,7 @@ from videx_server.web.templating import short_duration
 
 # Columns of the comparison panel that are marked where a file has the highest value.
 COMPARED = ("pixels", "bitrate", "size")
-# An unreviewed file whose duration is further than this from every file it is compared with
+# An unreviewed file whose duration is further than this from every file it is judged against
 # is flagged. Encodes and remuxes of the same cut agree to well within a second, so more
 # usually means a truncated download, a different cut, or a frame-rate conversion. Stricter
 # than the possible-match tolerance, which only asks whether two files are the same video.
@@ -26,15 +26,17 @@ def _span(micros: int) -> str:
 
 
 def _duration_mismatches(
-    unreviewed: list[Any], watch: dict[int, list[int]], by_id: dict[int, Any]
+    unreviewed: list[Any], against: dict[int, list[int]], by_id: dict[int, Any]
 ) -> dict[int, str]:
     """For each unreviewed file whose known duration differs by more than
-    ``DURATION_MISMATCH_US`` from every file it is watched beside, how it differs from the
+    ``DURATION_MISMATCH_US`` from every file it is judged against, how it differs from the
     closest one. Files without a known duration on either side are not judged."""
     out: dict[int, str] = {}
     for f in unreviewed:
         mine = f.technical.duration_us
-        others = [(g, d) for g in watch[f.id] if (d := by_id[g].technical.duration_us) is not None]
+        others = [
+            (g, d) for g in against[f.id] if (d := by_id[g].technical.duration_us) is not None
+        ]
         if mine is None or not others:
             continue
         other, theirs = min(others, key=lambda pair: abs(mine - pair[1]))
@@ -46,10 +48,10 @@ def _duration_mismatches(
 
 
 def _primary_mismatches(
-    field: str, unreviewed: list[Any], watch: dict[int, list[int]], by_id: dict[int, Any]
+    field: str, unreviewed: list[Any], against: dict[int, list[int]], by_id: dict[int, Any]
 ) -> dict[int, str]:
     """For each unreviewed file whose known primary-video ``field`` (``video_codec`` or
-    ``scan_type``) differs from that of every file it is watched beside, what those files have
+    ``scan_type``) differs from that of every file it is judged against, what those files have
     instead. Values are compared case-insensitively; files without a known value on either
     side are not judged."""
 
@@ -60,7 +62,7 @@ def _primary_mismatches(
     out: dict[int, str] = {}
     for f in unreviewed:
         mine = shown(f)
-        others = [(g, v) for g in watch[f.id] if (v := shown(by_id[g])) is not None]
+        others = [(g, v) for g in against[f.id] if (v := shown(by_id[g])) is not None]
         if mine is None or not others or any(v.lower() == mine.lower() for _, v in others):
             continue
         out[f.id] = ", ".join(f"#{g} is {v}" for g, v in others)
@@ -149,13 +151,14 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
     accepted file, or another unreviewed one. The unreviewed files come after the accepted ones,
     best first (``browse.best_first``). Each file's highest values among those shown are
     listed in ``best``; ties mark every file that shares the value, and a value nobody else has
-    to compare with is not marked. ``mismatch`` says how an unreviewed file's duration differs
-    from the files it is compared with, when it differs from all of them; ``codec_mismatch`` and
-    ``scan_mismatch`` say what they have instead when its video codec or scan type matches
-    none of theirs. ``same_stream`` names the files shown that have the same video stream as an
-    unreviewed one, and ``stream_group`` numbers the groups of files they make, accepted files
-    included, so that each group can be shown alike. ``check_notes`` says of every file whose
-    detected issues may not be all it has, why.
+    to compare with is not marked. ``watch`` lists the files each unreviewed one can be watched
+    beside: every other file shown. ``mismatch`` says how an unreviewed file's duration differs
+    from the accepted files, or from the other unreviewed ones if none is accepted, when it
+    differs from all of them; ``codec_mismatch`` and ``scan_mismatch`` say what they have instead
+    when its video codec or scan type matches none of theirs. ``same_stream`` names the files
+    shown that have the same video stream as an unreviewed one, and ``stream_group`` numbers the
+    groups of files they make, accepted files included, so that each group can be shown alike.
+    ``check_notes`` says of every file whose detected issues may not be all it has, why.
     """
 
     def values(f: Any) -> dict[str, int | None]:
@@ -187,8 +190,11 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
             if v[key] == top:
                 best[fid].append(key)
     # Files each unreviewed one can be watched beside in the collector (docs/DESIGN.md
-    # "Comparing local copies"): the accepted ones, or the other unreviewed ones if none is.
-    watch = {f.id: [g.id for g in (accepted or unreviewed) if g.id != f.id] for f in unreviewed}
+    # "Comparing local copies"): the accepted ones, then the other unreviewed ones.
+    watch = {f.id: [g.id for g in shown if g.id != f.id] for f in unreviewed}
+    # Files its duration, codec and scan type are judged against: the accepted ones, or the
+    # other unreviewed ones if none is.
+    against = {f.id: [g.id for g in (accepted or unreviewed) if g.id != f.id] for f in unreviewed}
     by_id = {f.id: f for f in shown}
     same_stream = _same_streams(unreviewed, shown)
     return {
@@ -197,9 +203,9 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
         "files": shown,
         "best": best,
         "watch": watch,
-        "mismatch": _duration_mismatches(unreviewed, watch, by_id),
-        "codec_mismatch": _primary_mismatches("video_codec", unreviewed, watch, by_id),
-        "scan_mismatch": _primary_mismatches("scan_type", unreviewed, watch, by_id),
+        "mismatch": _duration_mismatches(unreviewed, against, by_id),
+        "codec_mismatch": _primary_mismatches("video_codec", unreviewed, against, by_id),
+        "scan_mismatch": _primary_mismatches("scan_type", unreviewed, against, by_id),
         "same_stream": same_stream,
         "stream_group": _stream_groups(same_stream, shown),
         "check_notes": {f.id: _check_notes(f) for f in shown},
