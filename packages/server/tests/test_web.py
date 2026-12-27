@@ -883,6 +883,33 @@ def test_video_page_compares_unreviewed_files_with_each_other(client: TestClient
     assert keep(other, [first]).status_code == 409
 
 
+def test_compare_panel_watches_unreviewed_files_beside_each_other_with_one_kept(
+    client: TestClient, api: Api
+) -> None:
+    video = api.mutate("POST", "/videos", name="V")["video_id"]
+    kept, first, second = (
+        api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            filenames=[f"f{n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+        for n, assessment in enumerate(("kept", "unreviewed", "unreviewed"), 1)
+    )
+    sign_in(client)
+
+    page = client.get(f"/videos/{video}").text
+    links = re.findall(r"videx-collector://compare\?left=(\d+)&amp;right=(\d+)", page)
+    # Under each unreviewed file: the kept one first, then the other unreviewed one.
+    assert sorted((int(left), int(right)) for left, right in links) == sorted(
+        [(kept, first), (second, first), (kept, second), (first, second)]
+    )
+    for right in (first, second):
+        assert next(int(left) for left, r in links if int(r) == right) == kept
+
+
 def test_compare_panel_flags_durations_unlike_every_file_compared_with(
     client: TestClient, api: Api
 ) -> None:
@@ -967,7 +994,7 @@ def test_compare_panel_flags_codecs_unlike_every_file_compared_with(
     sign_in(client)
 
     page = client.get(f"/videos/{video}").text
-    assert "or a codec or scan type unlike, every file it is compared with" in page
+    assert "or a codec or scan type unlike, every accepted file" in page
     assert flags(video) == {hevc: f"#{kept} is h264"}
 
     # A codec shared with any one of the files compared with is enough.
