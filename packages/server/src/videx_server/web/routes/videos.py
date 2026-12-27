@@ -154,6 +154,7 @@ async def video_page(request: Request, video_id: int) -> Response:
             "files": [
                 by_id[i] for i in browse.video_file_order(session, video_id, listing) if i in by_id
             ],
+            "added": q.additions_of_files(session, by_id),
             "file_count": len(video_files),
             "rejected_count": sum(f.assessment == "rejected" for f in video_files),
             "show_all": show_all,

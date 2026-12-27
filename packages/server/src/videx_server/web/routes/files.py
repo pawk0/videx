@@ -70,6 +70,7 @@ async def files_page(request: Request) -> Response:
         return {
             "page": result,
             "names": q.first_filenames(session, ids),
+            "added": q.additions_of_files(session, ids),
             "parents": q.parent_ids_by_file(session, ids),
             "video_names": q.video_names(session, (f.video_id for f in result.items)),
             "video": video,

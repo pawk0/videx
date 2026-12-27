@@ -1600,6 +1600,34 @@ def test_compare_list_sorts_by_the_newest_file(
     assert f'href="/videos/{middle}?queue=1">Skip' in client.get(opened).text
 
 
+def test_file_lists_show_and_sort_by_the_date_added(
+    client: TestClient, api: Api, services: Services, clock: Clock
+) -> None:
+    video = api.mutate("POST", "/videos", name="V")["video_id"]
+    unknown = _compare_file(api, video, 1)
+    estimated = _compare_file(api, video, 2)
+    clock.advance(days=1)
+    exact = _compare_file(api, video, 3)
+    with services.database.write() as session:
+        session.delete(session.get_one(FileAddition, unknown))
+        session.get_one(FileAddition, estimated).estimated = True
+    sign_in(client)
+
+    # The first click puts the latest additions first, also among files without a date.
+    ranked = [(exact, "2026-11-15"), (estimated, f"{chr(0x2248)} 2026-11-14"), (unknown, "")]
+    for path, prefix, fragment in (("/files", "", ""), (f"/videos/{video}", "files_", "#files")):
+        query = f"{path}?{prefix}sort=added&amp;{prefix}dir=desc"
+        assert f'href="{query}{fragment}">Added</a>' in client.get(path).text
+        page = client.get(html.unescape(query)).text
+        rows = re.findall(
+            r'<tr class="a-.*?href="/files/(\d+)".*?data-label="Added">(.*?)</td>', page, re.DOTALL
+        )
+        shown = [(int(file_id), re.sub(r"<[^>]+>", "", cell)) for file_id, cell in rows]
+        assert shown == ranked
+        assert 'title="Added 2026-11-15 12:00:00 UTC"' in page
+        assert 'title="Added about 2026-11-14 12:00:00 UTC. Estimated' in page
+
+
 def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -> None:
     video = api.mutate("POST", "/videos", name="V")["video_id"]
     _compare_file(api, video, 1, "kept")

@@ -66,6 +66,8 @@ FILE_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "codec": File.video_codec,
     "duration": File.duration_us,
     "size": File.byte_size,
+    # Numbers go up as files are added, and unlike the dates every file has an exact one.
+    "added": File.id,
 }
 _VIDEO_FILE_COUNT = (
     select(func.count(File.id)).where(File.video_id == Video.id).correlate(Video).scalar_subquery()

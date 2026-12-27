@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import assigned_video, file_link, hidden, issue_list, listing_fields, more_filters, options, pager, picker, resolution, sort_th, start_queue_form, video_link with context %}
+{% from "macros.html" import added_cell, added_column_hint, assigned_video, file_link, hidden, issue_list, listing_fields, more_filters, options, pager, picker, resolution, sort_th, start_queue_form, video_link with context %}
 {% block title %}{{ title or "All files" }}{% endblock %}
 {% block content %}
 <h1>{% if filters.video is number %}{{ title ~ " files" if title else "Files" }} of {% if video %}{{ video_link(video.id, video.name) }}{% else %}v{{ filters.video }}{% endif %}{% else %}{{ title or "All files" }}{% endif %}</h1>
@@ -48,7 +48,7 @@
   <span class="inline"><select name="assessment" aria-label="Assessment">{{ options(ASSESSMENT_LABELS) }}</select> <button type="submit" name="bulk_action" value="assess">Set assessment</button></span>
 </fieldset>
 <table class="cards">
-  <thead><tr><th class="select"><label><input type="checkbox" data-select-all aria-label="Select all files on this page"><span class="narrow-only">All</span></label></th>{{ sort_th("/files", params, listing, "id", "File") }}{{ sort_th("/files", params, listing, "filename", "Filename") }}{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}{{ sort_th("/files", params, listing, "codec", "Codec") }}{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}<th>Flaws</th>{% if filters.assessment == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
+  <thead><tr><th class="select"><label><input type="checkbox" data-select-all aria-label="Select all files on this page"><span class="narrow-only">All</span></label></th>{{ sort_th("/files", params, listing, "id", "File") }}{{ sort_th("/files", params, listing, "filename", "Filename") }}{{ sort_th("/files", params, listing, "video", "Video") }}{{ sort_th("/files", params, listing, "assessment", "Assessment") }}{{ sort_th("/files", params, listing, "resolution", "Resolution") }}{{ sort_th("/files", params, listing, "codec", "Codec") }}{{ sort_th("/files", params, listing, "duration", "Duration") }}{{ sort_th("/files", params, listing, "size", "Size") }}{{ sort_th("/files", params, listing, "added", "Added", first="desc", hint=added_column_hint()) }}<th>Flaws</th>{% if filters.assessment == "needs_upgrade" %}<th>Known sources</th>{% endif %}</tr></thead>
   <tbody>
   {% for f in page.items %}
   <tr class="a-{{ f.assessment }}">
@@ -61,10 +61,11 @@
     <td>{{ f.technical.primary_video.video_codec or "" }}</td>
     <td>{{ f.technical.duration_us | short_duration }}</td>
     <td class="nowrap">{{ f.fingerprint.byte_size | short_size }}</td>
+    {{ added_cell(added.get(f.id)) }}
     <td class="wrap" data-label="Flaws">{{ f.flaws or "" }}{{ issue_list(f) }}</td>
     {% if filters.assessment == "needs_upgrade" %}<td data-label="Known sources">{% for pid in parents[f.id] %}<a href="/files/{{ pid }}">#{{ pid }}</a> {% endfor %}</td>{% endif %}
   </tr>
-  {% else %}<tr><td colspan="11" class="muted">No files match.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="12" class="muted">No files match.</td></tr>{% endfor %}
   </tbody>
 </table>
 </form>

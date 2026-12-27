@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from videx_contracts.api.resources import VideoReferenceKind
 from videx_server.db.models import (
     File,
+    FileAddition,
     FileFilename,
     FileOrigin,
     FileOriginFilename,
@@ -132,6 +133,12 @@ def first_filenames(session: Session, file_ids: Iterable[int]) -> dict[int, str]
         ):
             out[file_id] = name
     return out
+
+
+def additions_of_files(session: Session, file_ids: Iterable[int]) -> dict[int, FileAddition]:
+    """When each file was added to the catalog; files without a known date are left out."""
+    rows = session.scalars(select(FileAddition).where(FileAddition.file_id.in_(set(file_ids))))
+    return {row.file_id: row for row in rows}
 
 
 @dataclass(frozen=True, slots=True)

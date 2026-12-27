@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import assessment_summary, hidden, listing_fields, more_filters, options, pager, picker, sort_th, start_queue_form, video_link with context %}
+{% from "macros.html" import added_day, added_hint, assessment_summary, hidden, listing_fields, more_filters, options, pager, picker, sort_th, start_queue_form, video_link with context %}
 {% block title %}Videos{% endblock %}
 {% block content %}
 <h1>{% if clip == without_source %}Clips without a known source{% else %}Videos{% endif %}</h1>
@@ -36,7 +36,7 @@
       <td data-label="Source">{% if v.source_video_id %}{{ video_link(v.source_video_id) }}{% endif %}</td>
       <td data-label="Files">{% set n = counts[v.id].values() | sum %}{% if n %}<a href="/files?video={{ v.id }}">{{ n }}</a>{% else %}<span class="muted">0</span>{% endif %}</td>
       <td>{{ assessment_summary(counts[v.id]) }}</td>
-      {% if start_queue %}<td class="nowrap" data-label="Newest file">{% set new = newest_files.get(v.id) %}{% if new %}{% set a = new.added %}<a href="/files/{{ new.file_id }}" title="File #{{ new.file_id }}{% if a %}, added {{ 'about ' if a.estimated }}{{ a.added_at | ts }}{% if a.estimated %}. {{ ESTIMATED_ADDED }}{% endif %}{% else %}. When it was added was not recorded.{% endif %}">{% if a %}{{ "≈ " if a.estimated }}{{ (a.added_at | ts)[:10] }}{% else %}#{{ new.file_id }}{% endif %}</a>{% endif %}</td>
+      {% if start_queue %}<td class="nowrap" data-label="Newest file">{% set new = newest_files.get(v.id) %}{% if new %}<a href="/files/{{ new.file_id }}" title="File #{{ new.file_id }}. {{ added_hint(new.added) }}">{{ added_day(new.added) or "#" ~ new.file_id }}</a>{% endif %}</td>
       <td data-label="Unreviewed">{{ counts[v.id].get("unreviewed", 0) }}</td>
       <td class="nowrap" data-label="Unreviewed size">{% set u = unreviewed_sizes.get(v.id) %}{% if u %}{% if u.known is not none %}{{ u.known | short_size }}{% endif %}{% if u.unknown %} <span class="muted small" title="{{ u.unknown }} unreviewed file{{ 's' if u.unknown != 1 }} of unknown size, not counted">{{ '+ ' if u.known is not none }}{{ u.unknown }} unknown</span>{% endif %}{% endif %}</td>
       <td data-label="Easy call">{% set g = gaps.get(v.id) %}{% if g %}<span title="#{{ g.best_id }} against #{{ g.worst_id }}: {{ '%.2f' | format(g.pixels) }}× the pixels, {% if g.bitrate is none %}bitrates not compared (different or unknown codecs){% else %}{{ '%.2f' | format(g.bitrate) }}× the bitrate{% endif %}">×{{ '%.1f' | format(g.score) }}</span> <span class="muted small">#{{ g.best_id }} vs #{{ g.worst_id }}</span>{% endif %}</td>
