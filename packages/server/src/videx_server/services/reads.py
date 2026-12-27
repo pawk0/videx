@@ -91,7 +91,7 @@ def filter_videos[*Ts](
 ) -> Select[*Ts]:
     """Apply the video listing filters shared by the API and the browser catalog."""
     if text:
-        stmt = stmt.where(Video.name.contains(text, autoescape=True))
+        stmt = stmt.where(q.video_name_contains(text))
     if clip_classification is not None:
         stmt = stmt.where(Video.clip_classification == clip_classification)
     missing = (Video.clip_classification == "clip") & Video.source_video_id.is_(None)

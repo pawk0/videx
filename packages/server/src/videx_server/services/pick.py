@@ -71,7 +71,7 @@ def videos(session: Session, text: str) -> list[Choice]:
         found[video.id] = video
     stmt = (
         select(Video)
-        .where(Video.name.contains(text, autoescape=True))
+        .where(q.video_name_contains(text))
         .order_by(func.lower(Video.name), Video.id)
         .limit(LIMIT)
     )

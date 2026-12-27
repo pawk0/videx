@@ -55,6 +55,11 @@ def full_hash_starts_with(prefix: str) -> ColumnElement[bool]:
     return and_(File.full_hash >= prefix, File.full_hash < prefix + "g")
 
 
+def video_name_contains(text: str) -> ColumnElement[bool]:
+    """Match a video whose name contains ``text``, as every search for videos does."""
+    return Video.name.contains(text, autoescape=True)
+
+
 def filename_contains(text: str) -> ColumnElement[bool]:
     """Match an encountered filename that contains ``text``, as every search for files does."""
     return FileFilename.filename.contains(text, autoescape=True)
