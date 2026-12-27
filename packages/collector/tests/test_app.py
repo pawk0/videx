@@ -1435,6 +1435,57 @@ def test_a_selection_stays_on_its_files_when_a_refresh_sorts_them_again(
     assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
 
 
+def select_files(window: MainWindow, *names: str) -> None:
+    window.table.clearSelection()
+    window.select_items([i for i in window.items if i.path.name in names])
+    assert sorted(i.path.name for i in window.selected_items()) == sorted(names)
+
+
+@pytest.mark.parametrize("order", [Qt.SortOrder.AscendingOrder, Qt.SortOrder.DescendingOrder, None])
+def test_only_files_still_listed_stay_selected_when_others_leave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: Qt.SortOrder | None
+) -> None:
+    def yes(*_args: object) -> QMessageBox.StandardButton:
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", yes)
+    for name in ("a.mkv", "b.mkv", "c.mkv", "d.mkv", "e.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    add_files(window, [tmp_path])
+    if order is not None:
+        window.table.sortByColumn(0, order)
+    select_files(window, "a.mkv", "c.mkv")
+    gone = tmp_path / "a.mkv"
+    fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
+    window.trash = lambda _path: True
+    window.confirm_trash(
+        RejectedCheck(
+            rejected=[SavedFile(gone, 1, HashResult(fingerprint, LocalSnapshot.of(gone)))]
+        )
+    )
+    wait_until(lambda: not window.running)
+    assert sorted(column_texts(window, 0)) == ["b.mkv", "c.mkv", "d.mkv", "e.mkv"]
+    assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
+    window.remove_selected()
+    assert sorted(column_texts(window, 0)) == ["b.mkv", "d.mkv", "e.mkv"]
+    assert window.selected_items() == []
+
+
+def test_esc_unselects_all_rows_except_while_typing(tmp_path: Path) -> None:
+    for name in ("a.mkv", "b.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    window.show()
+    window.activateWindow()
+    add_files(window, [tmp_path])
+    for widget, left in ((window.origin_value, 2), (window.refresh_button, 0), (window.table, 0)):
+        window.table.selectAll()
+        widget.setFocus()
+        QTest.keyClick(widget, Qt.Key.Key_Escape)
+        assert len(window.selected_items()) == left
+
+
 def test_files_are_not_checked_on_the_ui_thread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
