@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% from "macros.html" import assessment_summary, hidden, listing_fields, more_filters, options, pager, picker, sort_th, start_queue_form, video_link with context %}
-{% block title %}Videos{% endblock %}
+{% block title %}{{ title }}{% endblock %}
 {% block content %}
-<h1>{% if clip == without_source %}Clips without a known source{% else %}Videos{% endif %}</h1>
+<h1>{{ title }}</h1>
 <form method="get" action="/videos" class="filters">
   <input type="search" name="q" value="{{ q or '' }}" placeholder="Search names">
   {{ more_filters([clip, file_filter] | select | list | length) }}

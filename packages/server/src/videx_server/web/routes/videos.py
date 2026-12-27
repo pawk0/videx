@@ -15,7 +15,13 @@ from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.web.comparison import comparison
 from videx_server.web.forms import Form, field_error
-from videx_server.web.listings import clip_param, int_param, listing_params, sort_params
+from videx_server.web.listings import (
+    clip_param,
+    int_param,
+    listing_params,
+    sort_params,
+    video_list_title,
+)
 from videx_server.web.queues import VideosToCompare, queue_param
 from videx_server.web.requests import (
     checked_form,
@@ -39,15 +45,14 @@ async def videos_page(request: Request) -> Response:
     file_filter = params.get("files") or None
     if file_filter not in browse.VIDEO_FILE_FILTERS:
         file_filter = None
+    comparing = file_filter == "to_compare"
     listing = browse.Listing.parse(
-        browse.VIDEO_SORTS,
+        browse.COMPARE_SORTS if comparing else browse.VIDEO_SORTS,
         params.get("sort"),
         params.get("dir"),
         params.get("page"),
         params.get("per_page"),
     )
-
-    comparing = file_filter == "to_compare"
 
     def load(
         session: Session,
@@ -89,7 +94,7 @@ async def videos_page(request: Request) -> Response:
             "q": text,
             "clip": clip,
             "clip_filters": browse.CLIP_FILTERS,
-            "without_source": browse.WITHOUT_SOURCE,
+            "title": video_list_title(clip, file_filter),
             "file_filter": file_filter,
             "file_filters": browse.VIDEO_FILE_FILTERS,
             "gaps": gaps,

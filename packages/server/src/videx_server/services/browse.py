@@ -222,6 +222,10 @@ VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "clip": Video.clip_classification,
     "source": Video.source_video_id,
     "files": _VIDEO_FILE_COUNT,
+}
+# The columns only the videos with files to compare are listed with.
+COMPARE_SORTS: dict[str, SQLColumnExpression[Any]] = {
+    **VIDEO_SORTS,
     "gap": GAP_SCORE,
     "unreviewed": _UNREVIEWED_COUNT,
     "unreviewed_size": _UNREVIEWED_SIZE,
@@ -337,7 +341,12 @@ class Listing:
         page: str | None,
         per_page: str | None,
     ) -> Listing:
-        """Lenient parsing of query parameters: anything unknown falls back to the default."""
+        """Lenient parsing of query parameters: anything unknown falls back to the default.
+
+        A direction belongs to its sort column, so it is dropped along with an unknown one.
+        """
+        if sort and sort not in sorts:
+            sort = direction = None
         try:
             number = max(1, int(page or "1"))
         except ValueError:
@@ -347,7 +356,7 @@ class Listing:
         except ValueError:
             size = DEFAULT_PER_PAGE
         return cls(
-            sort=sort if sort in sorts else "id",
+            sort=sort or "id",
             descending=direction == "desc",
             page=number,
             per_page=size if size in PER_PAGE_CHOICES else DEFAULT_PER_PAGE,
@@ -539,7 +548,7 @@ def to_compare_ids(
     pages, sorted when ``listing`` is given."""
     stmt = _filter_clip(select(Video.id), text, clip).where(_TO_COMPARE)
     if listing is not None:
-        stmt = _ordered(stmt, listing, VIDEO_SORTS[listing.sort], Video.id)
+        stmt = _ordered(stmt, listing, COMPARE_SORTS[listing.sort], Video.id)
     return list(session.scalars(stmt))
 
 
@@ -553,7 +562,7 @@ def browse_videos(
 ) -> BrowsePage[r.VideoSummary]:
     stmt = _filter_clip(select(Video), text, clip)
     stmt = _filter_video_files(stmt, file_filter)
-    rows, total, page = _browse(session, stmt, listing, VIDEO_SORTS[listing.sort], Video.id)
+    rows, total, page = _browse(session, stmt, listing, COMPARE_SORTS[listing.sort], Video.id)
     return BrowsePage([s.video_summary(v) for v in rows], total, page, listing.per_page)
 
 

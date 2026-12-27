@@ -1406,6 +1406,35 @@ def test_compare_list_ranks_easy_calls_first(client: TestClient, api: Api) -> No
     assert f'href="/videos/{big}?queue=1">Skip' in client.get(opened).text
 
 
+def test_compare_list_has_its_own_heading_and_sorts(client: TestClient, api: Api) -> None:
+    first = api.mutate("POST", "/videos", name="First")["video_id"]
+    second = api.mutate("POST", "/videos", name="Second")["video_id"]
+    for video in (first, second):
+        _compare_file(api, video, video * 2, "kept")
+        _compare_file(api, video, video * 2 + 1)
+    sign_in(client)
+
+    page = client.get("/videos?files=to_compare").text
+    assert "<h1>Videos with files to compare</h1>" in page
+    assert "<title>Videos with files to compare · Videx</title>" in page
+    both = client.get("/videos?files=to_compare&clip=without_source").text
+    assert "<h1>Clips without a known source with files to compare</h1>" in both
+
+    # Only this list shows these columns, so leaving it for another drops the sort and direction.
+    for sort in ("gap", "unreviewed", "unreviewed_size", "same_stream"):
+        for files in ("", "&files=any"):
+            page = client.get(f"/videos?sort={sort}&dir=desc{files}").text
+            assert "<h1>Videos</h1>" in page
+            assert [int(m) for m in re.findall(r'<td><a href="/videos/(\d+)">v', page)] == [
+                first,
+                second,
+            ]
+            assert f"sort={sort}" not in page and 'name="sort"' not in page
+    # A sort on a column every list has is kept.
+    page = client.get("/videos?sort=name&dir=desc").text
+    assert '<input type="hidden" name="sort" value="name">' in page
+
+
 def test_compare_list_shows_and_sorts_what_is_left_to_decide(client: TestClient, api: Api) -> None:
     def video(name: str) -> int:
         return api.mutate("POST", "/videos", name=name)["video_id"]

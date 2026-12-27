@@ -84,6 +84,12 @@ def file_filter_params(filters: browse.FileFilters) -> dict[str, object]:
     }
 
 
+def video_list_title(clip: str | None, file_filter: str | None) -> str:
+    """What the filtered list holds, for the filters the overview links to."""
+    title = "Clips without a known source" if clip == browse.WITHOUT_SOURCE else "Videos"
+    return f"{title} with files to compare" if file_filter == "to_compare" else title
+
+
 def file_list_title(filters: browse.FileFilters) -> str:
     """What the filtered list holds, such as "Unidentified · Unreviewed"."""
     parts = []
