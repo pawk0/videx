@@ -20,7 +20,7 @@ from videx_contracts.api.commands import (
     TechnicalPatch,
 )
 from videx_contracts.common import Assessment, PartialFingerprint
-from videx_server.db.models import File, FileDetection, FileParent, RenameEvent, Video
+from videx_server.db.models import File, FileAddition, FileDetection, FileParent, RenameEvent, Video
 from videx_server.errors import ApiError, conflict, invalid_state, not_found
 from videx_server.services import graph
 from videx_server.services import queries as q
@@ -109,6 +109,7 @@ def create_file(session: Session, command: FileCreate, now: datetime) -> FileRes
     )
     session.add(file)
     session.flush()
+    session.add(FileAddition(file_id=file.id, added_at=now))
     for name in command.filenames:
         add_filename(session, file.id, name)
     for origin in command.origins:

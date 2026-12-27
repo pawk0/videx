@@ -57,7 +57,7 @@ async def videos_page(request: Request) -> Response:
         dict[int, browse.FileGap],
         dict[int, browse.UnreviewedSize],
         dict[int, int],
-        dict[int, int],
+        dict[int, browse.NewestFile],
     ]:
         page = browse.browse_videos(
             session,

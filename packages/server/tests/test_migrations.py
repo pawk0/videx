@@ -210,3 +210,35 @@ def test_adding_a_code_keeps_stored_detections(
     with closing(sqlite3.connect(path)) as connection:
         [complete] = connection.execute("SELECT read_complete FROM file_detection_sets").fetchone()
     assert complete == complete_after
+
+
+def test_files_already_in_the_catalog_get_an_estimated_date(tmp_path: Path) -> None:
+    path = tmp_path / "catalog.sqlite3"
+    database = Database(path)
+    try:
+        upgrade(database, "0011")
+    finally:
+        database.dispose()
+    with closing(sqlite3.connect(path)) as connection, connection:
+        for file_id in (1, 2):
+            connection.execute(
+                "INSERT INTO files (id, assessment, revision) VALUES (?, 'unreviewed', 1)",
+                (file_id,),
+            )
+        for origin_id, added_at in ((1, 2000), (2, 1000)):
+            connection.execute(
+                "INSERT INTO origins VALUES (?, 'website', ?)", (origin_id, f"site {origin_id}")
+            )
+            connection.execute(
+                "INSERT INTO file_origins (file_id, origin_id, added_at) VALUES (1, ?, ?)",
+                (origin_id, added_at),
+            )
+    database = Database(path)
+    try:
+        upgrade(database)
+    finally:
+        database.dispose()
+    with closing(sqlite3.connect(path)) as connection:
+        rows = connection.execute("SELECT * FROM file_additions").fetchall()
+    # The earliest origin's date; nothing for the file without an origin.
+    assert rows == [(1, 1000, 1)]

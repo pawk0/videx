@@ -29,6 +29,7 @@ from videx_contracts.common import ACCEPTED_ASSESSMENTS, ASSESSMENTS
 from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
 from videx_server.db.models import (
     File,
+    FileAddition,
     FileDetectionSet,
     FileFilename,
     FileOrigin,
@@ -217,7 +218,8 @@ SAME_STREAM_COUNT = (
 )
 
 # The file last added to the catalog among those of a video the Compare panel shows. File
-# numbers only ever go up, so the highest is the newest; files keep no date of their own.
+# numbers only ever go up, so the highest is the newest, also among files from before their
+# date was recorded.
 _NEWEST_FILE = (
     select(func.max(File.id))
     .where(File.video_id == Video.id, File.assessment.in_(_CONSIDERED))
@@ -650,12 +652,28 @@ def same_stream_counts(session: Session, video_ids: list[int]) -> dict[int, int]
     return {video_id: count for video_id, count in session.execute(stmt) if count}
 
 
-def newest_files(session: Session, video_ids: list[int]) -> dict[int, int]:
+@dataclass(frozen=True, slots=True)
+class NewestFile:
+    """The file last added to a video, and when; ``added`` is ``None`` when not known."""
+
+    file_id: int
+    added: FileAddition | None
+
+
+def newest_files(session: Session, video_ids: list[int]) -> dict[int, NewestFile]:
     """Per video, the accepted or unreviewed file last added; videos without one are left out."""
     if not video_ids:
         return {}
-    stmt = select(Video.id, _NEWEST_FILE).where(Video.id.in_(video_ids))
-    return {video_id: file_id for video_id, file_id in session.execute(stmt) if file_id}
+    stmt = (
+        select(Video.id, File.id, FileAddition)
+        .select_from(Video)
+        .join(File, File.id == _NEWEST_FILE)
+        .outerjoin(FileAddition, FileAddition.file_id == File.id)
+        .where(Video.id.in_(video_ids))
+    )
+    return {
+        video_id: NewestFile(file_id, added) for video_id, file_id, added in session.execute(stmt)
+    }
 
 
 # ---------------------------------------------------------------- origins
