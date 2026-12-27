@@ -102,7 +102,7 @@ class VideosToCompare(QueuedList):
     @classmethod
     @override
     def parse(cls, get: Callable[[str], str | None]) -> Self:
-        listing = browse.Listing.parse(browse.VIDEO_SORTS, get("sort"), get("dir"), None, None)
+        listing = browse.Listing.parse(browse.COMPARE_SORTS, get("sort"), get("dir"), None, None)
         return cls(listing, get("q") or None, clip_param(get("clip")))
 
     @property
