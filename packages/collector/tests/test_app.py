@@ -630,12 +630,10 @@ def test_confirmed_trash_moves_rejected_files_and_drops_their_rows(
         not_rejected=2,
     )
 
-    def yes(*_args: object) -> QMessageBox.StandardButton:
-        return QMessageBox.StandardButton.Yes
-
-    monkeypatch.setattr(QMessageBox, "question", yes)
+    asked = answer_yes(monkeypatch, lambda: None)
     window.confirm_trash(check)
     wait_until(lambda: not window.running)
+    assert asked[0].startswith(f"Move 2 rejected files (2 B) to the {TRASH_NAME}?")
     assert trashed == [gone]
     assert [i.path for i in window.items] == [changed]
     assert "Moved 1 rejected file " in window.status.text()
@@ -675,6 +673,7 @@ def test_confirmed_duplicates_go_to_the_trash_and_one_copy_stays(
 
     monkeypatch.setattr(QMessageBox, "question", answer(QMessageBox.StandardButton.No))
     window.trash_duplicates()
+    assert asked[-1].startswith(f"Move 1 duplicate file (1 B) to the {TRASH_NAME}?")
     assert "b.mkv  (kept: a.mkv)" in asked[-1] and "c.mkv" not in asked[-1]
     assert trashed == [] and window.status.text() == "Nothing moved."
 

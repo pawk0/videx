@@ -495,7 +495,7 @@ The collector can move selected local copies of rejected files to the system tra
 
 1. Only files hashed and saved in the current collector session are considered.
 2. Ask the catalog for each file's current assessment, looking up many files per request by their complete fingerprints; only files that are rejected now are offered. A file whose bytes no longer belong to the record it was saved as, for example after a fingerprint correction, could not be checked and stays, as do all files of a request that failed.
-3. List them and require confirmation.
+3. List them with their total size and require confirmation.
 4. Immediately before moving each file, compare its filesystem identity, size, and modification time with the snapshot from hashing; skip a file that changed or disappeared.
 5. Move it to the trash, never delete it permanently.
 
@@ -508,7 +508,7 @@ The same release is sometimes downloaded from several sites, under the same name
 1. Only files hashed and saved in the current collector session are considered. Copies are duplicates when their complete fingerprints are equal; they are then one catalog file.
 2. Files in the list that are not saved are never moved and never count as the copy kept.
 3. With files selected, only those are moved, and of each set of identical copies the first one in list order that is not selected stays; when every copy is selected, or nothing is, the first copy in list order stays. A copy that was a hard link to the kept copy when it was hashed takes no extra space and is left alone.
-4. List each copy to move with the copy kept, and require confirmation.
+4. List each copy to move with the copy kept, show the total size of the copies to move, and require confirmation.
 5. Immediately before moving each copy, compare both its own snapshot and the kept copy's with the filesystem; skip it when either changed or disappeared, so the last copy is never moved.
 6. Move it to the trash, never delete it permanently.
 
