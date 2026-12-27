@@ -43,6 +43,17 @@ def sign_in(client: TestClient, key: str = API_KEY) -> str:
     return csrf_from(client.get("/videos").text)
 
 
+def overview_tile(page: str, label: str) -> tuple[str, int]:
+    """Where the overview's tile leads, and its count."""
+    match = re.search(
+        r'<a class="tile[^"]*" href="([^"]+)">\s*<span class="count">(\d+)</span>'
+        rf'\s*<span class="label">{label}</span>',
+        page,
+    )
+    assert match, label
+    return html.unescape(match.group(1)), int(match.group(2))
+
+
 def test_pages_require_sign_in(client: TestClient) -> None:
     response = client.get("/videos", follow_redirects=False)
     assert response.status_code == 303

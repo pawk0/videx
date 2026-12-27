@@ -8,7 +8,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from server_helpers import HASH_A, HASH_B, Api, fingerprint, start_queue
-from test_web import sign_in
+from test_web import overview_tile, sign_in
 from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
 
 SILENT = {"code": "audio_missing"}
@@ -42,6 +42,22 @@ def collect(
         detections={**runs, "items": list(items)},
     )["file_id"]
     return file_id
+
+
+def assess(api: Api, file_id: int, assessment: str) -> None:
+    revision = api.file(file_id)["revision"]
+    api.mutate(
+        "POST",
+        f"/files/{file_id}/assessment",
+        expected_revision=revision,
+        assessment=assessment,
+    )
+
+
+def listed_files(client: TestClient, url: str) -> set[int]:
+    """The files the file list at ``url`` shows."""
+    body = client.get(url).text.split("<tbody>", 1)[1]
+    return {int(m) for m in re.findall(r'<td><a href="/files/(\d+)"[^>]*>#', body)}
 
 
 def form(page: str, action: str, code: str) -> dict[str, str]:
@@ -331,3 +347,76 @@ def test_file_list_finds_files_checked_by_an_older_collector(client: TestClient,
     assert "Manual.mkv" not in page
     assert OLDER_NOTE not in client.get(f"/files/{manual}").text
     assert '<option value="older" selected>Checked by an older collector</option>' in page
+
+
+def test_overview_counts_files_with_issues(client: TestClient, api: Api) -> None:
+    collect(api, HASH_A)
+    silent = collect(api, HASH_B, SILENT)
+    kept, upgrade, superseded, rejected = (
+        collect(api, digit * 64, SILENT, CUT) for digit in "cdef"
+    )
+    assess(api, kept, "kept")
+    assess(api, upgrade, "needs_upgrade")
+    assess(api, superseded, "superseded")
+    assess(api, rejected, "rejected")
+    sign_in(client)
+
+    href, count = overview_tile(client.get("/").text, "Files with detected issues")
+    assert count == 3
+    assert listed_files(client, href) == {silent, kept, upgrade}
+    page = client.get(href).text
+    assert '<option value="in_use" selected>not superseded or rejected</option>' in page
+    # It is a filter only, not an assessment to give a file.
+    assert page.count('value="in_use"') == 1
+
+    api.mutate(
+        "POST",
+        f"/files/{silent}/detection-dismissals",
+        expected_revision=api.file(silent)["revision"],
+        code="audio_missing",
+        dismissed=True,
+    )
+    assert overview_tile(client.get("/").text, "Files with detected issues") == (href, 2)
+    assert listed_files(client, href) == {kept, upgrade}
+
+
+def test_overview_counts_files_with_missing_or_outdated_checks(
+    client: TestClient, api: Api
+) -> None:
+    probe, read = PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
+    current = {"probe": run(probe), "read": run(read)}
+    outdated = {
+        collect(api, f"{n:064x}", runs=runs)
+        for n, runs in enumerate(
+            (
+                {"probe": run(probe - 1), "read": run(read)},
+                {"probe": run(probe), "read": run(read - 1)},
+                # A group that never ran.
+                {"probe": run(probe)},
+                {"read": run(read)},
+            ),
+            start=1,
+        )
+    }
+    outdated.add(api.mutate("POST", "/files", filenames=["Manual.mkv"])["file_id"])
+    collect(api, HASH_A, runs=current)
+    # Collecting an unreadable file again never completes its checks.
+    collect(
+        api,
+        HASH_B,
+        {"code": "unreadable"},
+        runs={"probe": run(probe, False), "read": run(read, False)},
+    )
+    assess(api, collect(api, "c" * 64), "rejected")
+    assess(api, collect(api, "d" * 64), "superseded")
+    sign_in(client)
+
+    href, count = overview_tile(client.get("/").text, "Missing or outdated checks")
+    assert count == 5
+    assert listed_files(client, href) == outdated
+
+    # Collecting a file again with the current checks takes it off the list.
+    again = collect(api, f"{1:064x}", runs=current)
+    assert again in outdated
+    assert overview_tile(client.get("/").text, "Missing or outdated checks") == (href, 4)
+    assert listed_files(client, href) == outdated - {again}

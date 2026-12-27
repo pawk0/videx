@@ -1,11 +1,12 @@
 """Browser catalog: overview counts, sortable numbered list pages, and the vendored htmx."""
 
+import itertools
 import re
 
 from fastapi.testclient import TestClient
 
 from server_helpers import Api, fingerprint, technical
-from test_web import sign_in
+from test_web import overview_tile, sign_in
 
 DASH = chr(0x2013)  # The pager separates item ranges with an en dash.
 
@@ -50,9 +51,7 @@ def test_overview_counts_items_needing_attention(client: TestClient, api: Api) -
     html = response.text
 
     def tile(label: str) -> int:
-        match = re.search(rf'<span class="count">(\d+)</span>\s*<span class="label">{label}', html)
-        assert match, label
-        return int(match.group(1))
+        return overview_tile(html, label)[1]
 
     assert tile("Unidentified files") == 2
     assert tile("Unreviewed files") == 1
@@ -62,6 +61,30 @@ def test_overview_counts_items_needing_attention(client: TestClient, api: Api) -
     assert "2 videos · 3 files" in html
     assert "only-a-name.mkv" in html and "file-02.mkv" in html
     assert "file-01.mkv" not in html  # Assigned files are not listed as needing attention.
+
+
+def test_overview_counts_videos_without_an_accepted_file(client: TestClient, api: Api) -> None:
+    def video(name: str, *assessments: str) -> int:
+        video_id: int = api.mutate("POST", "/videos", name=name)["video_id"]
+        for assessment in assessments:
+            _file(api, next(numbers), video_id=video_id, assessment=assessment)
+        return video_id
+
+    numbers = itertools.count(1)
+    video("Without files")
+    video("Kept", "kept", "rejected")
+    video("Upgrade", "needs_upgrade")
+    undecided = video("Undecided", "unreviewed")
+    refused = video("Refused", "rejected", "superseded")
+    sign_in(client)
+
+    href, count = overview_tile(client.get("/").text, "No accepted file")
+    assert count == 2
+    listed = client.get(href).text.split("<tbody>", 1)[1]
+    assert set(re.findall(r'class="main"><a href="/videos/(\d+)"', listed)) == {
+        str(undecided),
+        str(refused),
+    }
 
 
 def test_files_page_sorts_and_numbers_pages(client: TestClient, api: Api) -> None:

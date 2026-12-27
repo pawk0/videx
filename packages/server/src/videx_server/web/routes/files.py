@@ -17,6 +17,7 @@ from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.web.forms import Form, field_error
 from videx_server.web.listings import (
+    ASSESSMENT_FILTERS,
     file_filter_params,
     file_filters,
     file_list_title,
@@ -88,6 +89,7 @@ async def files_page(request: Request) -> Response:
             "filters": filters,
             "filter_params": filter_params,
             "fingerprint": filter_params["fingerprint"],
+            "assessment_filters": ASSESSMENT_FILTERS,
             "checks_filters": browse.CHECKS_FILTERS,
             "listing": listing,
             "params": listing_params(listing, filter_params),

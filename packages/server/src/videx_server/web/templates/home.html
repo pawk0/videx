@@ -13,6 +13,9 @@
     ("/files?fingerprint=provisional", counts.provisional, "Provisional files", "Missing a full hash or size; merge when collected."),
     ("/files?assessment=needs_upgrade", counts.needs_upgrade, "Needs upgrade", "Kept for now; a better copy is wanted."),
     ("/videos?files=to_compare", counts.to_compare, "Files to compare", "Videos with unreviewed files to weigh against a kept one or each other."),
+    ("/videos?files=no_accepted", counts.no_accepted, "No accepted file", "Videos whose files are all unreviewed, superseded, or rejected."),
+    ("/files?assessment=in_use&issue=any", counts.with_issues, "Files with detected issues", "Dismiss the expected ones; superseded and rejected files are left out."),
+    ("/files?assessment=in_use&checks=outdated", counts.outdated_checks, "Missing or outdated checks", "Not checked for every issue by a current collector; collect them again."),
     ("/videos?clip=without_source", counts.clips_without_source, "Clips without a known source", "Clips whose source video is not recorded."),
   ] %}
   {% for href, count, label, hint in tiles %}
