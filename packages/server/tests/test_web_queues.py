@@ -205,8 +205,11 @@ def test_pages_open_without_a_queue_that_is_gone(client: TestClient, api: Api) -
     for number in ("7", "unidentified", str(2**70)):
         page = client.get(f"/files/{file_id}?queue={number}")
         assert page.status_code == 200 and 'class="queue' not in page.text
-    page = client.get(f"/videos/{video}?queue=1&advance=1", follow_redirects=False)
+    page = client.get(f"/videos/{video}?queue=1", follow_redirects=False)
     assert page.status_code == 200 and 'class="queue' not in page.text
+    # A decision made in it still comes back to the video.
+    after = client.get(f"/videos/{video}/decided?queue=1", follow_redirects=False)
+    assert after.headers["location"] == f"/videos/{video}"
 
 
 def test_only_the_latest_queues_are_kept(

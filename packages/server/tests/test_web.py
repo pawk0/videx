@@ -1166,8 +1166,8 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     page = client.get(opened).text
     assert "Files to compare · 2 left" in page
     assert f'href="/videos/{b}?queue=1">Skip' in page
-    advance = f"/videos/{a}?queue=1&advance=1"
-    assert f'value="/videos/{a}?queue=1&amp;advance=1"' in page
+    decided = f"/videos/{a}/decided?queue=1"
+    assert f'value="{decided}"' in page
     assert 'class="queue' not in client.get(f"/videos/{a}").text
 
     def reject(file_id: int, back: str) -> str:
@@ -1186,22 +1186,26 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
         return response.headers["location"]
 
     # One unreviewed file is left on a: the queue stays on it.
-    assert reject(a_new, advance) == advance
-    stay = client.get(advance, follow_redirects=False)
-    assert stay.status_code == 200
-    assert "Files to compare · 2 left" in stay.text
+    assert reject(a_new, decided) == decided
+    stay = client.get(decided, follow_redirects=False)
+    assert stay.headers["location"] == opened
+    assert "Files to compare · 2 left" in client.get(opened).text
 
     # The last one: on to b, with a note about a.
-    reject(a_other, advance)
-    moved = client.get(advance, follow_redirects=False)
+    reject(a_other, decided)
+    moved = client.get(decided, follow_redirects=False)
     assert moved.status_code == 303
     assert moved.headers["location"] == f"/videos/{b}?queue=1&done={a}"
     page = client.get(moved.headers["location"]).text
     assert "Files to compare · 1 left" in page
     assert "has no files left to compare" in page
+    # Going back shows a itself, not b again.
+    back_on_a = client.get(opened, follow_redirects=False)
+    assert back_on_a.status_code == 200
+    assert "Show a" in back_on_a.text and "has no files left" not in back_on_a.text
 
     # Keeping b's new file through the replace preview finishes the queue.
-    back = f"/videos/{b}?queue=1&advance=1"
+    back = f"/videos/{b}/decided?queue=1"
     preview = client.post(
         "/actions/preview",
         data={
@@ -1227,8 +1231,8 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     )
     assert committed.headers["location"] == back
     last = client.get(back, follow_redirects=False)
-    assert last.status_code == 200
-    assert "No more videos to compare" in last.text
+    assert last.headers["location"] == f"/videos/{b}?queue=1"
+    assert "No more videos to compare" in client.get(last.headers["location"]).text
 
 
 TIMES = chr(0xD7)  # The multiplication sign the gap score is written with.
@@ -1528,7 +1532,7 @@ def test_a_browser_form_and_the_api_share_one_receipt(client: TestClient, api: A
 
 @pytest.mark.parametrize(
     "value",
-    ["/files", "/videos/3?queue=1&advance=1", "/files?q=a%2Fb#compare"],
+    ["/files", "/videos/3/decided?queue=1", "/files?q=a%2Fb#compare"],
 )
 def test_local_path_keeps_paths_on_this_site(value: str) -> None:
     assert local_path(value, "/default") == value
