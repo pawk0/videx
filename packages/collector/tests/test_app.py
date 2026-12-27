@@ -44,7 +44,7 @@ from videx_collector.ui.dialogs import (
     format_value,
 )
 from videx_collector.ui.main_window import MainWindow
-from videx_collector.ui.rows import identification_cell
+from videx_collector.ui.rows import known_assessment, video_cell
 from videx_collector.ui.server import checks_mismatch, server_summary
 from videx_collector.ui.text import first_few, format_bytes, format_duration
 from videx_contracts.api.previews import (
@@ -360,7 +360,7 @@ def test_details_read_as_sentences(tmp_path: Path) -> None:
     item.move_to("saved", "Added to the catalog")
     item.warnings += ["Detected: The file has no audio track.", "Inspection failed: no ffprobe"]
     window.refresh_table()
-    details = window.table.item(0, 4)
+    details = window.table.item(0, 5)
     assert details is not None
     assert details.text() == (
         "Added to the catalog. Detected: The file has no audio track. Inspection failed: no "
@@ -1183,37 +1183,48 @@ def identification(exact: FileSummary | None = None, tag: str = "absent") -> Ide
     )
 
 
-def test_identification_cell_names_the_match_and_explains_tags(tmp_path: Path) -> None:
+def test_video_and_assessment_name_the_match_and_explain_tags(tmp_path: Path) -> None:
     item = CollectedFile(tmp_path / "a.mkv")
-    assert identification_cell(item) == ("", "")  # Not asked yet.
+    assert video_cell(item) == ("", "")  # Not asked yet.
+    assert known_assessment(item) is None
     item.identification = identification(tag="conflicting")
-    text, tip = identification_cell(item)
+    text, tip = video_cell(item)
     assert text == "not in the catalog · Videx tag out of date"
     assert "Renaming replaces it" in tip
+    assert known_assessment(item) is None
     # Asked before the save: a file the save added is new, unassigned and unreviewed.
     item.result = CollectionResult.model_validate(
         {"file_id": 22, "created": True, "revision": 1}, strict=False
     )
-    text, tip = identification_cell(item)
-    assert text == "unidentified · unreviewed · Videx tag out of date"
+    text, tip = video_cell(item)
+    assert text == "unidentified · Videx tag out of date"
+    assert known_assessment(item) == "unreviewed"
     assert "#22" in tip and "Open in catalog to see possible matches" in tip
     item.result = CollectionResult.model_validate(
         {"file_id": 22, "created": False, "revision": 1}, strict=False
     )
-    assert identification_cell(item)[0] == "in the catalog · Videx tag out of date"
+    assert video_cell(item)[0] == "in the catalog · Videx tag out of date"
+    assert known_assessment(item) is None
     item.identification = identification(summary(22, None, "rejected"))
-    assert identification_cell(item)[0] == "unidentified · rejected"
+    assert video_cell(item)[0] == "unidentified"
+    assert known_assessment(item) == "rejected"
 
 
-def test_identification_column_sorts_video_ids_as_numbers(tmp_path: Path) -> None:
+def column_texts(window: MainWindow, column: int) -> list[str]:
+    cells = [window.table.item(row, column) for row in range(window.table.rowCount())]
+    return [cell.text() for cell in cells if cell is not None]
+
+
+def test_video_and_assessment_columns_sort(tmp_path: Path) -> None:
     answers = {
         "a.mkv": summary(1, 1073, "unreviewed"),
         "b.mkv": summary(2, 11, "kept"),
         "c.mkv": None,
-        "d.mkv": summary(3, 107, "kept"),
+        "d.mkv": summary(3, 107, "rejected"),
         "e.mkv": summary(4, None, "unreviewed"),
         "f.mkv": summary(5, 9, "kept"),
-        "g.mkv": summary(6, 107, "unreviewed"),
+        "g.mkv": summary(6, 107, "needs_upgrade"),
+        "i.mkv": summary(7, 12, "superseded"),
     }
     names = [*answers, "h.mkv"]  # h is not asked yet.
     for name in names:
@@ -1225,16 +1236,28 @@ def test_identification_column_sorts_video_ids_as_numbers(tmp_path: Path) -> Non
             item.identification = identification(answers[item.path.name])
     window.refresh_table()
     window.table.sortByColumn(3, Qt.SortOrder.AscendingOrder)
-    texts = [cell.text() for r in range(8) if (cell := window.table.item(r, 3)) is not None]
-    assert texts == [
-        "v9 · kept",
-        "v11 · kept",
-        "v107 · kept",
-        "v107 · unreviewed",
-        "v1073 · unreviewed",
+    assert column_texts(window, 3) == [
+        "v9",
+        "v11",
+        "v12",
+        "v107",
+        "v107",
+        "v1073",
         "not in the catalog",
-        "unidentified · unreviewed",
+        "unidentified",
         "",
+    ]
+    window.table.sortByColumn(4, Qt.SortOrder.AscendingOrder)
+    assert list(zip(column_texts(window, 4), column_texts(window, 3), strict=True)) == [
+        ("kept", "v9"),
+        ("kept", "v11"),
+        ("needs upgrade", "v107"),
+        ("unreviewed", "v1073"),
+        ("unreviewed", "unidentified"),
+        ("superseded", "v12"),
+        ("rejected", "v107"),
+        ("", "not in the catalog"),
+        ("", ""),
     ]
 
 
@@ -1377,6 +1400,39 @@ def test_a_selection_stays_on_its_files_when_more_are_added(tmp_path: Path) -> N
     assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
     cells = [window.table.item(row, 0) for row in range(3)]
     assert [c.text() for c in cells if c is not None] == ["a.mkv", "b.mkv", "c.mkv"]
+
+
+def test_a_selection_stays_on_its_files_when_a_refresh_sorts_them_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = {"a.mkv": "rejected", "b.mkv": "unreviewed", "c.mkv": "kept", "d.mkv": "kept"}
+    after = {**before, "b.mkv": "kept", "c.mkv": "superseded"}
+    for name in before:
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    add_files(window, [tmp_path])
+    fingerprint = Fingerprint(hash_algorithm="blake3", full_hash="a" * 64, byte_size=1)
+    for n, item in enumerate(window.items, 1):
+        item.hashed = HashResult(fingerprint, LocalSnapshot.of(item.path))
+        item.identification = identification(summary(n, n, before[item.path.name]))
+    window.refresh_table()
+    window.table.sortByColumn(4, Qt.SortOrder.AscendingOrder)
+    window.table.selectRow(0)
+    assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
+
+    def refresh(_client: object, targets: list[batch.RefreshTarget], *_: object) -> batch.Refreshed:
+        answers = [
+            (t.item, identification(summary(n, n, after[t.filename])))
+            for n, t in enumerate(targets, 1)
+        ]
+        return batch.Refreshed(answers, [])
+
+    monkeypatch.setattr(main_window, "refresh", refresh)
+    monkeypatch.setattr(window, "client", ClosingClient)
+    window.refresh_status()
+    wait_until(lambda: not window.running)
+    assert column_texts(window, 0) == ["b.mkv", "d.mkv", "c.mkv", "a.mkv"]
+    assert [i.path.name for i in window.selected_items()] == ["c.mkv"]
 
 
 def test_files_are_not_checked_on_the_ui_thread(

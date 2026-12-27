@@ -589,9 +589,18 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ table
 
     def refresh_table(self) -> None:
+        """Draw the table anew, after files left the list; otherwise see ``redraw_rows``."""
         self.changed.clear()  # Every row is drawn again.
         self.redraw_timer.stop()
         self._draw_rows(0)
+
+    def redraw_rows(self) -> None:
+        """Draw every item again in the row it is in, while the list keeps the same files.
+
+        ``refresh_table`` fills the rows in list order, which in a sorted table moves the
+        selection to other files."""
+        self.changed = list(self.items)
+        self._redraw_changed()
 
     def _draw_added(self) -> None:
         """Draw only the items added at the end of the list. The rows already there keep their
@@ -840,7 +849,7 @@ class MainWindow(QMainWindow):
         fresh = self.batch.read_again(self.selected_items())
         if not fresh:
             return
-        self.refresh_table()
+        self.redraw_rows()
         self.collect(only=fresh)
 
     def collect(self, only: list[CollectedFile] | None = None) -> None:
@@ -957,7 +966,7 @@ class MainWindow(QMainWindow):
 
         def finished(result: CollectedFile) -> None:
             self.batch.replace(item, result)
-            self.refresh_table()
+            self.redraw_rows()
 
         self._run(
             client,
@@ -990,7 +999,7 @@ class MainWindow(QMainWindow):
 
         def done(value: Refreshed) -> None:
             self.batch.apply_refresh(value)
-            self.refresh_table()
+            self.redraw_rows()
             message = f"Refreshed {len(value.results)} of {counted(len(targets), 'file')}."
             if value.errors:
                 message += f" Failed: {first_few(value.errors)}"
@@ -1069,7 +1078,7 @@ class MainWindow(QMainWindow):
         dialog = RenameDialog(self, client, items)
         dialog.exec()  # It refuses to close while work runs, so the client is free afterwards.
         self.batch.sync_renamed(dialog.items)
-        self.refresh_table()
+        self.redraw_rows()
 
     # ------------------------------------------------------------ trashing rejected files
 
@@ -1155,7 +1164,7 @@ class MainWindow(QMainWindow):
 
         def failed(error: str) -> None:
             self._busy(False)
-            self.refresh_table()
+            self.redraw_rows()
             self.status.setText(f"Moving stopped: {error}")
             self._work_ended()
 
