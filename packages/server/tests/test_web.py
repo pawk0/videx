@@ -1227,7 +1227,7 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     opened = start_queue(client, "/videos?files=to_compare")
     assert opened == f"/videos/{a}?queue=1"
     page = client.get(opened).text
-    assert "Files to compare · 2 left" in page
+    assert "Videos to compare · 2 left" in page
     assert f'href="/videos/{b}?queue=1">Skip' in page
     decided = f"/videos/{a}/decided?queue=1"
     assert f'value="{decided}"' in page
@@ -1252,7 +1252,7 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     assert reject(a_new, decided) == decided
     stay = client.get(decided, follow_redirects=False)
     assert stay.headers["location"] == opened
-    assert "Files to compare · 2 left" in client.get(opened).text
+    assert "Videos to compare · 2 left" in client.get(opened).text
 
     # The last one: on to b, with a note about a.
     reject(a_other, decided)
@@ -1260,7 +1260,7 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     assert moved.status_code == 303
     assert moved.headers["location"] == f"/videos/{b}?queue=1&done={a}"
     page = client.get(moved.headers["location"]).text
-    assert "Files to compare · 1 left" in page
+    assert "Videos to compare · 1 left" in page
     assert "has no files left to compare" in page
     # Going back shows a itself, not b again.
     back_on_a = client.get(opened, follow_redirects=False)
@@ -1333,7 +1333,7 @@ def test_compare_queue_keeps_the_list_filters(client: TestClient, api: Api) -> N
     opened = start_queue(client, "/videos?files=to_compare&clip=not_clip")
     assert opened == f"/videos/{full}?queue=1"
     page = client.get(opened).text
-    assert "Files to compare · 2 left" in page
+    assert "Videos to compare · 2 left" in page
     assert f'href="/videos/{other}?queue=1">Skip' in page
     assert 'href="/videos?clip=not_clip&amp;files=to_compare">Back to list' in page
     # The last video of the filtered list ends the queue, though the clip still waits.
@@ -1341,7 +1341,7 @@ def test_compare_queue_keeps_the_list_filters(client: TestClient, api: Api) -> N
     assert "End of the list" in last
 
     clips = client.get(start_queue(client, "/videos?files=to_compare&clip=without_source")).text
-    assert "Files to compare · 1 left" in clips
+    assert "Videos to compare · 1 left" in clips
     assert "Back to list" in clips and "clip=without_source" in clips
     # An unknown clip filter is ignored rather than matching nothing.
     assert "· 3 left" in client.get(start_queue(client, "/videos?files=to_compare&clip=x")).text
@@ -1804,7 +1804,7 @@ def test_video_files_table_hides_rejected_files(client: TestClient, api: Api) ->
     page = client.get(start_queue(client, "/videos?files=to_compare")).text
     shown = client.get(link(page, "Show all files")).text
     assert '<details class="panel" open>\n  <summary>All files (4)' in shown
-    assert "Files to compare" in shown
+    assert "Videos to compare" in shown
     assert rejected in order(shown)
     hidden = client.get(link(shown, "Hide rejected files")).text
     assert '<details class="panel" open>\n  <summary>All files (4)' in hidden
@@ -1848,7 +1848,7 @@ def test_sorting_files_keeps_the_compare_queue(client: TestClient, api: Api) -> 
     # The table folds away in the queue; sorting it leaves it open, and the queue carries on.
     page = client.get(link.removesuffix("#files")).text
     assert opened in page
-    assert "Files to compare" in page
+    assert "Videos to compare" in page
 
 
 def test_file_page_leads_with_the_filename_and_folds_the_fingerprint_correction(
