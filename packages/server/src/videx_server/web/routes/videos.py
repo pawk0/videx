@@ -62,6 +62,7 @@ async def videos_page(request: Request) -> Response:
         dict[int, browse.FileGap],
         dict[int, browse.UnreviewedSize],
         dict[int, int],
+        dict[int, browse.NewestFile],
     ]:
         page = browse.browse_videos(
             session,
@@ -74,9 +75,10 @@ async def videos_page(request: Request) -> Response:
         gaps = browse.file_gaps(session, ids) if comparing else {}
         sizes = browse.unreviewed_sizes(session, ids) if comparing else {}
         same = browse.same_stream_counts(session, ids) if comparing else {}
-        return page, browse.assessment_counts(session, ids), gaps, sizes, same
+        newest = browse.newest_files(session, ids) if comparing else {}
+        return page, browse.assessment_counts(session, ids), gaps, sizes, same, newest
 
-    result, counts, gaps, sizes, same_streams = await read(request, load)
+    result, counts, gaps, sizes, same_streams, newest_files = await read(request, load)
     filters: dict[str, object] = {
         "q": text,
         "clip": clip,
@@ -100,6 +102,7 @@ async def videos_page(request: Request) -> Response:
             "gaps": gaps,
             "unreviewed_sizes": sizes,
             "same_streams": same_streams,
+            "newest_files": newest_files,
             "start_queue": VideosToCompare(listing, text, clip).start_fields if comparing else None,
         },
     )
@@ -156,6 +159,7 @@ async def video_page(request: Request, video_id: int) -> Response:
             "files": [
                 by_id[i] for i in browse.video_file_order(session, video_id, listing) if i in by_id
             ],
+            "added": q.additions_of_files(session, by_id),
             "file_count": len(video_files),
             "rejected_count": sum(f.assessment == "rejected" for f in video_files),
             "show_all": show_all,

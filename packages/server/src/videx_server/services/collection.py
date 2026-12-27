@@ -23,7 +23,7 @@ from videx_contracts.api.previews import (
 )
 from videx_contracts.errors import ErrorBody
 from videx_contracts.wire import canonical_value
-from videx_server.db.models import File
+from videx_server.db.models import File, FileAddition
 from videx_server.errors import ApiError, invalid_state
 from videx_server.receipts import kinds
 from videx_server.receipts.store import MutationOutcome
@@ -159,6 +159,7 @@ def _apply(
         )
         session.add(target)
         session.flush()
+        session.add(FileAddition(file_id=target.id, added_at=now))
     changed = persist(session, target, final, now)
     if changed and not created:
         bump(session, target)

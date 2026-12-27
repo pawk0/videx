@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from videx_contracts.api import commands as c
-from videx_server.db.models import File, Video
+from videx_server.db.models import File, FileAddition, Video
 from videx_server.errors import not_found
 from videx_server.naming import titles
 from videx_server.receipts import kinds
@@ -70,6 +70,7 @@ async def files_page(request: Request) -> Response:
         return {
             "page": result,
             "names": q.first_filenames(session, ids),
+            "added": q.additions_of_files(session, ids),
             "parents": q.parent_ids_by_file(session, ids),
             "video_names": q.video_names(session, (f.video_id for f in result.items)),
             "video": video,
@@ -169,6 +170,7 @@ async def file_page(request: Request, file_id: int) -> Response:
             "new_video_name": new_video_name,
             "plain_video_name": plain_video_name,
             "file": detail,
+            "added": session.get(FileAddition, file_id),
             "checked_by_older": browse.checked_by_older(detail),
             "video": None if file.video_id is None else q.get_video(session, file.video_id),
             "parents": parents,

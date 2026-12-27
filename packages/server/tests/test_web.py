@@ -22,6 +22,7 @@ from server_helpers import (
     technical,
 )
 from videx_server.app import build_services, create_app
+from videx_server.db.models import FileAddition
 from videx_server.services.context import Services
 from videx_server.web.requests import local_path, see_other
 
@@ -1421,7 +1422,7 @@ def test_compare_list_has_its_own_heading_and_sorts(client: TestClient, api: Api
     assert "<h1>Clips without a known source with files to compare</h1>" in both
 
     # Only this list shows these columns, so leaving it for another drops the sort and direction.
-    for sort in ("gap", "unreviewed", "unreviewed_size", "same_stream"):
+    for sort in ("gap", "unreviewed", "unreviewed_size", "same_stream", "newest"):
         for files in ("", "&files=any"):
             page = client.get(f"/videos?sort={sort}&dir=desc{files}").text
             assert "<h1>Videos</h1>" in page
@@ -1571,6 +1572,89 @@ def test_compare_list_counts_files_with_the_same_video_stream(client: TestClient
     # Going one by one follows the sort.
     opened = start_queue(client, "/videos?files=to_compare&sort=same_stream&dir=desc")
     assert opened == f"/videos/{pair}?queue=1"
+
+
+def test_compare_list_sorts_by_the_newest_file(
+    client: TestClient, api: Api, services: Services, clock: Clock
+) -> None:
+    def video(name: str) -> int:
+        return api.mutate("POST", "/videos", name=name)["video_id"]
+
+    early, late, middle = video("Early"), video("Late"), video("Middle")
+    _compare_file(api, late, 1, "kept")
+    _compare_file(api, early, 2, "kept")
+    early_newest = _compare_file(api, early, 3)
+    _compare_file(api, middle, 4)
+    clock.advance(days=1)
+    middle_newest = _compare_file(api, middle, 5, "kept")  # Accepted files count too.
+    clock.advance(days=1)
+    late_newest = _compare_file(api, late, 6)
+    _compare_file(api, early, 7, "rejected")  # Decided against: not counted.
+    sign_in(client)
+
+    # As files from before the date was recorded: estimated from an origin, or without a date.
+    with services.database.write() as session:
+        session.get_one(FileAddition, middle_newest).estimated = True
+        session.delete(session.get_one(FileAddition, early_newest))
+
+    def newest(query: str) -> list[tuple[int, int, str]]:
+        page = client.get(f"/videos?files=to_compare&{query}").text
+        rows = re.findall(
+            r'<td><a href="/videos/(\d+)">v.*?data-label="Newest file">'
+            r'<a href="/files/(\d+)" title="File #\2[^"]*">([^<]*)</a></td>',
+            page,
+            re.DOTALL,
+        )
+        return [(int(video_id), int(file_id), shown) for video_id, file_id, shown in rows]
+
+    # The first click puts the latest additions first.
+    assert 'href="/videos?files=to_compare&amp;sort=newest&amp;dir=desc">Newest file</a>' in (
+        client.get("/videos?files=to_compare").text
+    )
+    ranked = [
+        (late, late_newest, "2026-11-16"),
+        (middle, middle_newest, f"{chr(0x2248)} 2026-11-15"),
+        (early, early_newest, f"#{early_newest}"),
+    ]
+    assert newest("sort=newest&dir=desc") == ranked
+    assert newest("sort=newest") == ranked[::-1]
+    assert "Newest file" not in client.get("/videos").text
+    # So does the file's own page.
+    assert ">Added 2026-11-16 12:00:00 UTC<" in client.get(f"/files/{late_newest}").text
+    assert ">Added about 2026-11-15 12:00:00 UTC<" in client.get(f"/files/{middle_newest}").text
+    assert ">Added " not in client.get(f"/files/{early_newest}").text
+    # Going one by one follows the sort.
+    opened = start_queue(client, "/videos?files=to_compare&sort=newest&dir=desc")
+    assert opened == f"/videos/{late}?queue=1"
+    assert f'href="/videos/{middle}?queue=1">Skip' in client.get(opened).text
+
+
+def test_file_lists_show_and_sort_by_the_date_added(
+    client: TestClient, api: Api, services: Services, clock: Clock
+) -> None:
+    video = api.mutate("POST", "/videos", name="V")["video_id"]
+    unknown = _compare_file(api, video, 1)
+    estimated = _compare_file(api, video, 2)
+    clock.advance(days=1)
+    exact = _compare_file(api, video, 3)
+    with services.database.write() as session:
+        session.delete(session.get_one(FileAddition, unknown))
+        session.get_one(FileAddition, estimated).estimated = True
+    sign_in(client)
+
+    # The first click puts the latest additions first, also among files without a date.
+    ranked = [(exact, "2026-11-15"), (estimated, f"{chr(0x2248)} 2026-11-14"), (unknown, "")]
+    for path, prefix, fragment in (("/files", "", ""), (f"/videos/{video}", "files_", "#files")):
+        query = f"{path}?{prefix}sort=added&amp;{prefix}dir=desc"
+        assert f'href="{query}{fragment}">Added</a>' in client.get(path).text
+        page = client.get(html.unescape(query)).text
+        rows = re.findall(
+            r'<tr class="a-.*?href="/files/(\d+)".*?data-label="Added">(.*?)</td>', page, re.DOTALL
+        )
+        shown = [(int(file_id), re.sub(r"<[^>]+>", "", cell)) for file_id, cell in rows]
+        assert shown == ranked
+        assert 'title="Added 2026-11-15 12:00:00 UTC"' in page
+        assert 'title="Added about 2026-11-14 12:00:00 UTC. Estimated' in page
 
 
 def test_compare_queue_puts_the_comparison_first(client: TestClient, api: Api) -> None:

@@ -213,6 +213,21 @@ class FileVideoStream(Base):
     byte_size: Mapped[int] = mapped_column(BigInteger)
 
 
+class FileAddition(Base):
+    """When a file was added to the catalog. ``estimated`` marks files from before this was
+    recorded, dated by their earliest origin; those without an origin have no row. Kept apart
+    from ``files`` so adding it needed no table rebuild."""
+
+    __tablename__ = "file_additions"
+    __table_args__ = (CheckConstraint("estimated IN (0, 1)", name="estimated_boolean"),)
+
+    file_id: Mapped[int] = mapped_column(
+        ForeignKey("files.id", ondelete="CASCADE"), primary_key=True
+    )
+    added_at: Mapped[datetime] = mapped_column(UtcMicros)
+    estimated: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class FileParent(Base):
     __tablename__ = "file_parents"
     __table_args__ = (

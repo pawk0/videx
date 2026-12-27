@@ -1,8 +1,8 @@
 # Videx — database schema
 
-Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, the video stream size by `0007`, the `unreadable` code by `0008`, the `repeated_video` code by `0009`, the `full_hash` index by `0010`, and saved review queues by `0011`.
+Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, the video stream size by `0007`, the `unreadable` code by `0008`, the `repeated_video` code by `0009`, the `full_hash` index by `0010`, saved review queues by `0011`, and the date each file was added by `0012`.
 
-Last updated: 2026-12-23
+Last updated: 2026-12-27
 
 This document translates [DESIGN.md](DESIGN.md) into tables, constraints, and transaction boundaries. It states how rules are stored and enforced; the rules themselves are in DESIGN.md, which takes precedence, and are linked rather than repeated. Agreed decisions are listed in section 9. SQLAlchemy defines persistence models, Pydantic defines separate API contracts, and Alembic manages schema changes.
 
@@ -32,6 +32,7 @@ erDiagram
     files ||--o{ file_parents : "output"
     files ||--o{ file_parents : "input"
     files ||--o{ file_filenames : "known names"
+    files ||--o| file_additions : "date added"
     files ||--o| file_detection_sets : "detected-issue set"
     file_detection_sets ||--o{ file_detections : "detected issues"
     origins ||--o{ file_origins : "locator"
@@ -117,6 +118,16 @@ Index `video_id`, `assessment`, `duration_us`, and `full_hash`. The fingerprint 
 | `byte_size` | integer | Positive total size of the primary video stream's packets, without audio or container overhead |
 
 A file has no row until a collection that read it in full measures the stream. The size is compared to find other files with the same encode ([possible matches](DESIGN.md#identification-workflow)). It is kept in a table of its own so that adding it (`0007`) needed no rebuild of `files`; the API returns it with the file's other technical metadata.
+
+### `file_additions`
+
+| Column | Type | Meaning / constraint |
+|---|---|---|
+| `file_id` | integer PK, FK → files | Owner; CASCADE |
+| `added_at` | timestamp | Server time when the file record was created |
+| `estimated` | integer | 0 or 1; 1 when `0012` took the date from the file's earliest origin |
+
+Written once, with the file, and never changed: it is not an encounter time. Files from before `0012` that had no origin have no row. It is kept in a table of its own so that adding it needed no rebuild of `files`. The dates are only shown; to order files by when they were added, use their IDs, which cover every file.
 
 ### `file_parents`
 

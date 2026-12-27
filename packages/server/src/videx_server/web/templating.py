@@ -137,12 +137,16 @@ _filters.update(
     clip_label=_clip_label,
 )
 
+# Beside an estimated date a file was added.
+ESTIMATED_ADDED = "Estimated from its earliest origin: the date was not recorded yet."
+
 _globals = cast(dict[str, object], templates.env.globals)
 _globals.update(
     ASSESSMENT_LABELS=ASSESSMENT_LABELS,
     DETECTION_LABELS=DETECTION_LABELS,
     CLIP_LABELS=CLIP_LABELS,
     DERIVATION_TYPES=DERIVATION_TYPES,
+    ESTIMATED_ADDED=ESTIMATED_ADDED,
     ORIGIN_KINDS=ORIGIN_KINDS,
     PER_PAGE_CHOICES=browse.PER_PAGE_CHOICES,
     query_url=query_url,

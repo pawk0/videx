@@ -24,6 +24,7 @@
 <p>
   <span class="pill a-{{ file.assessment }}">{{ file.assessment | assessment_label }}</span>{% if file.is_provisional %} {{ provisional_tag() }}{% endif %}
   {% if video %}Video: {{ video_link(video.id, video.name) }}{% else %}<span class="muted">Unidentified (no video assigned)</span>{% endif %}
+  {% if added %}· <span{% if added.estimated %} title="{{ ESTIMATED_ADDED }}"{% endif %}>Added {{ "about " if added.estimated }}{{ added.added_at | ts }}</span>{% endif %}
   · Revision {{ file.revision }}
   · <a href="videx-collector://play?file={{ file.id }}" title="Opens this file in the default video player on this computer, through the Videx Collector">▶ Play</a>
 </p>
