@@ -32,6 +32,21 @@
 {% macro resolution(f, missing="") -%}
 {% set pv = f.technical.primary_video %}{% if pv.width %}{{ pv.width }}×{{ pv.height }}{% else %}{{ missing }}{% endif %}
 {%- endmacro %}
+{#- The day a file was added to the catalog, and for its tooltip the exact time. ``a`` is none
+    when it is not known. -#}
+{% macro added_day(a) -%}
+{% if a %}{{ "≈ " if a.estimated }}{{ (a.added_at | ts)[:10] }}{% endif %}
+{%- endmacro %}
+{% macro added_hint(a) -%}
+{% if a %}Added {{ "about " if a.estimated }}{{ a.added_at | ts }}{% if a.estimated %}. {{ ESTIMATED_ADDED }}{% endif %}{% else %}When it was added was not recorded.{% endif %}
+{%- endmacro %}
+{% macro added_cell(a) -%}
+<td class="nowrap" data-label="Added">{% if a %}<span title="{{ added_hint(a) }}">{{ added_day(a) }}</span>{% endif %}</td>
+{%- endmacro %}
+{#- The hint of a column showing it. -#}
+{% macro added_column_hint() -%}
+When the file was added to the catalog. ≈ marks an estimate; blank where it was not recorded. Sorts by file number, the exact order files were added in.
+{%- endmacro %}
 {#- Links that open each of ``others`` (left) beside the file ``id`` (right). -#}
 {% macro watch_links(others, id) -%}
 {% for other in others %}<a class="small" href="videx-collector://compare?left={{ other }}&amp;right={{ id }}" title="Opens #{{ other }} (left) and #{{ id }} (right) side by side in the Videx Collector on this computer">▶ beside #{{ other }}</a>{% if not loop.last %}<br>{% endif %}{% endfor %}

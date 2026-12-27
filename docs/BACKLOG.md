@@ -48,13 +48,14 @@ FFmpeg's `blockdetect` and `blurdetect` give too many false alarms to flag files
 
 ## Fold one-row-per-file tables into `files` before v1.0
 
-Two tables hold at most one row per file only because adding their columns to `files` would have
+Three tables hold at most one row per file only because adding their columns to `files` would have
 needed a migration that rebuilds it (see [SCHEMA.md](SCHEMA.md)): `file_detection_sets`
-(`probe_version`, `probe_complete`, `read_version`, `read_complete`) and `file_video_streams`
-(`byte_size`). Before v1.0, consider one migration that rebuilds `files` with all five columns,
-nullable and with the same checks (each group's two null together, a positive stream size), and
-keeps only `file_detections` as a separate table. It saves a join whenever files are loaded, an
-extra query per batch of files, and the subquery in the `checks` filter.
+(`probe_version`, `probe_complete`, `read_version`, `read_complete`), `file_video_streams`
+(`byte_size`) and `file_additions` (`added_at`, `estimated`). Before v1.0, consider one migration
+that rebuilds `files` with all seven columns, nullable and with the same checks (each group's two
+and the date's two null together, a positive stream size), and keeps only `file_detections` as a
+separate table. It saves a join whenever files are loaded, an extra query per batch of files, and
+the subquery in the `checks` filter.
 
 ## Look up each file in the hash cache once per collection
 

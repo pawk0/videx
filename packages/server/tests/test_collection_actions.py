@@ -2,6 +2,8 @@ import uuid
 from typing import Any
 
 from server_helpers import HASH_A, HASH_B, Api, Clock, error_code, fingerprint, technical
+from videx_server.db.models import FileAddition
+from videx_server.services.context import Services
 
 
 def collect(api: Api, **body: Any) -> Any:
@@ -54,6 +56,25 @@ def test_collection_creates_then_reuses_preserving_assessment(api: Api) -> None:
     # Repeat with nothing new: no revision change.
     third = collect(api, filename="Other name.mkv").json()
     assert third["result"]["revision"] == 3
+
+
+def test_file_keeps_the_date_it_was_first_collected(
+    api: Api, services: Services, clock: Clock
+) -> None:
+    file_id = collect(api).json()["result"]["file_id"]
+    first_collected = clock.now
+
+    def added() -> tuple[Any, bool] | None:
+        with services.database.read() as session:
+            row = session.get(FileAddition, file_id)
+            return None if row is None else (row.added_at, row.estimated)
+
+    assert added() == (first_collected, False)
+    clock.advance(days=1)
+    assert collect(api, filename="Other name.mkv").json()["result"]["revision"] == 2
+    assert added() == (first_collected, False)
+    api.mutate("DELETE", f"/files/{file_id}", expected_revision=2)
+    assert added() is None
 
 
 def test_collection_conflict_saves_nothing_until_reviewed(api: Api) -> None:

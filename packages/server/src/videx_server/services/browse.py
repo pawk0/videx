@@ -29,6 +29,7 @@ from videx_contracts.common import ACCEPTED_ASSESSMENTS, ASSESSMENTS
 from videx_contracts.detections import PROBE_CHECKS_VERSION, READ_CHECKS_VERSION
 from videx_server.db.models import (
     File,
+    FileAddition,
     FileDetectionSet,
     FileFilename,
     FileOrigin,
@@ -65,6 +66,8 @@ FILE_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "codec": File.video_codec,
     "duration": File.duration_us,
     "size": File.byte_size,
+    # Numbers go up as files are added, and unlike the dates every file has an exact one.
+    "added": File.id,
 }
 _VIDEO_FILE_COUNT = (
     select(func.count(File.id)).where(File.video_id == Video.id).correlate(Video).scalar_subquery()
@@ -216,6 +219,16 @@ SAME_STREAM_COUNT = (
     .scalar_subquery()
 )
 
+# The file last added to the catalog among those of a video the Compare panel shows. File
+# numbers only ever go up, so the highest is the newest, also among files from before their
+# date was recorded.
+_NEWEST_FILE = (
+    select(func.max(File.id))
+    .where(File.video_id == Video.id, File.assessment.in_(_CONSIDERED))
+    .correlate(Video)
+    .scalar_subquery()
+)
+
 VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "id": Video.id,
     "name": func.lower(Video.name),
@@ -226,6 +239,7 @@ VIDEO_SORTS: dict[str, SQLColumnExpression[Any]] = {
     "unreviewed": _UNREVIEWED_COUNT,
     "unreviewed_size": _UNREVIEWED_SIZE,
     "same_stream": SAME_STREAM_COUNT,
+    "newest": _NEWEST_FILE,
 }
 
 
@@ -638,6 +652,30 @@ def same_stream_counts(session: Session, video_ids: list[int]) -> dict[int, int]
         return {}
     stmt = select(Video.id, SAME_STREAM_COUNT).where(Video.id.in_(video_ids))
     return {video_id: count for video_id, count in session.execute(stmt) if count}
+
+
+@dataclass(frozen=True, slots=True)
+class NewestFile:
+    """The file last added to a video, and when; ``added`` is ``None`` when not known."""
+
+    file_id: int
+    added: FileAddition | None
+
+
+def newest_files(session: Session, video_ids: list[int]) -> dict[int, NewestFile]:
+    """Per video, the accepted or unreviewed file last added; videos without one are left out."""
+    if not video_ids:
+        return {}
+    stmt = (
+        select(Video.id, File.id, FileAddition)
+        .select_from(Video)
+        .join(File, File.id == _NEWEST_FILE)
+        .outerjoin(FileAddition, FileAddition.file_id == File.id)
+        .where(Video.id.in_(video_ids))
+    )
+    return {
+        video_id: NewestFile(file_id, added) for video_id, file_id, added in session.execute(stmt)
+    }
 
 
 # ---------------------------------------------------------------- origins
