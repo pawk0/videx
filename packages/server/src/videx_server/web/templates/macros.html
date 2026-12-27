@@ -42,6 +42,14 @@
 {% macro more_filters(active) -%}
 <input type="checkbox" id="more-filters" class="fold-switch"><label for="more-filters" class="fold-label">More filters{% if active %} ({{ active }} set){% endif %}</label>
 {%- endmacro %}
+{# The class and letter of a Compare panel cell in a numbered group of like files; nothing when
+   ``group`` is none. #}
+{% macro group_class(group) -%}
+{% if group is not none %} class="group group-{{ group % 4 }}"{% endif %}
+{%- endmacro %}
+{% macro group_letter(group, title) -%}
+{% if group is not none %}<span class="group-letter" title="{{ title }}">{{ "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[group] or group + 1 }}</span> {% endif %}
+{%- endmacro %}
 {% macro issue_list(f) -%}
 {% for d in f.detections | display_order if not d.dismissed %}<div class="warn small" title="Detected by the collector in this file's bytes">⚠ {{ d | issue }}</div>{% endfor %}
 {%- endmacro %}

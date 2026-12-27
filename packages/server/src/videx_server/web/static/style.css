@@ -8,10 +8,10 @@
   --on-fill: #ffffff; /* Text on an accent or danger fill. */
   --warn: #8a5a00;
   --panel: #ffffff;
-  --stream-0: #0f766e;
-  --stream-1: #b0246f;
-  --stream-2: #6d3fd1;
-  --stream-3: #4d6b0f;
+  --group-0: #0f766e;
+  --group-1: #b0246f;
+  --group-2: #6d3fd1;
+  --group-3: #4d6b0f;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -25,10 +25,10 @@
     --on-fill: #161618;
     --warn: #f3c56b;
     --panel: #1e1e21;
-    --stream-0: #4fd1c0;
-    --stream-1: #f58fc4;
-    --stream-2: #b9a0ff;
-    --stream-3: #b5d45a;
+    --group-0: #4fd1c0;
+    --group-1: #f58fc4;
+    --group-2: #b9a0ff;
+    --group-3: #b5d45a;
   }
 }
 * { box-sizing: border-box; }
@@ -164,14 +164,14 @@ th.select, td.select { width: 1.5rem; padding-right: 0; }
 .compare h2 { margin-top: 0; }
 .compare th[scope], .compare tbody th { white-space: nowrap; }
 .compare td.best { font-weight: 600; }
-/* Files with the same video stream: one colour and letter per group; the letter tells groups
-   apart where colours repeat or cannot be told apart. */
-.stream-0 { --stream: var(--stream-0); }
-.stream-1 { --stream: var(--stream-1); }
-.stream-2 { --stream: var(--stream-2); }
-.stream-3 { --stream: var(--stream-3); }
-.compare td.stream { background: color-mix(in srgb, var(--stream) 5%, transparent); }
-.stream-group { display: inline-block; min-width: 1.4em; padding: 0 .3em; border-radius: 4px; background: color-mix(in srgb, var(--stream) 16%, transparent); color: var(--stream); font-size: .8rem; font-weight: 600; text-align: center; }
+/* Files alike in a row (similar duration, same video stream): one colour and letter per group;
+   the letter tells groups apart where colours repeat or cannot be told apart. */
+.group-0 { --group: var(--group-0); }
+.group-1 { --group: var(--group-1); }
+.group-2 { --group: var(--group-2); }
+.group-3 { --group: var(--group-3); }
+.compare td.group { background: color-mix(in srgb, var(--group) 5%, transparent); }
+.group-letter { display: inline-block; min-width: 1.4em; padding: 0 .3em; border-radius: 4px; background: color-mix(in srgb, var(--group) 16%, transparent); color: var(--group); font-size: .8rem; font-weight: 600; text-align: center; }
 .decide { display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; }
 
 /* Fingers need larger targets, and iOS zooms the page into any field with text under 16px. */
