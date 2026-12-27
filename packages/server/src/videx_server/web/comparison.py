@@ -17,6 +17,10 @@ COMPARED = ("pixels", "bitrate", "size")
 # usually means a truncated download, a different cut, or a frame-rate conversion. Stricter
 # than the possible-match tolerance, which only asks whether two files are the same video.
 DURATION_MISMATCH_US = 2_000_000
+# Files whose durations are all within this of each other share a letter in the Duration row.
+# Tighter than ``DURATION_MISMATCH_US``, as the letters only show how the durations fall; so a
+# file flagged against others never shares a letter with one of them.
+DURATION_GROUP_US = 1_000_000
 
 
 def _span(micros: int) -> str:
@@ -45,6 +49,36 @@ def _duration_mismatches(
             way = "shorter" if difference < 0 else "longer"
             out[f.id] = f"{_span(abs(difference))} {way} than #{other}"
     return out
+
+
+def _numbered(groups: list[set[int]], shown: list[Any]) -> dict[int, int]:
+    """For each file shown that is in one of the disjoint ``groups``, the number of its group,
+    from 0 in the order the groups appear."""
+    out: dict[int, int] = {}
+    numbered = 0
+    for f in shown:
+        group = next((g for g in groups if f.id in g), None)
+        if group is not None and f.id not in out:
+            out.update(dict.fromkeys(group, numbered))
+            numbered += 1
+    return out
+
+
+def _duration_groups(shown: list[Any]) -> dict[int, int]:
+    """For each file shown with a known duration, the number of its group of files whose
+    durations are within ``DURATION_GROUP_US`` of each other. A run of durations too long for one
+    group is split at its widest gap, so that the closest ones stay together. Empty when all the
+    known durations fall in one group, as there is then nothing to tell apart."""
+
+    def split(run: list[tuple[int, int]]) -> list[set[int]]:
+        if run[-1][0] - run[0][0] <= DURATION_GROUP_US:
+            return [{fid for _, fid in run}]
+        at = max(range(1, len(run)), key=lambda i: run[i][0] - run[i - 1][0])
+        return [*split(run[:at]), *split(run[at:])]
+
+    known = sorted((d, f.id) for f in shown if (d := f.technical.duration_us) is not None)
+    groups = split(known) if known else []
+    return _numbered(groups, shown) if len(groups) > 1 else {}
 
 
 def _primary_mismatches(
@@ -105,14 +139,7 @@ def _stream_groups(same_stream: dict[int, list[int]], shown: list[Any]) -> dict[
             group |= g
             groups.remove(g)
         groups.append(group)
-    out: dict[int, int] = {}
-    numbered = 0
-    for f in shown:
-        group = next((g for g in groups if f.id in g), None)
-        if group is not None and f.id not in out:
-            out.update(dict.fromkeys(group, numbered))
-            numbered += 1
-    return out
+    return _numbered(groups, shown)
 
 
 def _check_notes(f: Any) -> list[tuple[str, str]]:
@@ -154,11 +181,13 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
     to compare with is not marked. ``watch`` lists the files each unreviewed one can be watched
     beside: every other file shown. ``mismatch`` says how an unreviewed file's duration differs
     from the accepted files, or from the other unreviewed ones if none is accepted, when it
-    differs from all of them; ``codec_mismatch`` and ``scan_mismatch`` say what they have instead
-    when its video codec or scan type matches none of theirs. ``same_stream`` names the files
-    shown that have the same video stream as an unreviewed one, and ``stream_group`` numbers the
-    groups of files they make, accepted files included, so that each group can be shown alike.
-    ``check_notes`` says of every file whose detected issues may not be all it has, why.
+    differs from all of them, and ``duration_group`` numbers the groups of similar durations among
+    the files shown, if there is more than one; ``codec_mismatch`` and ``scan_mismatch`` say what
+    they have instead when its video codec or scan type matches none of theirs. ``same_stream``
+    names the files shown that have the same video stream as an unreviewed one, and
+    ``stream_group`` numbers the groups of files they make, accepted files included, so that each
+    group can be shown alike. ``check_notes`` says of every file whose detected issues may not be
+    all it has, why.
     """
 
     def values(f: Any) -> dict[str, int | None]:
@@ -204,6 +233,7 @@ def comparison(session: Session, video_files: list[Any]) -> dict[str, object] | 
         "best": best,
         "watch": watch,
         "mismatch": _duration_mismatches(unreviewed, against, by_id),
+        "duration_group": _duration_groups(shown),
         "codec_mismatch": _primary_mismatches("video_codec", unreviewed, against, by_id),
         "scan_mismatch": _primary_mismatches("scan_type", unreviewed, against, by_id),
         "same_stream": same_stream,

@@ -1,5 +1,6 @@
 import hashlib
 import html
+import itertools
 import re
 import uuid
 from importlib.metadata import version
@@ -940,7 +941,7 @@ def test_compare_panel_flags_durations_unlike_every_file_compared_with(
         panel = client.get(f"/videos/{video}").text.split('id="compare"', 1)[1]
         cells = re.findall(r"<th>Duration</th>(.*?)</tr>", panel)[0]
         ids = [int(i) for i in re.findall(r'<th><a href="/files/(\d+)">', panel)]
-        texts = re.findall(r"<td>(.*?)</td>", cells)
+        texts = re.findall(r"<td[^>]*>(.*?)</td>", cells)
         return {
             i: m.group(1)
             for i, text in zip(ids, texts, strict=True)
@@ -970,6 +971,56 @@ def test_compare_panel_flags_durations_unlike_every_file_compared_with(
     fresh = api.mutate("POST", "/videos", name="Fresh")["video_id"]
     a, b = add(fresh, 8, 100), add(fresh, 9, 160)
     assert flags(fresh) == {a: f"1:00 shorter than #{b}", b: f"1:00 longer than #{a}"}
+
+
+def test_compare_panel_groups_files_of_similar_duration(client: TestClient, api: Api) -> None:
+    numbers = itertools.count(1)
+
+    def add(video: int, seconds: float | None, assessment: str = "unreviewed") -> int:
+        n = next(numbers)
+        duration = None if seconds is None else int(seconds * 1_000_000)
+        return api.mutate(
+            "POST",
+            "/files",
+            fingerprint=fingerprint(f"{n:064x}", 1000 * n),
+            technical=technical(duration=duration),
+            filenames=[f"f{n}.mkv"],
+            video_id=video,
+            assessment=assessment,
+        )["file_id"]
+
+    def groups(name: str, *seconds: float | None, kept: float | None = None) -> list[str]:
+        """The letter and colour number of each file's duration, in the order given, with that
+        of a kept file last if there is one."""
+        video = api.mutate("POST", "/videos", name=name)["video_id"]
+        ids = [add(video, s) for s in seconds]
+        if kept is not None:
+            ids.append(add(video, kept, "kept"))
+        panel = client.get(f"/videos/{video}").text.split('id="compare"', 1)[1]
+        cells = re.findall(r"<th>Duration</th>(.*?)</tr>", panel)[0]
+        shown = [int(i) for i in re.findall(r'<th><a href="/files/(\d+)">', panel)]
+        marks = {}
+        for i, (attrs, text) in zip(
+            shown, re.findall(r"<td([^>]*)>(.*?)</td>", cells), strict=True
+        ):
+            letter = re.search(r'class="group-letter"[^>]*>(\w)<', text)
+            colour = re.search(r'class="group group-(\d)"', attrs)
+            assert (letter is None) == (colour is None)
+            marks[i] = letter[1] + colour[1] if letter and colour else ""
+        return [marks[i] for i in ids]
+
+    sign_in(client)
+    # No file is unlike every other, so none is flagged, but the split shows.
+    assert groups("Split", 10, 10, 10, 12, 12) == ["A0", "A0", "A0", "B1", "B1"]
+    # Accepted files are grouped too, and come first; unknown durations are left out.
+    assert groups("Kept", 10, None, 12.4, kept=12) == ["B1", "", "A0", "A0"]
+    # A file on its own has a letter, and the four colours repeat.
+    assert groups("Apart", 10, 20, 30, 40, 50) == ["A0", "B1", "C2", "D3", "E0"]
+    # Nothing to tell apart: one group, however many files.
+    assert groups("Alike", 10, 10.5, 11, None) == ["", "", "", ""]
+    assert groups("Unknown", None, None) == ["", ""]
+    # A run longer than a second is split at its widest gap, not chained together.
+    assert groups("Run", 10, 10.9, 11.1) == ["A0", "B1", "B1"]
 
 
 def test_compare_panel_flags_codecs_unlike_every_file_compared_with(
@@ -1111,7 +1162,7 @@ def test_compare_panel_marks_files_with_the_same_video_stream(client: TestClient
         f: f"B 3.0 KiB = same as #{d}",
     }
     page = client.get(f"/videos/{groups}").text
-    assert re.findall(r'<td class="stream stream-(\d)">', page) == ["0", "1", "0", "1"]
+    assert re.findall(r'<td class="group group-(\d)">', page) == ["0", "1", "0", "1"]
 
     # Two accepted files with one stream are not a decision left to make, so are not marked.
     decided = api.mutate("POST", "/videos", name="Decided")["video_id"]
