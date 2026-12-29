@@ -25,7 +25,7 @@ from videx_collector.batch import Batch, Cancelled, unchanged_copies
 from videx_collector.cache import HashCache
 from videx_collector.client import VidexClient
 from videx_collector.collecting import VIDEO_EXTENSIONS
-from videx_collector.comparing import DEFAULT_PROGRAM, Viewer, compare_argv, launch
+from videx_collector.comparing import DEFAULT_PROGRAM, Viewer, compare_argv, keep_aspect, launch
 from videx_collector.links import CompareRequest, PlayRequest, parse_link
 from videx_collector.locating import Candidate, Located, locate
 from videx_collector.ui import tasks
@@ -132,7 +132,7 @@ class LocalCopies(QObject):
         program = compare.program or DEFAULT_PROGRAM
         try:
             argv = compare_argv(compare.program, compare.arguments, left, right)
-            viewer = launch(argv)
+            viewer = launch(keep_aspect(argv))
         except ValueError as exc:
             QMessageBox.warning(self.window, "Videx", f"Check the comparing settings: {exc}.")
             return False

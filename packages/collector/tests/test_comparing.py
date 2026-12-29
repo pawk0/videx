@@ -14,7 +14,7 @@ from qt_helpers import add_files, make_window, wait_until
 from videx_collector.batch import Batch, ListedCopy
 from videx_collector.cache import CachedFile, HashCache
 from videx_collector.client import ApiError, VidexClient
-from videx_collector.comparing import CompareSettings, compare_argv, launch
+from videx_collector.comparing import CompareSettings, compare_argv, keep_aspect, launch
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import LocalSnapshot
 from videx_collector.links import (
@@ -106,6 +106,55 @@ def test_compare_command_substitutes_paths_only_once() -> None:
 def test_unusable_compare_arguments_are_rejected(arguments: str) -> None:
     with pytest.raises(ValueError, match="compare arguments"):
         _ = compare_argv("vc", arguments, Path("a"), Path("b"))
+
+
+def fake_help(monkeypatch: pytest.MonkeyPatch, answer: bytes | Exception) -> list[list[str]]:
+    """Make every program answer ``--help`` with ``answer``; the command lines run so far."""
+    asked: list[list[str]] = []
+
+    def run(argv: list[str], **_options: object) -> subprocess.CompletedProcess[bytes]:
+        asked.append(argv)
+        if isinstance(answer, Exception):
+            raise answer
+        return subprocess.CompletedProcess(argv, 0, answer)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return asked
+
+
+@pytest.mark.parametrize("program", ["video-compare", "/opt/Video-Compare.exe"])
+def test_video_compare_is_told_not_to_stretch(
+    monkeypatch: pytest.MonkeyPatch, program: str
+) -> None:
+    asked = fake_help(monkeypatch, b"    -x, --aspect-view-mode\n        initial aspect view mode")
+    # First, so that a mode in the configured arguments wins.
+    assert keep_aspect([program, "-x", "stretch", "a", "b"]) == [
+        program,
+        "--aspect-view-mode",
+        "original",
+        "-x",
+        "stretch",
+        "a",
+        "b",
+    ]
+    assert asked == [[program, "--help"]]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [b"    -w, --window-size", FileNotFoundError(), subprocess.TimeoutExpired("video-compare", 3)],
+)
+def test_a_video_compare_without_the_option_is_started_as_configured(
+    monkeypatch: pytest.MonkeyPatch, answer: bytes | Exception
+) -> None:
+    _ = fake_help(monkeypatch, answer)
+    assert keep_aspect(["video-compare", "a", "b"]) == ["video-compare", "a", "b"]
+
+
+def test_other_viewers_are_not_asked_for_help(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = fake_help(monkeypatch, b"--aspect-view-mode")
+    assert keep_aspect(["/opt/mpv", "a", "b"]) == ["/opt/mpv", "a", "b"]
+    assert asked == []
 
 
 def test_a_viewer_that_fails_reports_its_output() -> None:
