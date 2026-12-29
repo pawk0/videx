@@ -16,6 +16,9 @@ from typing import IO
 DEFAULT_PROGRAM = "video-compare"
 DEFAULT_ARGUMENTS = "{left} {right}"
 OUTPUT_LIMIT = 400  # Characters of the viewer's last output shown when it fails.
+HELP_TIMEOUT = 3.0  # Seconds video-compare may take to print its help.
+# Console viewers would otherwise open an empty console window on Windows.
+_NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _PLACEHOLDER = re.compile(r"\{(left|right)\}")
 
@@ -42,6 +45,33 @@ def compare_argv(program: str, arguments: str, left: Path, right: Path) -> list[
     paths = {"left": str(left), "right": str(right)}
     # One pass per token, so a path that itself contains "{right}" is never substituted again.
     return [program, *(_PLACEHOLDER.sub(lambda m: paths[m.group(1)], t) for t in tokens)]
+
+
+def keep_aspect(argv: Sequence[str]) -> list[str]:
+    """``argv``, with video-compare told to keep the picture's shape.
+
+    It stretches the picture to its window by default, which distorts any video of another shape
+    than a maximized or full-screen window. The option goes first, so that one in the configured
+    arguments wins. Releases before 20260502 refuse to start with it, so the help is asked;
+    other viewers are left alone."""
+    program, *arguments = argv
+    if not Path(program).stem.lower().startswith(DEFAULT_PROGRAM):
+        return list(argv)
+    try:
+        shown = subprocess.run(
+            [program, "--help"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=HELP_TIMEOUT,
+            check=False,
+            creationflags=_NO_CONSOLE,
+        ).stdout
+    except OSError, subprocess.TimeoutExpired:
+        return list(argv)  # Starting it reports what is wrong.
+    if b"--aspect-view-mode" not in shown:
+        return list(argv)
+    return [program, "--aspect-view-mode", "original", *arguments]
 
 
 @dataclass(slots=True)
@@ -82,8 +112,7 @@ def launch(argv: Sequence[str]) -> Viewer:
             stdin=subprocess.DEVNULL,
             stdout=output,
             stderr=subprocess.STDOUT,
-            # Console viewers would otherwise open an empty console window on Windows.
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=_NO_CONSOLE,
         )
     except BaseException:
         output.close()
