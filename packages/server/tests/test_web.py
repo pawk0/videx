@@ -446,7 +446,7 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     opened = start_queue(client, "/files?video=unidentified&q=clip", b)
     assert opened == f"/files/{b}?queue=2"
     page = client.get(opened).text
-    assert "Unidentified · 4 left" in page
+    assert "Unidentified · 2 of 4 · 4 left" in page
     assert 'href="/files?video=unidentified&amp;q=clip">Back to list' in page
     assert f'<span class="muted">File #{b}</span> clip b.mkv</h1>' in page
     assert 'class="inline new-video"' in page
@@ -469,7 +469,7 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     after = post(f"/files/{b}/assign", b, video_id=str(video), **queue)
     assert after == f"/files/{c}?queue=2&done={b}"
     page = client.get(after).text
-    assert "Unidentified · 3 left" in page  # b dropped out; c took its place.
+    assert "Unidentified · 3 of 4 · 3 left" in page  # On to c; b is done.
     assert f"#{b}</a> assigned to" in page
     assert f'value="/files/{b}?queue=2"' in page  # Undo returns to b.
 
@@ -493,7 +493,8 @@ def test_unidentified_queue_moves_on_after_assigning(client: TestClient, api: Ap
     assert after == f"/files/{d}?queue=2&done={c}"
     last = post(f"/files/{d}/assign", d, video_id=str(video), **queue)
     assert last == f"/files/{d}?queue=2&done={d}"
-    assert "End of the list" in client.get(last).text
+    page = client.get(last).text
+    assert "End of the list" in page and "Unidentified · 4 of 4 · 2 left" in page  # a and b.
     # Without the queue, assigning stays on the file as before.
     assert post(f"/files/{a}/assign", a, video_id=str(video)) == f"/files/{a}"
 
@@ -514,7 +515,7 @@ def test_rejected_files_do_not_wait_to_be_identified(client: TestClient, api: Ap
     assert "1 rejected file without a video is left out" in listing
     assert "rejected file" not in client.get("/files").text  # Only the unidentified list says so.
     page = client.get(start_queue(client, "/files?video=unidentified")).text
-    assert "Unidentified · 2 left" in page
+    assert "Unidentified · 1 of 2 · 2 left" in page
     assert f'href="/files/{b}?queue=1">Skip' in page  # Past the rejected file.
 
     # Rejecting a file from the queue keeps the queue; the file drops out of it.
@@ -531,7 +532,7 @@ def test_rejected_files_do_not_wait_to_be_identified(client: TestClient, api: Ap
     )
     assert response.status_code == 303, response.text
     page = client.get(response.headers["location"]).text
-    assert "Unidentified · 1 left" in page
+    assert "Unidentified · 2 of 2 · 1 left" in page
     assert f'href="/files/{a}?queue=1">' in page  # Prev
     assert f'value="/files/{b}?queue=1"' in page  # The form keeps the queue.
 
@@ -553,11 +554,11 @@ def test_unidentified_queue_keeps_every_filter(client: TestClient, api: Api) -> 
     opened = start_queue(client, listing)
     assert opened == f"/files/{first}?queue=1"
     page = client.get(opened).text
-    assert "Unidentified · 3 left" in page  # Not the kept one.
+    assert "Unidentified · 1 of 3 · 3 left" in page  # Not the kept one.
     assert f'href="/files/{provisional}?queue=1">Skip' in page
     assert 'href="/files?video=unidentified&amp;assessment=unreviewed">Back to list' in page
     page = client.get(start_queue(client, listing + "&fingerprint=complete")).text
-    assert "Unidentified · 2 left" in page  # Nor the provisional one.
+    assert "Unidentified · 1 of 2 · 2 left" in page  # Nor the provisional one.
 
     # The queue's filter and the assessment that "Assign & keep" posts do not mix.
     response = client.post(
@@ -1227,7 +1228,7 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     opened = start_queue(client, "/videos?files=to_compare")
     assert opened == f"/videos/{a}?queue=1"
     page = client.get(opened).text
-    assert "Videos to compare · 2 left" in page
+    assert "Videos to compare · 1 of 2 · 2 left" in page
     assert f'href="/videos/{b}?queue=1">Skip' in page
     decided = f"/videos/{a}/decided?queue=1"
     assert f'value="{decided}"' in page
@@ -1252,7 +1253,7 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     assert reject(a_new, decided) == decided
     stay = client.get(decided, follow_redirects=False)
     assert stay.headers["location"] == opened
-    assert "Videos to compare · 2 left" in client.get(opened).text
+    assert "Videos to compare · 1 of 2 · 2 left" in client.get(opened).text
 
     # The last one: on to b, with a note about a.
     reject(a_other, decided)
@@ -1260,7 +1261,7 @@ def test_compare_queue_moves_on_when_a_video_is_done(client: TestClient, api: Ap
     assert moved.status_code == 303
     assert moved.headers["location"] == f"/videos/{b}?queue=1&done={a}"
     page = client.get(moved.headers["location"]).text
-    assert "Videos to compare · 1 left" in page
+    assert "Videos to compare · 2 of 2 · 1 left" in page
     assert "has no files left to compare" in page
     # Going back shows a itself, not b again.
     back_on_a = client.get(opened, follow_redirects=False)
@@ -1333,7 +1334,7 @@ def test_compare_queue_keeps_the_list_filters(client: TestClient, api: Api) -> N
     opened = start_queue(client, "/videos?files=to_compare&clip=not_clip")
     assert opened == f"/videos/{full}?queue=1"
     page = client.get(opened).text
-    assert "Videos to compare · 2 left" in page
+    assert "Videos to compare · 1 of 2 · 2 left" in page
     assert f'href="/videos/{other}?queue=1">Skip' in page
     assert 'href="/videos?clip=not_clip&amp;files=to_compare">Back to list' in page
     # The last video of the filtered list ends the queue, though the clip still waits.
@@ -1341,7 +1342,7 @@ def test_compare_queue_keeps_the_list_filters(client: TestClient, api: Api) -> N
     assert "End of the list" in last
 
     clips = client.get(start_queue(client, "/videos?files=to_compare&clip=without_source")).text
-    assert "Videos to compare · 1 left" in clips
+    assert "Videos to compare · 1 of 1 · 1 left" in clips
     assert "Back to list" in clips and "clip=without_source" in clips
     # An unknown clip filter is ignored rather than matching nothing.
     assert "· 3 left" in client.get(start_queue(client, "/videos?files=to_compare&clip=x")).text

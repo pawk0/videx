@@ -24,12 +24,15 @@ MAX_QUEUES = 200
 class QueuePosition:
     """Where an item sits in a review queue.
 
-    ``index`` is 1-based and ``None`` when the item no longer needs review; ``total`` counts
-    the items that still do.
+    ``index`` is its 1-based place among all ``total`` items the queue was started with, done
+    ones included, so neither changes on the way; ``None`` when the item is not in the queue.
+    ``left`` counts the items still waiting, and ``waiting`` says whether this is one of them.
     """
 
     index: int | None
     total: int
+    left: int
+    waiting: bool
     previous_id: int | None
     next_id: int | None
 
@@ -46,8 +49,10 @@ def position(item_ids: Sequence[int], waiting: Collection[int], item_id: int) ->
     after = [i for i in item_ids[at + 1 :] if i in waiting]
     here = at >= 0 and item_id in waiting
     return QueuePosition(
-        index=len(before) + 1 if here else None,
-        total=len(before) + here + len(after),
+        index=at + 1 if at >= 0 else None,
+        total=len(item_ids),
+        left=len(before) + here + len(after),
+        waiting=here,
         previous_id=before[-1] if before else None,
         next_id=after[0] if after else None,
     )

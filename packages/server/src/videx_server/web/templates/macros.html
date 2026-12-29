@@ -84,10 +84,10 @@ When the file was added to the catalog. ≈ marks an estimate; blank where it wa
 {%- endmacro %}
 {% macro queue_nav(queue, position, label, title, finished) -%}
 <nav class="queue panel" aria-label="{{ label }}, one by one">
-  <strong>{{ title }} · {{ position.total }} left</strong>
+  <strong>{{ title }} · {% if position.index %}{{ position.index }} of {{ position.total }} · {% endif %}{{ position.left }} left</strong>
   {% if position.previous_id %}<a href="{{ queue.item_url(position.previous_id) }}">‹ Prev</a>{% else %}<span class="muted">‹ Prev</span>{% endif %}
-  {% if position.next_id %}<a href="{{ queue.item_url(position.next_id) }}">{{ "Skip" if position.index else "Next" }} ›</a>
-  {% elif position.total %}<span class="muted">End of the list</span>{% if position.previous_id %} <a href="/queues/{{ queue.id }}">Back to the first one left</a>{% endif %}
+  {% if position.next_id %}<a href="{{ queue.item_url(position.next_id) }}">{{ "Skip" if position.waiting else "Next" }} ›</a>
+  {% elif position.left %}<span class="muted">End of the list</span>{% if position.previous_id %} <a href="/queues/{{ queue.id }}">Back to the first one left</a>{% endif %}
   {% else %}<span>{{ finished }}</span>{% endif %}
   <a href="{{ queue.list_url }}">Back to list</a>
 </nav>
