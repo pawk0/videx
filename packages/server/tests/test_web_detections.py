@@ -203,7 +203,7 @@ def test_unidentified_queue_keeps_the_issue_filter(client: TestClient, api: Api)
     opened = start_queue(client, "/files?video=unidentified&issue=audio_missing")
     assert opened == f"/files/{first}?queue=1"
     page = client.get(opened).text
-    assert "Unidentified · 2 left" in page
+    assert "Unidentified · 1 of 2 · 2 left" in page
     assert f'href="/files/{last}?queue=1">Skip' in page
     assert 'href="/files?video=unidentified&amp;issue=audio_missing">Back to list' in page
 
@@ -224,9 +224,9 @@ def test_unidentified_queue_keeps_the_issue_filter(client: TestClient, api: Api)
     assert response.headers["location"] == f"/files/{last}?queue=1&done={first}"
     # "Any issue" is carried too, and an unknown value is dropped.
     page = client.get(start_queue(client, "/files?video=unidentified&issue=any")).text
-    assert "Unidentified · 1 left" in page
+    assert "Unidentified · 1 of 1 · 1 left" in page
     page = client.get(start_queue(client, "/files?video=unidentified&issue=made_up")).text
-    assert "Unidentified · 2 left" in page  # The clean file and this one.
+    assert "Unidentified · 1 of 2 · 2 left" in page  # The clean file and this one.
 
 
 def compared_issues(client: TestClient, video: int) -> list[str]:

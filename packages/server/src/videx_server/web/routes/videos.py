@@ -195,7 +195,7 @@ async def video_decided(request: Request, video_id: int) -> Response:
         if queue is None:
             return f"/videos/{video_id}"
         position = queue.position(session, video_id)
-        if position.index is not None or position.next_id is None:
+        if position.waiting or position.next_id is None:
             return queue.item_url(video_id)
         return queue.item_url(position.next_id, done=video_id)
 

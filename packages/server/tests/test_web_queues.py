@@ -61,13 +61,13 @@ def assess(client: TestClient, api: Api, page: str, file_id: int, assessment: st
 
 def test_position_steps_over_items_that_are_done() -> None:
     items = [5, 3, 9, 1]
-    assert queues.position(items, {5, 9, 1}, 9) == queues.QueuePosition(2, 3, 5, 1)
-    # A done item keeps its place; numbers waiting elsewhere do not count.
-    assert queues.position(items, {5, 9, 7}, 3) == queues.QueuePosition(None, 2, 5, 9)
-    assert queues.position(items, {5}, 5) == queues.QueuePosition(1, 1, None, None)
-    assert queues.position(items, set(), 1) == queues.QueuePosition(None, 0, None, None)
+    assert queues.position(items, {5, 9, 1}, 9) == queues.QueuePosition(3, 4, 3, True, 5, 1)
+    # A done item keeps its place and counts in the total; numbers waiting elsewhere do not.
+    assert queues.position(items, {5, 9, 7}, 3) == queues.QueuePosition(2, 4, 2, False, 5, 9)
+    assert queues.position(items, {5}, 5) == queues.QueuePosition(1, 4, 1, True, None, None)
+    assert queues.position(items, set(), 1) == queues.QueuePosition(4, 4, 0, False, None, None)
     # An item outside the queue: on to its first one.
-    assert queues.position(items, {3, 1}, 7) == queues.QueuePosition(None, 2, None, 3)
+    assert queues.position(items, {3, 1}, 7) == queues.QueuePosition(None, 4, 2, False, None, 3)
 
 
 @pytest.mark.parametrize("sort", ["same_stream", "gap", "unreviewed", "unreviewed_size"])
@@ -96,7 +96,7 @@ def test_decisions_do_not_move_a_video_in_the_compare_queue(
     # On to the video that followed in the list, not back to the first; then the list ends.
     assert link(page, "Skip") == f"/videos/{last}?queue=1"
     page = client.get(link(page, "Skip")).text
-    assert "End of the list" in page and "3 left" in page
+    assert "End of the list" in page and "Videos to compare · 3 of 3 · 3 left" in page
     # Back the way we came.
     for video in reversed(order[:-1]):
         assert link(page, "Prev") == f"/videos/{video}?queue=1"
@@ -107,6 +107,9 @@ def test_decisions_do_not_move_a_video_in_the_compare_queue(
     back = assess(client, api, page, first_files[0], "rejected")
     moved = client.get(back, follow_redirects=False)
     assert moved.headers["location"] == f"/videos/{second}?queue=1&done={first}"
+    # The place counts the finished video, which keeps its own.
+    assert "Videos to compare · 2 of 3 · 2 left" in client.get(back).text
+    assert "Videos to compare · 1 of 3 · 2 left" in client.get(f"/videos/{first}?queue=1").text
 
 
 def test_decisions_do_not_move_a_file_in_the_unidentified_queue(
@@ -118,7 +121,7 @@ def test_decisions_do_not_move_a_file_in_the_unidentified_queue(
     opened = start_queue(client, "/files?video=unidentified&sort=assessment", b)
     # "Kept" sorts before "unreviewed", but the file after b is still c.
     page = client.get(assess(client, api, client.get(opened).text, b, "kept")).text
-    assert "Unidentified · 3 left" in page  # Kept, but still without a video.
+    assert "Unidentified · 2 of 3 · 3 left" in page  # Kept, but still without a video.
     assert link(page, "Skip") == f"/files/{c}?queue=1"
     assert link(page, "Prev") == f"/files/{a}?queue=1"
     response = client.post(
@@ -142,13 +145,13 @@ def test_a_queue_keeps_the_items_it_was_started_with(client: TestClient, api: Ap
     api.mutate("POST", "/files", filenames=["later.mkv"])
     api.mutate("DELETE", f"/files/{b}", expected_revision=1)
     page = client.get(opened).text
-    # Neither the file added since nor the deleted one.
-    assert "Unidentified · 2 left" in page
+    # The file added since is not in it; the deleted one is no longer left.
+    assert "Unidentified · 1 of 3 · 2 left" in page
     assert link(page, "Skip") == f"/files/{c}?queue=1"
     assert "End of the list" in client.get(f"/files/{c}?queue=1").text
     # Started again, the list is as it is now.
     page = client.get(start_queue(client, "/files?video=unidentified")).text
-    assert "Unidentified · 3 left" in page
+    assert "Unidentified · 1 of 3 · 3 left" in page
 
 
 def test_a_queue_has_an_address_of_its_own(client: TestClient, api: Api) -> None:
