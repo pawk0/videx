@@ -10,6 +10,19 @@ thresholds were set on synthetic names (`fixtures/filenames/matching.json`). Whe
 filename is misranked, add the pair or ranking there first, then adjust. Language-specific
 episode/part words (only English ones are recognized) are a likely first addition.
 
+## Update the possible-match index instead of reloading it
+
+`matching.IndexCache` keeps the index until the catalog changes, so Skip in the Unidentified queue
+is fast, but assigning a file changes the catalog and the next page loads all of it again: about
+95 ms against 20 ms on a generated catalog of 5,000 videos, and more on a slower server. Replacing
+only the changed videos and provisional records would save most of that.
+
+- The latest receipt says that something changed, not what. Either find the changed records, for
+  example by their revisions, or have the services that change them say so.
+- The word index, the stream sizes and the word weights must change along with a record, also when
+  it is deleted or merged. A test should compare the updated index with a newly loaded one.
+- Pages may be scoring files against the index while it is updated.
+
 ## Possible duplicate videos page
 
 A page listing pairs of already-identified videos that look alike (names, their files' names,

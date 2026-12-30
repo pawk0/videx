@@ -376,6 +376,8 @@ def identify_many(
     )
 
 
-def suggest_for_file(session: Session, file: File, limit: int = 20) -> list[matching.Suggestion]:
+def suggest_for_file(
+    session: Session, indexes: matching.IndexCache, file: File, limit: int = 20
+) -> list[matching.Suggestion]:
     """Possible matches for a catalog file from all its encountered names; never itself."""
-    return matching.load_index(session).suggest(matching.query_for_file(session, file), limit)
+    return indexes.get(session).suggest(matching.query_for_file(session, file), limit)

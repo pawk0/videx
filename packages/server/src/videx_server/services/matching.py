@@ -38,23 +38,32 @@ Scoring, one combined score compared with ``THRESHOLD``:
 Resolution and codec are not compared otherwise: another encode of the same video often
 differs in them, and unrelated videos often share them.
 
-The index loads the catalog once, so many files can be scored against one load. Normalized names
-are remembered between loads (``name_forms``), since normalizing is most of the work of a load.
+The index loads the whole catalog, so it is kept until the catalog changes (``IndexCache``): going
+through unidentified files one by one without assigning them loads it once. Normalized names are
+remembered between loads (``name_forms``), since normalizing is most of the work of a load.
 """
 
 import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
+from threading import Lock
 from typing import Any, Literal
 
-from rapidfuzz import fuzz
-from sqlalchemy import select
+from rapidfuzz import fuzz, process
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from videx_server.db.models import File, FileFilename, FileVideoStream, Video
+from videx_server.db.models import (
+    File,
+    FileFilename,
+    FileVideoStream,
+    OperationReceipt,
+    Video,
+)
 from videx_server.naming.engine import split_extension
 
 THRESHOLD = 0.6
@@ -330,27 +339,40 @@ class Weights:
         return sum(self(t) for t in tokens)
 
 
-def _typo_similarity(a: str, b: str) -> float:
-    # A ratio of at least TYPO_SIMILARITY is impossible when the lengths differ too much.
-    if 200 * min(len(a), len(b)) < TYPO_SIMILARITY * (len(a) + len(b)):
-        return 0.0
-    return fuzz.ratio(a, b, score_cutoff=TYPO_SIMILARITY) / 100
+type NearWords = Mapping[str, Mapping[str, float]]
 
 
-def _matched_weight(a: Name, b: Name, weights: Weights) -> float:
+def near_words(words: Iterable[str], others: Sequence[str]) -> NearWords:
+    """For each word that matches a different one on the other side despite a typo, those it
+    matches and how similar they are, from either side. Both sides hold only words long enough
+    for that (``Name.loose``).
+
+    Found once for all the names to compare, since comparing words is most of the work of
+    comparing names."""
+    near: dict[str, dict[str, float]] = defaultdict(dict)
+    for word in set(words):
+        for other, ratio, _ in process.extract(  # pyrefly: ignore[no-matching-overload]
+            word, others, scorer=fuzz.ratio, score_cutoff=TYPO_SIMILARITY, limit=None
+        ):
+            if other != word:
+                near[word][other] = near[other][word] = ratio / 100
+    return dict(near)
+
+
+def _matched_weight(a: Name, b: Name, weights: Weights, near: NearWords) -> float:
     """Weight of a's words found in b, exactly or, for longer words, with a small typo."""
     total = 0.0
     for token in a.tokens:
         if token in b.tokens:
             total += weights(token)
-        elif b.loose and token in a.loose:
-            total += weights(token) * max(_typo_similarity(token, t) for t in b.loose)
+        elif similar := near.get(token):
+            total += weights(token) * max((similar.get(t, 0.0) for t in b.loose), default=0.0)
     return total
 
 
-def word_overlap(a: Name, b: Name, weights: Weights) -> float:
+def word_overlap(a: Name, b: Name, weights: Weights, near: NearWords) -> float:
     """Weighted overlap of two names' words: shared words count by how rare they are."""
-    shared = (_matched_weight(a, b, weights) + _matched_weight(b, a, weights)) / 2
+    shared = (_matched_weight(a, b, weights, near) + _matched_weight(b, a, weights, near)) / 2
     if not shared:
         return 0.0
     size_a, size_b = weights.total(a.tokens), weights.total(b.tokens)
@@ -360,9 +382,10 @@ def word_overlap(a: Name, b: Name, weights: Weights) -> float:
     return (jaccard + shared / min(size_a, size_b)) / 2
 
 
-def name_similarity(a: Name, b: Name, weights: Weights) -> float:
-    """0 to 1. Names sharing no word, even allowing a typo, are not similar at all."""
-    words = word_overlap(a, b, weights)
+def name_similarity(a: Name, b: Name, weights: Weights, near: NearWords) -> float:
+    """0 to 1. Names sharing no word, even allowing a typo, are not similar at all. ``near``
+    holds the ``near_words`` of both names."""
+    words = word_overlap(a, b, weights, near)
     if not words:
         return 0.0
     # Characters catch spelling variants the words miss; words carry most of the weight so
@@ -533,40 +556,42 @@ class Index:
         self._always = {i for i, c in enumerate(candidates) if c.kind == "provisional_file"}
         self.weights = Weights([d for c in candidates for d in c.documents])
 
-    def _related(self, names: list[Name], stream: VideoStream | None) -> list[Candidate]:
+    def _related(
+        self, names: list[Name], stream: VideoStream | None, near: NearWords
+    ) -> list[Candidate]:
         positions = set(self._always)
         if stream is not None:
             positions |= self._by_stream_size.get(stream.byte_size, set())
-        loose = {t for n in names for t in n.loose}
-        for name in names:
-            for token in name.tokens:
-                positions |= self._postings.get(token, set())
-        for word in self._loose:
-            if any(_typo_similarity(word, t) for t in loose):
-                positions |= self._postings[word]
+        for token in {t for n in names for t in n.tokens}:
+            for word in (token, *near.get(token, ())):
+                positions |= self._postings.get(word, set())
         return [self.candidates[i] for i in sorted(positions)]
 
     def suggest(self, query: Query, limit: int = 20) -> list[Suggestion]:
         forms = (form for filename in query.filenames for form in name_forms(filename))
         names = list({n.text: n for n in forms if n.text}.values())
-        related = self._related(names, query.stream)
-        scored = [s for c in related if (s := self._score(query, names, c))]
+        near = near_words((t for n in names for t in n.loose), self._loose)
+        related = self._related(names, query.stream, near)
+        scored = [s for c in related if (s := self._score(query, names, c, near))]
         scored.sort(key=lambda s: (-s.rank, s.id))
         return [s.suggestion() for s in scored[:limit]]
 
-    def _best(self, names: list[Name], others: list[Name]) -> float:
+    def _best(self, names: list[Name], others: Iterable[Name], near: NearWords) -> float:
         return max(
-            (name_similarity(a, b, self.weights) for a in names for b in others), default=0.0
+            (name_similarity(a, b, self.weights, near) for a in names for b in others),
+            default=0.0,
         )
 
-    def _score(self, query: Query, names: list[Name], candidate: Candidate) -> Scored | None:
+    def _score(
+        self, query: Query, names: list[Name], candidate: Candidate, near: NearWords
+    ) -> Scored | None:
         if candidate.kind == "video" and candidate.id == query.exclude_video_id:
             return None
         if candidate.kind == "provisional_file" and candidate.id == query.exclude_file_id:
             return None
         reasons: list[Reason] = []
-        title = self._best(names, list(candidate.titles.values()))
-        filename = self._best(names, list(candidate.names.values()))
+        title = self._best(names, candidate.titles.values(), near)
+        filename = self._best(names, candidate.names.values(), near)
         if title >= NAME_FLOOR:
             reasons.append("title_similarity")
         if filename >= NAME_FLOOR:
@@ -646,6 +671,27 @@ def load_index(session: Session) -> Index:
     ):
         provisional[file_id].add_name(name_forms(filename))
     return Index([*videos.values(), *provisional.values()])
+
+
+class IndexCache:
+    """The index of one database, loaded again only once the catalog has changed.
+
+    Every catalog change saves a receipt with it, and receipts are kept (docs/SCHEMA.md
+    ``operation_receipts``), so the index is current while the latest receipt is the same."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()  # Pages opened at the same time wait for one load.
+        self._loaded: tuple[str | None, Index] | None = None
+
+    def get(self, session: Session) -> Index:
+        """The index of the catalog as ``session``, a read transaction, sees it."""
+        latest = session.scalar(
+            select(OperationReceipt.operation_id).order_by(text("rowid DESC")).limit(1)
+        )
+        with self._lock:
+            if self._loaded is None or self._loaded[0] != latest:
+                self._loaded = (latest, load_index(session))
+            return self._loaded[1]
 
 
 def query_for_file(session: Session, file: File) -> Query:

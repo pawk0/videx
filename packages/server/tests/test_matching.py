@@ -6,8 +6,9 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
-from server_helpers import HASH_A, HASH_B, Api, fingerprint, technical
+from server_helpers import HASH_A, HASH_B, Api, fingerprint, start_queue, technical
 from test_web import sign_in
 from videx_server.services import matching as m
 from videx_server.services import queries, reads
@@ -19,10 +20,12 @@ NO_WEIGHTS = m.Weights([])
 MINUTE = 60_000_000
 
 
+def name_similarity(a: m.Name, b: m.Name, weights: m.Weights = NO_WEIGHTS) -> float:
+    return m.name_similarity(a, b, weights, m.near_words(a.loose, b.loose))
+
+
 def similarity(a: str, b: str) -> float:
-    return max(
-        m.name_similarity(x, y, NO_WEIGHTS) for x in m.name_forms(a) for y in m.name_forms(b)
-    )
+    return max(name_similarity(x, y) for x in m.name_forms(a) for y in m.name_forms(b))
 
 
 def video(video_id: int, title: str, **metadata: Any) -> m.Candidate:
@@ -149,8 +152,8 @@ def test_rare_shared_words_count_more_than_common_ones() -> None:
     weights = m.Weights([*documents, m.normalize("paris trip.mp4").tokens])
     assert weights("vlog") < weights("paris") < weights("unseen")
     query = m.normalize("paris vlog.mp4")
-    rare = m.name_similarity(query, m.normalize("paris trip.mp4"), weights)
-    common = m.name_similarity(query, m.normalize("rome vlog.mp4"), weights)
+    rare = name_similarity(query, m.normalize("paris trip.mp4"), weights)
+    common = name_similarity(query, m.normalize("rome vlog.mp4"), weights)
     assert rare > common
 
 
@@ -263,7 +266,8 @@ def test_file_suggestions_return_scores_best_first(api: Api, services: Services)
     )["file_id"]
     with services.database.read() as session:
         file = queries.get_file(session, file_id)
-        [best] = reads.suggest_for_file(session, file)  # Neighbouring episodes drop out.
+        # Neighbouring episodes drop out.
+        [best] = reads.suggest_for_file(session, services.match_indexes, file)
     assert best.kind == "video" and best.id == episode[4]
     assert best.score == 1.0
     assert best.reasons == [
@@ -285,6 +289,39 @@ def test_later_loads_reuse_names_and_see_a_renamed_video(api: Api, services: Ser
     api.mutate("PATCH", f"/videos/{video_id}", expected_revision=1, name="Loud Mountain")
     with services.database.read() as session:
         assert [s.id for s in m.load_index(session).suggest(query)] == [video_id]
+
+
+def test_index_is_loaded_again_only_after_the_catalog_changes(
+    client: TestClient, api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.mutate("POST", "/videos", name="Quiet Harbour")
+    first, second = (
+        api.mutate("POST", "/files", fingerprint=fingerprint(h), filenames=[name])["file_id"]
+        for h, name in ((HASH_A, "Garden Tour.mkv"), (HASH_B, "Loud Mountain.mkv"))
+    )
+    loads = 0
+    load_index = m.load_index
+
+    def counted(session: Session) -> m.Index:
+        nonlocal loads
+        loads += 1
+        return load_index(session)
+
+    monkeypatch.setattr(m, "load_index", counted)
+    sign_in(client)
+    # Going from file to file, as with Skip in the review queue, changes nothing.
+    location = start_queue(client, "/files?video=unidentified")
+    assert client.get(location).status_code == 200
+    assert "similar to the video title" not in client.get(f"/files/{second}").text
+    assert client.get(f"/files/{first}").status_code == 200
+    assert loads == 1
+    # Any change to the catalog shows on the next page.
+    video_id = api.mutate("POST", "/videos", name="Loud Mountain")["video_id"]
+    assert "similar to the video title" in client.get(f"/files/{second}").text
+    assert loads == 2
+    api.mutate("PATCH", f"/videos/{video_id}", expected_revision=1, name="Something Else")
+    assert "similar to the video title" not in client.get(f"/files/{second}").text
+    assert loads == 3
 
 
 def test_file_page_shows_score_and_hides_merge_for_a_contradicting_record(
