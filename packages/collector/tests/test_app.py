@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from qt_helpers import add_files, make_window, wait_until
 from videx_collector import app, batch
-from videx_collector.batch import Collected, CollectJob
+from videx_collector.batch import BatchProgress, Collected, CollectJob, FileChecking
 from videx_collector.cache import HashCache
 from videx_collector.client import UncertainOutcome, VidexClient
 from videx_collector.collecting import CollectedFile, Selection, select
@@ -1057,6 +1057,38 @@ def test_files_the_cache_spared_reading_are_counted_after_the_batch(
         assert window.status.text().endswith("suggested as you type. " + note)
     else:
         assert window.status.text() == "Queued: 3. " + note
+
+
+def test_checking_before_collecting_shows_a_running_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a.mkv", "b.mkv", "c.mkv"):
+        (tmp_path / name).write_bytes(b"1")
+    window = make_window(tmp_path)
+    add_files(window, [tmp_path])
+    more, finish = threading.Event(), threading.Event()
+
+    def collect_batch(_client: object, _job: object, emit: Any, *_args: object) -> None:
+        emit(FileChecking(1, 3))
+        more.wait(10)
+        emit(FileChecking(2, 3))
+        emit(BatchProgress(1, 2, 0))  # Moves the bar, to show that the count above arrived.
+        finish.wait(10)
+
+    monkeypatch.setattr(main_window, "collect_batch", collect_batch)
+    monkeypatch.setattr(window, "client", ClosingClient)
+    try:
+        window.collect()
+        assert window.status.text() == "Checking 3 files…"
+        wait_until(lambda: window.status.text() == "Checking 2 of 3…")
+        window.cancel()
+        more.set()
+        wait_until(lambda: window.progress.value() == 500)
+        assert window.status.text() == "Cancelling…"
+    finally:
+        more.set()
+        finish.set()
+    wait_until(lambda: not window.running)
 
 
 def test_read_again_collects_only_the_files_it_can_complete(

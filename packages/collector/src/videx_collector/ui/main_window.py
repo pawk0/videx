@@ -52,6 +52,7 @@ from videx_collector.batch import (
     Batch,
     BatchProgress,
     Collected,
+    FileChecking,
     FileStarted,
     Refreshed,
     collect_batch,
@@ -917,7 +918,7 @@ class MainWindow(QMainWindow):
             if isinstance(value, FileStarted):
                 self.current_file = f"Collecting {value.index + 1} of {value.total}: {value.name}"
                 self.status.setText(self.current_file)
-            elif isinstance(value, BatchProgress):
+            elif isinstance(value, FileChecking | BatchProgress):
                 self._show_progress(value)
             elif isinstance(value, Collected):
                 self.batch.replace(targets[value.index], value.item)
@@ -957,7 +958,11 @@ class MainWindow(QMainWindow):
             saving=True,
         )
 
-    def _show_progress(self, value: BatchProgress) -> None:
+    def _show_progress(self, value: FileChecking | BatchProgress) -> None:
+        if isinstance(value, FileChecking):
+            if not self.cancel_event.is_set():
+                self.status.setText(f"Checking {value.index + 1} of {value.total}…")
+            return
         if value.total <= 0:
             return
         self.progress.setValue(min(1000, value.done * 1000 // value.total))

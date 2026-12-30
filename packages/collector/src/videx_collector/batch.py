@@ -42,6 +42,17 @@ type Cancelled = Callable[[], bool]
 
 # ---------------------------------------------------------------- progress messages
 
+# Checking a file can take microseconds: reporting each one would flood the UI thread.
+CHECKING_INTERVAL = 0.1  # Seconds between two ``FileChecking``.
+
+
+@dataclass(frozen=True, slots=True)
+class FileChecking:
+    """File ``index`` is being checked for whether it has to be read, before any is collected."""
+
+    index: int
+    total: int
+
 
 @dataclass(frozen=True, slots=True)
 class FileStarted:
@@ -97,13 +108,24 @@ class CollectJob:
         cached = self.cache.lookup(path)
         return cached is None or (self.read_outdated and not cached.full_read_current)
 
-    def bytes_to_read(self, cancelled: Cancelled = lambda: False) -> list[int]:
+    def bytes_to_read(
+        self, cancelled: Cancelled = lambda: False, emit: Emit = lambda _: None
+    ) -> list[int]:
         """Each file's size, or 0 when it is not read or its size is unknown. This checks every
-        file on disk; those left once ``cancelled`` count as 0."""
-        return [
-            _size(path) if not cancelled() and self._reads(index, path) else 0
-            for index, path in enumerate(self.paths)
-        ]
+        file on disk, emitting ``FileChecking`` for the first and then at most one every
+        ``CHECKING_INTERVAL``; those left once ``cancelled`` count as 0."""
+        sizes = [0] * len(self.paths)
+        next_report = time.monotonic()
+        for index, path in enumerate(self.paths):
+            if cancelled():
+                break
+            now = time.monotonic()
+            if now >= next_report:
+                emit(FileChecking(index, len(self.paths)))
+                next_report = now + CHECKING_INTERVAL
+            if self._reads(index, path):
+                sizes[index] = _size(path)
+        return sizes
 
 
 def _size(path: Path) -> int:
@@ -115,6 +137,7 @@ def _size(path: Path) -> int:
 
 def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: Cancelled) -> None:
     """Collect each file in turn, emitting ``FileStarted``, ``BatchProgress``, ``Collected``.
+    Which files have to be read is checked for all of them first, emitting ``FileChecking``.
 
     Prepared files are sent to the server together (``submit_many``): the group goes out when it
     is full, before a file that has to be read (so waiting results are not held up by a long
@@ -124,7 +147,7 @@ def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: C
     Progress counts only bytes actually read, so files known to the cache do not distort the
     rate and time-left estimate."""
     started = time.monotonic()
-    to_read = job.bytes_to_read(cancelled)
+    to_read = job.bytes_to_read(cancelled, emit)
     total = sum(to_read)
     finished_bytes = 0
     pending: list[tuple[int, CollectedFile]] = []
