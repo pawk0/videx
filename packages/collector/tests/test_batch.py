@@ -3,8 +3,16 @@ from pathlib import Path
 import httpx
 import pytest
 
+from videx_collector import batch as batch_module
 from videx_collector import collecting
-from videx_collector.batch import Batch, Refreshed, retry, unchanged_copies
+from videx_collector.batch import (
+    Batch,
+    CollectJob,
+    FileChecking,
+    Refreshed,
+    retry,
+    unchanged_copies,
+)
 from videx_collector.client import ApiError, VidexClient
 from videx_collector.collecting import CollectedFile, select
 from videx_collector.hashing import HashResult, LocalSnapshot
@@ -124,6 +132,29 @@ def test_batch_lists_files_and_applies_results(tmp_path: Path) -> None:
     assert [i.path.name for i in batch.items] == ["a.mkv"]
     batch.clear()
     assert batch.items == []
+
+
+def test_checking_what_to_read_reports_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = [tmp_path / name for name in ("a.mkv", "b.mkv", "c.mkv")]
+    for path in paths:
+        path.write_bytes(b"1")
+    job = CollectJob(paths, None, [])
+    events: list[object] = []
+
+    monkeypatch.setattr(batch_module, "CHECKING_INTERVAL", 3600)
+    assert job.bytes_to_read(emit=events.append) == [1, 1, 1]
+    assert events == [FileChecking(0, 3)]  # The rest came too soon after the first.
+
+    events.clear()
+    monkeypatch.setattr(batch_module, "CHECKING_INTERVAL", 0)
+    assert job.bytes_to_read(emit=events.append) == [1, 1, 1]
+    assert events == [FileChecking(0, 3), FileChecking(1, 3), FileChecking(2, 3)]
+
+    events.clear()  # Cancelled during the first file: the others are neither checked nor reported.
+    assert job.bytes_to_read(lambda: bool(events), events.append) == [1, 0, 0]
+    assert events == [FileChecking(0, 3)]
 
 
 def test_batch_rename_and_trash_inputs_use_saved_files_only(tmp_path: Path) -> None:
