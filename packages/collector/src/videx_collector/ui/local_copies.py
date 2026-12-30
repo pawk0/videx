@@ -4,6 +4,7 @@ catalog (docs/DESIGN.md "Comparing local copies").
 This runs beside collection and other work, and reports on a line of its own.
 """
 
+import shutil
 import threading
 import time
 from collections.abc import Callable
@@ -21,11 +22,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from videx_collector.aligning import AligningCancelled, AligningError, find_ffmpeg, find_offset
 from videx_collector.batch import Batch, Cancelled, unchanged_copies
 from videx_collector.cache import HashCache
 from videx_collector.client import VidexClient
 from videx_collector.collecting import VIDEO_EXTENSIONS
-from videx_collector.comparing import DEFAULT_PROGRAM, Viewer, compare_argv, keep_aspect, launch
+from videx_collector.comparing import (
+    Viewer,
+    can_shift,
+    compare_argv,
+    keep_aspect,
+    launch,
+    shift,
+)
+from videx_collector.inspection import find_ffprobe
 from videx_collector.links import CompareRequest, PlayRequest, parse_link
 from videx_collector.locating import Candidate, Located, locate
 from videx_collector.ui import tasks
@@ -37,6 +47,9 @@ from videx_collector.viewer_windows import Placement, ViewerWindows, window_syst
 VIEWER_CHECK_MS = 3000  # A viewer that fails to open a file usually exits within this time.
 VIEWER_PLACE_MS = 50  # How often to look for a new viewer's window, so it moves at once.
 VIEWER_FOLLOW_MS = 500  # How often to note where a viewer's window is.
+SHIFT_FROM_S = 0.01  # A smaller offset than this is less than a frame.
+STOP_LOOKING = "Stop looking"
+OPEN_AS_THEY_ARE = "Open without lining up"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +81,32 @@ def _match_note(file_id: int, candidate: Candidate) -> str:
     return f"#{file_id} was matched by {MATCH_NOTES[candidate.kind]}, not by hash."
 
 
+def _line_up(
+    left: Path, right: Path, configured_ffprobe: str | None, cancelled: Cancelled
+) -> tuple[float, str]:
+    """How far to shift ``right``, and what to tell the user about it."""
+    ffprobe = find_ffprobe(configured_ffprobe)
+    ffmpeg = find_ffmpeg(ffprobe) if ffprobe is not None else None
+    if ffprobe is None or ffmpeg is None:
+        return 0.0, "Not lined up: ffmpeg was not found."
+    try:
+        offset = find_offset(ffprobe, ffmpeg, left, right, cancelled)
+    except AligningCancelled:
+        return 0.0, ""  # Nobody is waiting for the result.
+    except AligningError as exc:
+        return 0.0, f"Not lined up: {exc}."
+    if offset is None:
+        return 0.0, "Not lined up: no part that both have was found near the start."
+    if abs(offset) < SHIFT_FROM_S:
+        return 0.0, ""
+    longer = "right" if offset > 0 else "left"
+    return offset, f"Lined up: the {longer} one has {abs(offset):.2f} s more at the start."
+
+
+def _looking_for(file_ids: list[int]) -> str:
+    return f"Looking for {' and '.join(f'#{i}' for i in file_ids)}…"
+
+
 class LocalCopies(QObject):
     """Finds, compares and plays local copies. ``status`` and ``stop_button`` are for
     ``window`` to lay out; ``connect_client`` gives a client for the catalog, or None after
@@ -89,6 +128,8 @@ class LocalCopies(QObject):
         self.connect_client = connect_client
         # Set to stop the search for a catalog link's files; None when none is running.
         self.lookup: threading.Event | None = None
+        # Opens the files being lined up as they are; None when none are.
+        self.open_unaligned: Callable[[], object] | None = None
         self.viewers: list[Viewer] = []
         self.windows = ViewerWindows(
             window_system(), settings.viewer_placement, self._remember_placement
@@ -98,9 +139,9 @@ class LocalCopies(QObject):
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setVisible(False)
-        self.stop_button = QPushButton("Stop looking")
+        self.stop_button = QPushButton(STOP_LOOKING)
         self.stop_button.setVisible(False)
-        self.stop_button.clicked.connect(self.stop_lookup)
+        self.stop_button.clicked.connect(self._stop_clicked)
 
     def _remember_placement(self, placement: Placement) -> None:
         self.settings.viewer_placement = placement
@@ -123,19 +164,45 @@ class LocalCopies(QObject):
         self.status.setVisible(bool(text))
 
     def compare_paths(self, left: Path, right: Path, notes: list[str] | None = None) -> bool:
-        """Open ``left`` and ``right`` in the configured viewer; False when it did not start."""
+        """Open ``left`` and ``right`` in the configured viewer, lined up first when that is
+        set; False when neither was started."""
         for path in (left, right):
             if not path.is_file():
                 self.say(f"Not compared: {path} is no longer there.")
                 return False
         compare = self.settings.compare
-        program = compare.program or DEFAULT_PROGRAM
         try:
             argv = compare_argv(compare.program, compare.arguments, left, right)
-            viewer = launch(keep_aspect(argv))
         except ValueError as exc:
             QMessageBox.warning(self.window, "Videx", f"Check the comparing settings: {exc}.")
             return False
+        self._drop_lookup()  # The newest request counts.
+        notes = notes or []
+        # A viewer that is not there is reported at once, not after lining up.
+        if not compare.line_up or not can_shift(argv) or shutil.which(argv[0]) is None:
+            return self._open_viewer(argv, left, right, notes)
+        ffprobe = self.settings.ffprobe
+
+        def lined_up(value: tuple[float, str]) -> None:
+            offset, note = value
+            shifted = shift(argv, offset) if offset else argv
+            _ = self._open_viewer(shifted, left, right, [note, *notes] if note else notes)
+
+        self._look(
+            "compare",
+            f"Lining up {left.name} with {right.name}…",
+            lambda cancelled: _line_up(left, right, ffprobe, cancelled),
+            lined_up,
+            lambda error: lined_up((0.0, f"Not lined up: {error}.")),
+        )
+        self.open_unaligned = lambda: self._open_viewer(argv, left, right, notes)
+        self.stop_button.setText(OPEN_AS_THEY_ARE)
+        return True
+
+    def _open_viewer(self, argv: list[str], left: Path, right: Path, notes: list[str]) -> bool:
+        program = argv[0]
+        try:
+            viewer = launch(keep_aspect(argv))
         except OSError as exc:
             QMessageBox.warning(
                 self.window,
@@ -143,6 +210,7 @@ class LocalCopies(QObject):
                 f"Could not start {program}: {exc.strerror or exc}\n\n"
                 "Set the viewer program in Settings.",
             )
+            self.say("Not compared.")
             return False
         for old in [v for v in self.viewers if v.finished()]:
             old.close()
@@ -152,7 +220,7 @@ class LocalCopies(QObject):
         self._follow_viewers()
         name = Path(program).name
         message = f"Comparing {left.name} (left) with {right.name} (right) in {name}."
-        self.say(" ".join([message, *(notes or [])]))
+        self.say(" ".join([message, *notes]))
         QTimer.singleShot(VIEWER_CHECK_MS, self, lambda: self._check_viewer(viewer, name))
         return True
 
@@ -227,7 +295,10 @@ class LocalCopies(QObject):
             self._search(purpose, file_ids, listed)
 
         self._look(
-            purpose, file_ids, lambda cancelled: unchanged_copies(copies, cancelled), checked
+            purpose,
+            _looking_for(file_ids),
+            lambda cancelled: unchanged_copies(copies, cancelled),
+            checked,
         )
 
     def _search(self, purpose: Purpose, file_ids: list[int], listed: dict[int, Path]) -> None:
@@ -246,22 +317,25 @@ class LocalCopies(QObject):
             results, problems = value
             self.use_located(purpose, results, problems, bool(folders))
 
-        self._look(purpose, file_ids, search, found)
+        self._look(purpose, _looking_for(file_ids), search, found)
 
     def _look[T](
         self,
         purpose: Purpose,
-        file_ids: list[int],
+        message: str,
         work: Callable[[Cancelled], T],
         done: Callable[[T], None],
+        broken: Callable[[str], None] | None = None,
     ) -> None:
-        """Run ``work`` on a worker thread as the current lookup; ``done`` gets its result
-        unless the lookup is stopped or replaced."""
+        """Run ``work`` on a worker thread as the current lookup, showing ``message``; ``done``
+        gets its result, and ``broken`` why it failed, unless the lookup is stopped or
+        replaced."""
         lookup = threading.Event()
         self.lookup = lookup
+        self.stop_button.setText(STOP_LOOKING)
         self.stop_button.setEnabled(True)
         self.stop_button.setVisible(True)
-        self.say(f"Looking for {' and '.join(f'#{i}' for i in file_ids)}…")
+        self.say(message)
 
         def finished(value: T) -> None:
             if self.lookup is not lookup:  # Replaced by a newer link, or the window closed.
@@ -276,9 +350,21 @@ class LocalCopies(QObject):
             if self.lookup is not lookup:
                 return
             self._end_lookup()
+            if broken is not None and not lookup.is_set():
+                broken(error)
+                return
             self.say(f"Could not look for the files: {error}")
 
         _ = tasks.start(lambda _: work(lookup.is_set), finished, failed)
+
+    def _stop_clicked(self) -> None:
+        """Stop looking, or open the files at once instead of lining them up first."""
+        open_unaligned = self.open_unaligned
+        if open_unaligned is None:
+            self.stop_lookup()
+            return
+        self._drop_lookup()
+        _ = open_unaligned()
 
     def stop_lookup(self) -> None:
         """Stop looking for a catalog link's files; the search ends before the next folder."""
@@ -295,6 +381,7 @@ class LocalCopies(QObject):
 
     def _end_lookup(self) -> None:
         self.lookup = None
+        self.open_unaligned = None
         self.stop_button.setVisible(False)
 
     # ------------------------------------------------------------ choosing a copy

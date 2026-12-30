@@ -1,6 +1,8 @@
 """Comparing and playing local copies from the window: what is asked, said and refused."""
 
+import shutil
 import sys
+import threading
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import cast
@@ -9,10 +11,11 @@ import pytest
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from qt_helpers import add_files, make_window, wait_until
-from videx_collector.batch import unchanged_copies
+from videx_collector.aligning import AligningCancelled, AligningError
+from videx_collector.batch import Cancelled, unchanged_copies
 from videx_collector.client import VidexClient
 from videx_collector.collecting import CollectedFile
-from videx_collector.comparing import CompareSettings
+from videx_collector.comparing import CompareSettings, Viewer, launch
 from videx_collector.hashing import HashResult, LocalSnapshot
 from videx_collector.links import play_link
 from videx_collector.locating import Candidate, Located
@@ -359,3 +362,116 @@ def test_a_link_for_a_listed_file_that_changed_goes_on_to_the_server(
     wait_until(lambda: asked)
     assert window.copies.lookup is None and played == []
     assert window.copies.status.text() == ""  # Not left saying that it is looking.
+
+
+# ------------------------------------------------------------ lining up an extra intro
+
+
+class LiningUp:
+    """A video-compare that only records how it was started, and an offset search that waits
+    until ``release`` is set and then gives ``result``."""
+
+    def __init__(self) -> None:
+        self.result: float | Exception | None = None
+        self.release = threading.Event()
+        self.started: list[list[str]] = []
+        self.searches = 0
+
+    def find_offset(
+        self, _ffprobe: str, _ffmpeg: str, _left: Path, _right: Path, cancelled: Cancelled
+    ) -> float | None:
+        self.searches += 1
+        while not self.release.wait(0.01):
+            if cancelled():
+                raise AligningCancelled
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+    def launch(self, argv: Sequence[str]) -> Viewer:
+        self.started.append(list(argv))
+        return launch([sys.executable, "-c", "pass"])
+
+
+@pytest.fixture
+def lining_up(monkeypatch: pytest.MonkeyPatch) -> Iterator[LiningUp]:
+    fake = LiningUp()
+
+    def as_configured(argv: Sequence[str]) -> list[str]:
+        return list(argv)
+
+    monkeypatch.setattr(local_copies, "find_offset", fake.find_offset)
+    monkeypatch.setattr(local_copies, "launch", fake.launch)
+    monkeypatch.setattr(local_copies, "keep_aspect", as_configured)
+    monkeypatch.setattr(shutil, "which", Path("/bin").joinpath)
+    yield fake
+    fake.release.set()
+
+
+@pytest.mark.parametrize(
+    ("result", "options", "note"),
+    [
+        (2.5, ["--time-shift", "2.500"], "Lined up: the right one has 2.50 s more at the start."),
+        (-1.0, ["--time-shift", "-1.000"], "Lined up: the left one has 1.00 s more at the start."),
+        (0.004, [], ""),
+        (None, [], "Not lined up: no part that both have was found near the start."),
+        (AligningError("a.mkv has no video"), [], "Not lined up: a.mkv has no video."),
+        (RuntimeError("bug"), [], "Not lined up: RuntimeError: bug."),
+    ],
+)
+def test_files_are_lined_up_before_they_open(
+    tmp_path: Path,
+    window: MainWindow,
+    lining_up: LiningUp,
+    result: float | Exception | None,
+    options: list[str],
+    note: str,
+) -> None:
+    lining_up.result = result
+    a, b = write(tmp_path / "a.mkv"), write(tmp_path / "b.mkv")
+    assert window.copies.compare_paths(a, b, ["A note."])
+    assert window.copies.status.text() == "Lining up a.mkv with b.mkv…"
+    assert lining_up.started == []
+    lining_up.release.set()
+    wait_until(lambda: lining_up.started)
+    [argv] = lining_up.started
+    assert argv[0] == "video-compare" and argv[-2:] == [str(a), str(b)]
+    assert argv[1 : 1 + len(options)] == options and bool(options) == (len(argv) > 3)
+    message = "Comparing a.mkv (left) with b.mkv (right) in video-compare."
+    assert window.copies.status.text() == " ".join(filter(None, [message, note, "A note."]))
+    assert not window.copies.stop_button.isVisibleTo(window)
+
+
+def test_lining_up_can_be_skipped(tmp_path: Path, window: MainWindow, lining_up: LiningUp) -> None:
+    a, b = write(tmp_path / "a.mkv"), write(tmp_path / "b.mkv")
+    assert window.copies.compare_paths(a, b)
+    lookup = window.copies.lookup
+    assert window.copies.stop_button.text() == "Open without lining up"
+    window.copies.stop_button.click()
+    assert lining_up.started == [["video-compare", str(a), str(b)]]  # At once.
+    assert lookup is not None and lookup.is_set() and window.copies.lookup is None
+    assert not window.copies.stop_button.isVisibleTo(window)
+
+
+def test_a_closing_window_opens_no_viewer(
+    tmp_path: Path, window: MainWindow, lining_up: LiningUp
+) -> None:
+    assert window.copies.compare_paths(write(tmp_path / "a.mkv"), write(tmp_path / "b.mkv"))
+    window.copies.stop_lookup()
+    wait_until(lambda: window.copies.lookup is None)
+    assert lining_up.started == []
+
+
+def test_files_open_at_once_when_lining_up_is_off_or_ffmpeg_is_missing(
+    tmp_path: Path, window: MainWindow, lining_up: LiningUp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = write(tmp_path / "a.mkv"), write(tmp_path / "b.mkv")
+    window.settings.compare = CompareSettings(line_up=False)
+    assert window.copies.compare_paths(a, b)
+    assert len(lining_up.started) == 1
+    window.settings.compare = CompareSettings()
+    monkeypatch.setattr(shutil, "which", {"video-compare": "/bin/video-compare"}.get)
+    assert window.copies.compare_paths(a, b)
+    wait_until(lambda: len(lining_up.started) == 2)
+    assert window.copies.status.text().endswith("Not lined up: ffmpeg was not found.")
+    assert lining_up.searches == 0

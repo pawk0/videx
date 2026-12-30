@@ -164,6 +164,7 @@ def test_settings_keep_their_stored_names_and_forms(tmp_path: Path) -> None:
         "collect/read_outdated",
         "compare/arguments",
         "compare/folders",
+        "compare/line_up",
         "compare/program",
         "include_subfolders",
         "origin/kind",

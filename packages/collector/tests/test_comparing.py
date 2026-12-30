@@ -14,7 +14,14 @@ from qt_helpers import add_files, make_window, wait_until
 from videx_collector.batch import Batch, ListedCopy
 from videx_collector.cache import CachedFile, HashCache
 from videx_collector.client import ApiError, VidexClient
-from videx_collector.comparing import CompareSettings, compare_argv, keep_aspect, launch
+from videx_collector.comparing import (
+    CompareSettings,
+    can_shift,
+    compare_argv,
+    keep_aspect,
+    launch,
+    shift,
+)
 from videx_collector.credentials import KeyStore
 from videx_collector.hashing import LocalSnapshot
 from videx_collector.links import (
@@ -155,6 +162,41 @@ def test_other_viewers_are_not_asked_for_help(monkeypatch: pytest.MonkeyPatch) -
     asked = fake_help(monkeypatch, b"--aspect-view-mode")
     assert keep_aspect(["/opt/mpv", "a", "b"]) == ["/opt/mpv", "a", "b"]
     assert asked == []
+
+
+@pytest.mark.parametrize(
+    ("offset", "options"),
+    [
+        (40, ["--time-shift", "40.000", "--right-filters", "select='lt(n,1)+gte(t,39.500)'"]),
+        (-7.32, ["--time-shift", "-7.320", "--left-filters", "select='lt(n,1)+gte(t,6.820)'"]),
+        (0.5, ["--time-shift", "0.500"]),  # Nothing worth skipping.
+    ],
+)
+def test_the_viewer_is_told_to_skip_the_extra_start(offset: float, options: list[str]) -> None:
+    assert shift(["video-compare", "a", "b"], offset) == ["video-compare", *options, "a", "b"]
+
+
+@pytest.mark.parametrize("configured", [["-l", "yadif"], ["-ryadif"], ["--filters=yadif"]])
+def test_configured_filters_are_not_replaced(configured: list[str]) -> None:
+    argv = shift(["video-compare", *configured, "a", "b"], 40)
+    assert argv == ["video-compare", "--time-shift", "40.000", *configured, "a", "b"]
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["video-compare", "a", "b"], True),
+        (["/opt/Video-Compare.exe", "-m", "hstack", "a", "b"], True),
+        (["/opt/mpv", "a", "b"], False),
+        (["video-compare", "-t", "0.08", "a", "b"], False),
+        (["video-compare", "--time-shift=2", "a", "b"], False),
+        (["video-compare", "-o", "my.opt", "a", "b"], False),
+    ],
+)
+def test_only_video_compare_without_a_shift_of_its_own_is_shifted(
+    argv: list[str], expected: bool
+) -> None:
+    assert can_shift(argv) is expected
 
 
 def test_a_viewer_that_fails_reports_its_output() -> None:
@@ -395,7 +437,7 @@ def recording_viewer(window: MainWindow, out: Path) -> None:
 
 def test_compare_settings_survive_a_restart(tmp_path: Path) -> None:
     window = make_window(tmp_path)
-    saved = CompareSettings("C:/Tools/video-compare.exe", "-m hstack {left} {right}", ["D:/V"])
+    saved = CompareSettings("C:/video-compare.exe", "-m hstack {left} {right}", ["D:/V"], False)
     window.settings.compare = saved
     window.settings.store.sync()
     assert make_window(tmp_path).settings.compare == saved

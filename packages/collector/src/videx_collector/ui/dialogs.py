@@ -9,6 +9,7 @@ from typing import override
 from pydantic import JsonValue
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -125,6 +126,12 @@ class SettingsDialog(QDialog):
             "{left} and {right} become the two files' paths. Use double quotes around an "
             "argument with spaces. For example: -m hstack {left} {right}"
         )
+        self.line_up = QCheckBox("Skip an intro that only one of the files has")
+        self.line_up.setChecked(compare.line_up)
+        self.line_up.setToolTip(
+            "Compares the sound, or the pictures, at the start of both files before opening "
+            "them, so that both show the same scene. Needs video-compare and ffmpeg."
+        )
         self.folders = QListWidget()
         self.folders.addItems(compare.folders)
         self.folders.setMaximumHeight(110)
@@ -146,6 +153,7 @@ class SettingsDialog(QDialog):
         form = QFormLayout()
         form.addRow("Viewer program", program)
         form.addRow("Arguments", self.compare_arguments)
+        form.addRow("", self.line_up)
         form.addRow("Library folders", folders)
         self.links_status = QLabel()
         self.links_status.setWordWrap(True)
@@ -166,6 +174,7 @@ class SettingsDialog(QDialog):
             self.compare_program.text().strip(),
             self.compare_arguments.text().strip(),
             [item.text() for i in range(self.folders.count()) if (item := self.folders.item(i))],
+            self.line_up.isChecked(),
         )
 
     def _browse_program(self) -> None:

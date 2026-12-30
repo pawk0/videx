@@ -70,6 +70,7 @@ class Settings:
             self._text("compare/program"),
             self._text("compare/arguments"),
             self._texts("compare/folders"),
+            self._flag("compare/line_up", default=True),
         )
 
     @compare.setter
@@ -77,6 +78,7 @@ class Settings:
         self.store.setValue("compare/program", compare.program)
         self.store.setValue("compare/arguments", compare.arguments)
         self.store.setValue("compare/folders", json.dumps(compare.folders))
+        self.store.setValue("compare/line_up", compare.line_up)
 
     # ------------------------------------------------------------ last choices
 

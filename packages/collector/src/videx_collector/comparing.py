@@ -17,6 +17,12 @@ DEFAULT_PROGRAM = "video-compare"
 DEFAULT_ARGUMENTS = "{left} {right}"
 OUTPUT_LIMIT = 400  # Characters of the viewer's last output shown when it fails.
 HELP_TIMEOUT = 3.0  # Seconds video-compare may take to print its help.
+# Options of video-compare that a file lined up by the collector would clash with. An options
+# file may hold any of them.
+SHIFT_OPTIONS = ("-t", "--time-shift", "-o", "--options-file")
+FILTER_OPTIONS = ("-i", "--filters", "-l", "--left-filters", "-r", "--right-filters")
+SKIP_FROM_S = 2.0  # Shorter starts are not worth skipping: the viewer is through them at once.
+SKIP_MARGIN_S = 0.5  # Kept before the place where the files line up.
 # Console viewers would otherwise open an empty console window on Windows.
 _NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -30,6 +36,7 @@ class CompareSettings:
     program: str = ""
     arguments: str = ""
     folders: list[str] = field(default_factory=list[str])
+    line_up: bool = True  # Skip an intro only one of the files has.
 
 
 def compare_argv(program: str, arguments: str, left: Path, right: Path) -> list[str]:
@@ -47,6 +54,44 @@ def compare_argv(program: str, arguments: str, left: Path, right: Path) -> list[
     return [program, *(_PLACEHOLDER.sub(lambda m: paths[m.group(1)], t) for t in tokens)]
 
 
+def _is_video_compare(program: str) -> bool:
+    return Path(program).stem.lower().startswith(DEFAULT_PROGRAM)
+
+
+def _has_option(arguments: Sequence[str], options: Sequence[str]) -> bool:
+    """Whether ``arguments`` has one of ``options``, also written ``-t5`` or ``--name=value``."""
+    return any(
+        argument.split("=", 1)[0] == option if option.startswith("--") else argument[:2] == option
+        for argument in arguments
+        for option in options
+    )
+
+
+def can_shift(argv: Sequence[str]) -> bool:
+    """Whether the viewer takes a time shift, and the configured arguments leave it to the
+    collector."""
+    program, *arguments = argv
+    return _is_video_compare(program) and not _has_option(arguments, SHIFT_OPTIONS)
+
+
+def shift(argv: Sequence[str], offset: float) -> list[str]:
+    """``argv`` for a video-compare that shows the right file ``offset`` seconds further on than
+    the left one, or the left one further on when it is negative.
+
+    With the shift alone, the viewer would first play through all the extra seconds, scaling and
+    showing them. So a filter drops them, unless filters are configured, which it would replace.
+    It must let the first frame through: the viewer takes the first frame it gets for the start
+    of the file, and would add the shift twice when seeking. Files whose timestamps do not start
+    at 0 only have less dropped."""
+    program, *arguments = argv
+    options = ["--time-shift", f"{offset:.3f}"]
+    if abs(offset) >= SKIP_FROM_S and not _has_option(arguments, FILTER_OPTIONS):
+        side = "--right-filters" if offset > 0 else "--left-filters"
+        start = abs(offset) - SKIP_MARGIN_S
+        options += [side, f"select='lt(n,1)+gte(t,{start:.3f})'"]
+    return [program, *options, *arguments]
+
+
 def keep_aspect(argv: Sequence[str]) -> list[str]:
     """``argv``, with video-compare told to keep the picture's shape.
 
@@ -55,7 +100,7 @@ def keep_aspect(argv: Sequence[str]) -> list[str]:
     arguments wins. Releases before 20260502 refuse to start with it, so the help is asked;
     other viewers are left alone."""
     program, *arguments = argv
-    if not Path(program).stem.lower().startswith(DEFAULT_PROGRAM):
+    if not _is_video_compare(program):
         return list(argv)
     try:
         shown = subprocess.run(
