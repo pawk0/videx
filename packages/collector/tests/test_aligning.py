@@ -8,13 +8,16 @@ from pathlib import Path
 
 import pytest
 
+from videx_collector import aligning
 from videx_collector.aligning import (
     FINE_CELLS,
     FINE_RATE,
+    TICK_S,
     AligningCancelled,
     AligningError,
     Decoder,
     Source,
+    Track,
     find_ffmpeg,
     find_offset,
     fine_offset,
@@ -126,7 +129,54 @@ def test_ffmpeg_beside_ffprobe_is_preferred(
 def test_an_ffmpeg_that_cannot_start_is_reported(tmp_path: Path) -> None:
     decoder = Decoder(str(tmp_path / "no-ffmpeg"), lambda: False)
     with pytest.raises(AligningError, match="could not run"):
-        _ = decoder.sound(Source(tmp_path / "a.mkv", None, True, False, 0.0, 0.0))
+        _ = decoder.sound(Source(tmp_path / "a.mkv", None, True, False, 0.0, 0.0), 30)
+
+
+# ------------------------------------------------------------ how much is read
+
+OPENING, EXTRA, REST = noise(11, 500), noise(12, 900), noise(13, 6000)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "searched", "offset"),
+    [
+        ([], [], [30], 0.0),
+        (EXTRA[:200], [], [30], 10.0),
+        (EXTRA, [], [30, 90], 45.0),  # The first part of the right file is all extra.
+        # Both start with the same 25 seconds, so a short part would say they line up.
+        (OPENING + EXTRA, [], [30, 90, 300], 45.0),
+        # Longer at the end as well, so the lengths cannot confirm it.
+        (EXTRA[:200], EXTRA, [30, 90, 300], 10.0),
+    ],
+)
+def test_no_more_is_read_than_settles_it(
+    monkeypatch: pytest.MonkeyPatch,
+    before: list[tuple[float, ...]],
+    after: list[tuple[float, ...]],
+    searched: list[int],
+    offset: float,
+) -> None:
+    show = OPENING + REST
+    rows = {"a.mkv": show, "b.mkv": before + (REST if len(before) > 900 else show) + after}
+    lengths: list[float] = []
+
+    def source(_ffprobe: str, path: Path) -> Source:
+        return Source(path, len(rows[path.name]) * TICK_S, True, False, 0.0, 0.0)
+
+    def sound(_self: Decoder, source: Source, length: float) -> Track:
+        if source.path.name == "a.mkv":
+            lengths.append(length)
+        return track(rows[source.path.name][: round(length / TICK_S)])
+
+    def fine_pictures(*_args: object) -> list[bytes]:
+        return []
+
+    monkeypatch.setattr(aligning, "_source", source)
+    monkeypatch.setattr(Decoder, "sound", sound)
+    monkeypatch.setattr(Decoder, "fine_pictures", fine_pictures)
+    found = find_offset("ffprobe", "ffmpeg", Path("a.mkv"), Path("b.mkv"), lambda: False)
+    assert found == pytest.approx(offset)
+    assert lengths == searched
 
 
 # ------------------------------------------------------------ real files

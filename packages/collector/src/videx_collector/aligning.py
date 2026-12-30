@@ -9,8 +9,11 @@ changes much of it, and what stands still leaves only noise.
 
 Every offset is then tried: at the right one, piece after piece of the two tracks has mostly the
 same bits. Sound is tried first, since it decodes a hundred times faster than pictures; pictures
-stand in for files without it. Last, a few seconds of pictures around the place found give the
-offset to the frame, as sound can be some frames off the picture and says nothing about frames.
+stand in for files without it. Reading either means reading all of that part of the file, which
+takes a hard disk several seconds for a few minutes of video. So a short part is tried first, and
+is enough when the offset found accounts for the whole difference in length. Last, a few seconds
+of pictures around the place found give the offset to the frame, as sound can be some frames off
+the picture and says nothing about frames.
 """
 
 import math
@@ -28,10 +31,15 @@ from videx_collector.inspection.ffprobe import InspectionError, run_ffprobe
 
 type Cancelled = Callable[[], bool]
 
-SEARCH_S = 300  # How much of the start of each file is searched.
-PICTURE_SEARCH_S = 180  # The same for pictures, which take far longer to decode.
-# Files this close in length probably line up already, which saves decoding pictures. It is no
-# proof: two excerpts of the same length can start at different places.
+# How much of the start of each file is searched, in seconds: more only when less does not settle
+# it. Each search starts over, but what it reads again is still in the system's cache.
+SOUND_SEARCHES_S = (30, 90, 300)
+PICTURE_SEARCHES_S = (60, 180)  # Fewer, as pictures take far longer to decode.
+# How far the offset may be from the difference in length to account for it. Sound and picture
+# seldom end together.
+LENGTH_SLACK_S = 1.0
+# Files without sound this close in length are taken to line up, as only decoding pictures could
+# tell. With sound it is no proof: two excerpts of the same length can start at different places.
 SAME_LENGTH_S = 0.1
 TICK_S = 0.05
 SPAN = 8  # Ticks: how long each number is averaged over, and how far back it is compared.
@@ -116,25 +124,45 @@ def find_offset(
     """How many seconds later ``right`` shows what ``left`` shows, negative when it is earlier:
     0 when they already line up, None when they have nothing in common that could be found."""
     a, b = _source(ffprobe, left), _source(ffprobe, right)
-    same_length = bool(a.duration and b.duration and abs(a.duration - b.duration) < SAME_LENGTH_S)
+    longer = None
+    if a.duration is not None and b.duration is not None:
+        longer = b.duration - a.duration
     decoder = Decoder(ffmpeg, cancelled)
     by_sound = a.has_sound and b.has_sound
-    if same_length and not by_sound:
+    if not by_sound and longer is not None and abs(longer) < SAME_LENGTH_S:
         return 0.0
-    if by_sound:
-        found = match(decoder.sound(a), decoder.sound(b))
-    else:
-        found = match(decoder.pictures(a), decoder.pictures(b))
+    found = _search(decoder, a, b, by_sound, longer)
     if found is None:
         return None
     offset = found.offset * TICK_S
     sound_agrees = by_sound and abs(offset) < UNSURE_S
-    if same_length and sound_agrees:
-        return 0.0
+    if sound_agrees and longer is not None and abs(longer) < LENGTH_SLACK_S:
+        return 0.0  # At most a frame or two off, not worth decoding pictures for.
     fine = _refine(decoder, a, b, found)
     if fine is None:
         return 0.0 if sound_agrees else offset
     return fine
+
+
+def _search(
+    decoder: Decoder, left: Source, right: Source, by_sound: bool, longer: float | None
+) -> Match | None:
+    """The best match in the start of both files, reading no more of them than needed.
+
+    A match in a short part can be misleading, as when both start with the same opening and one
+    goes on with something extra. Then ``longer``, how much longer the right file is, does not
+    agree with it."""
+    read = decoder.sound if by_sound else decoder.pictures
+    found = None
+    for length in SOUND_SEARCHES_S if by_sound else PICTURE_SEARCHES_S:
+        found = match(read(left, length), read(right, length))
+        if (
+            found is not None
+            and longer is not None
+            and abs(found.offset * TICK_S - longer) < LENGTH_SLACK_S
+        ):
+            break
+    return found
 
 
 # ---------------------------------------------------------------- reading the files
@@ -234,7 +262,7 @@ class Decoder:
             raise AligningError("ffmpeg could not read the files")
         return data
 
-    def sound(self, source: Source) -> Track:
+    def sound(self, source: Source, length: float) -> Track:
         bands = len(BAND_EDGES) + 1
         labels = "".join(f"[b{i}]" for i in range(bands))
         filters = (
@@ -243,7 +271,7 @@ class Decoder:
             f"acrossover=split={' '.join(map(str, BAND_EDGES))}{labels};"
             f"{labels}amerge=inputs={bands}[out]"
         )
-        reading = ["-t", str(SEARCH_S), "-vn", "-sn", "-dn", "-i", str(source.path)]
+        reading = ["-t", str(length), "-vn", "-sn", "-dn", "-i", str(source.path)]
         output = ["-filter_complex", filters, "-map", "[out]", "-f", "s16le"]
         data = self._run([*reading, *output])
         samples = array("h")
@@ -258,8 +286,8 @@ class Decoder:
         levels = [[math.log(1 + e) if e else None for e in _average(band)] for band in loudness]
         return track(zip(*levels, strict=True))
 
-    def pictures(self, source: Source) -> Track:
-        frames = self._frames(source, 0, PICTURE_SEARCH_S, round(1 / TICK_S), CELLS)
+    def pictures(self, source: Source, length: float) -> Track:
+        frames = self._frames(source, 0, length, round(1 / TICK_S), CELLS)
         cells = [_average([frame[i] for frame in frames]) for i in range(CELLS[0] * CELLS[1])]
         return track(zip(*cells, strict=True), CELLS[0])
 
