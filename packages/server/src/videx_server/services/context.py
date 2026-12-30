@@ -20,6 +20,7 @@ from videx_server.receipts.store import (
     receipts_for,
     run_mutation,
 )
+from videx_server.services.matching import IndexCache
 
 _BUMPED = "videx_bumped"
 
@@ -34,6 +35,7 @@ class Services:
     database: Database
     signer: TokenSigner
     clock: Callable[[], datetime] = field(default=utc_now)
+    match_indexes: IndexCache = field(default_factory=IndexCache)
 
     def now(self) -> datetime:
         return self.clock().astimezone(UTC)

@@ -154,7 +154,7 @@ async def file_page(request: Request, file_id: int) -> Response:
         matches: list[dict[str, object]] = []
         new_video_name = plain_video_name = ""
         if file.video_id is None:
-            matches = suggested_matches(session, file)
+            matches = suggested_matches(session, services_of(request).match_indexes, file)
             names = q.filenames_of(session, file.id)
             if names:
                 new_video_name = titles.suggested_title(names[0])

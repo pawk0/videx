@@ -254,6 +254,8 @@ Which commands get a receipt, when it is looked up, and what a replay returns ar
 
 Receipts are operational deduplication records, kept indefinitely, not an encounter log or general audit trail: store neither raw request bodies nor per-encounter timestamps. No foreign keys from historical result JSON: deleting a record must not permit an old retry to recreate it.
 
+Because every catalog change adds a receipt, the latest one also tells whether the catalog changed: the server keeps its index of possible matches in memory until there is a newer receipt. A change to the catalog must therefore never be saved without one.
+
 ### `review_queues`
 
 [Saved queues](DESIGN.md#catalog-views) of the browser catalog, for going through a list one by one.

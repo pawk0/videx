@@ -6,6 +6,7 @@ from videx_contracts.common import ACCEPTED_ASSESSMENTS
 from videx_server.db.models import File
 from videx_server.services import queries as q
 from videx_server.services import reads
+from videx_server.services.matching import IndexCache
 
 MATCH_REASONS = {
     "title_similarity": "similar to the video title",
@@ -20,11 +21,11 @@ MATCH_REASONS = {
 }
 
 
-def suggested_matches(session: Session, file: File) -> list[dict[str, object]]:
+def suggested_matches(session: Session, indexes: IndexCache, file: File) -> list[dict[str, object]]:
     """The suggested videos and provisional records, best first, each with the files to watch
     it beside and the decisions offered."""
     matches: list[dict[str, object]] = []
-    suggestions = reads.suggest_for_file(session, file)
+    suggestions = reads.suggest_for_file(session, indexes, file)
     suggested_videos = [x.id for x in suggestions if x.kind == "video"]
     suggested_files = [x.id for x in suggestions if x.kind != "video"]
     video_names = q.video_names(session, suggested_videos)
