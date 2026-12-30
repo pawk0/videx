@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -7,9 +8,11 @@ from videx_collector import batch as batch_module
 from videx_collector import collecting
 from videx_collector.batch import (
     Batch,
+    BatchProgress,
     CollectJob,
     FileChecking,
     Refreshed,
+    collect_batch,
     retry,
     unchanged_copies,
 )
@@ -155,6 +158,31 @@ def test_checking_what_to_read_reports_progress(
     events.clear()  # Cancelled during the first file: the others are neither checked nor reported.
     assert job.bytes_to_read(lambda: bool(events), events.append) == [1, 0, 0]
     assert events == [FileChecking(0, 3)]
+
+
+def test_elapsed_time_leaves_out_checking_what_to_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a.mkv").write_bytes(b"1")
+    clock = 0.0
+
+    def slow_size(_path: Path) -> int:
+        nonlocal clock
+        clock += 100  # A slow disk, while the files are checked.
+        return 1
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=request)
+
+    monkeypatch.setattr(batch_module, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(batch_module, "_size", slow_size)
+    events: list[object] = []
+    http = httpx.Client(transport=httpx.MockTransport(refuse))
+    with VidexClient("http://example.test", "k" * 40, http=http) as client:
+        job = CollectJob([tmp_path / "a.mkv"], None, [])
+        collect_batch(client, job, events.append, lambda: False)
+    assert clock == 100
+    assert {e for e in events if isinstance(e, BatchProgress)} == {BatchProgress(1, 1, 0)}
 
 
 def test_batch_rename_and_trash_inputs_use_saved_files_only(tmp_path: Path) -> None:
