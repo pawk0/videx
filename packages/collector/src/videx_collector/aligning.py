@@ -57,9 +57,13 @@ CHECK_REACH_S = 2  # How much more of the right file is read on either side.
 # How far the offset may be from the difference in length to account for it. Sound and picture
 # seldom end together.
 LENGTH_SLACK_S = 1.0
-# Files without sound this close in length are taken to line up, as only decoding pictures could
-# tell. With sound it is no proof: two excerpts of the same length can start at different places.
-SAME_LENGTH_S = 0.1
+# Files without sound this close in length probably line up to a few frames, so a few seconds of
+# pictures are compared before all of the start is searched.
+CLOSE_LENGTH_S = 0.1
+NEAR_PLACES_S = (20, 10, 30)  # Where: in the left file, sooner in a short one.
+# Files this close in length whose sound lines up are taken to have no frame more at the start, as
+# that would make one of them longer.
+SAME_LENGTH_S = 0.01
 TICK_S = 0.05
 SPAN = 8  # Ticks: how long each number is averaged over, and how far back it is compared.
 PIECE = 80  # Ticks: the tracks are compared in pieces of this length (4 s).
@@ -83,6 +87,7 @@ FINE_SPAN = 40  # Frames (0.2 s): how far back a cell's brightness is compared.
 FINE_MAX_WRONG = 0.4  # High, as a crop or bars move every cell; the rise is what tells.
 FINE_RISE = 0.015  # How much worse offsets 0.2 s to either side must be, or nothing moves there.
 UNSURE_S = 0.1  # Offsets below this need pictures: encoders delay sound by as much.
+SAME_FRAME_S = 0.02  # Pictures at two places that differ by less give the same offset.
 
 # Seeking in MPEG-TS lands on the keyframe after the place asked for, so ask for one before it.
 MPEGTS_EARLIER_S = 10.0
@@ -151,19 +156,21 @@ def find_offset(
     if a.duration is not None and b.duration is not None:
         longer = b.duration - a.duration
     by_sound = a.has_sound and b.has_sound
-    if not by_sound and longer is not None and abs(longer) < SAME_LENGTH_S:
-        return 0.0
+    close = not by_sound and longer is not None and abs(longer) < CLOSE_LENGTH_S
+    if close:
+        near = _refine_near(decoder, a, b, _near_places(a, b))
+        if near is not None:
+            return near
     found = _search(decoder, a, b, by_sound, longer)
     if found is None:
-        return None
+        return 0.0 if close else None
     offset = found.offset * TICK_S
-    sound_agrees = by_sound and abs(offset) < UNSURE_S
-    if sound_agrees and longer is not None and abs(longer) < LENGTH_SLACK_S:
-        return 0.0  # At most a frame or two off, not worth decoding pictures for.
-    fine = _refine(decoder, a, b, found)
-    if fine is None:
-        return 0.0 if sound_agrees else offset
-    return fine
+    if abs(offset) >= UNSURE_S:
+        fine = _refine(decoder, a, b, found)
+        return offset if fine is None else fine
+    if by_sound and not found.offset and longer is not None and abs(longer) < SAME_LENGTH_S:
+        return 0.0
+    return _refine_near(decoder, a, b, _places(found)) or 0.0
 
 
 def _search(
@@ -582,22 +589,62 @@ def match(left: Track, right: Track) -> Match | None:
 # ---------------------------------------------------------------- to the frame
 
 
+def _places(found: Match) -> list[float]:
+    """Where in the left file to compare pictures, in seconds: spread over what matches, starting
+    in the middle."""
+    places = [found.pieces[len(found.pieces) * quarter // 4] for quarter in (2, 1, 3)]
+    return [place * TICK_S for place in dict.fromkeys(places)]
+
+
+def _near_places(left: Source, right: Source) -> list[float]:
+    """The same for files that probably line up, before anything was searched."""
+    durations = [s.duration for s in (left, right) if s.duration is not None]
+    room = min(durations, default=math.inf) - FINE_LENGTH_S - FINE_REACH_S
+    scale = min(1.0, max(0.0, room) / max(NEAR_PLACES_S))
+    # A very short file has only one place, moved as in _refine_at.
+    return list(dict.fromkeys(max(FINE_REACH_S, place * scale) for place in NEAR_PLACES_S))
+
+
 def _refine(decoder: Decoder, left: Source, right: Source, found: Match) -> float | None:
     """The offset in seconds from pictures around the matching pieces, None when they do not
     settle it: nothing moves there, or the pictures differ."""
-    # Spread over what matches, starting in the middle.
-    places = [found.pieces[len(found.pieces) * quarter // 4] for quarter in (2, 1, 3)]
-    for place in dict.fromkeys(places):
-        start = place * TICK_S
-        begin = max(0.0, start + found.offset * TICK_S - FINE_REACH_S)
-        a, b = decoder.both(
-            partial(decoder.fine_pictures, left, start, FINE_LENGTH_S),
-            partial(decoder.fine_pictures, right, begin, FINE_LENGTH_S + 2 * FINE_REACH_S),
-        )
-        moved = fine_offset(a, b)
-        if moved is not None:
-            return begin + moved / FINE_RATE - start
+    for place in _places(found):
+        offset = _refine_at(decoder, left, right, place, found.offset * TICK_S)
+        if offset is not None:
+            return offset
     return None
+
+
+def _refine_near(
+    decoder: Decoder, left: Source, right: Source, places: Sequence[float]
+) -> float | None:
+    """The same for files that seem to line up. As a wrong offset would then do harm, one other
+    than 0 must be found at two places."""
+    seen: list[float] = []
+    for place in places:
+        offset = _refine_at(decoder, left, right, place, 0.0)
+        if offset is None:
+            continue
+        if abs(offset) < SAME_FRAME_S / 2:
+            return 0.0
+        if any(abs(offset - other) < SAME_FRAME_S for other in seen):
+            return offset
+        seen.append(offset)
+    return None
+
+
+def _refine_at(
+    decoder: Decoder, left: Source, right: Source, place: float, offset: float
+) -> float | None:
+    # Not so near the start of the right file that there is nothing to look through before.
+    start = max(place, FINE_REACH_S - offset)
+    begin = start + offset - FINE_REACH_S
+    a, b = decoder.both(
+        partial(decoder.fine_pictures, left, start, FINE_LENGTH_S),
+        partial(decoder.fine_pictures, right, begin, FINE_LENGTH_S + 2 * FINE_REACH_S),
+    )
+    moved = fine_offset(a, b)
+    return None if moved is None else begin + moved / FINE_RATE - start
 
 
 def _shapes(frames: Sequence[bytes]) -> list[bytes]:

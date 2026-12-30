@@ -268,25 +268,43 @@ type MakeVideo = Callable[..., Path]
 
 @pytest.fixture
 def make_video(tmp_path: Path) -> MakeVideo:
-    """Write a video of ``SHOW_S`` seconds, with an intro before it when ``intro``."""
+    """Write a video of ``show_s`` seconds, with ``intro`` seconds of something else before it."""
 
-    def make(name: str, *options: str, intro: bool = False, look: str = "null") -> Path:
+    def make(
+        name: str,
+        *options: str,
+        intro: float = 0,
+        look: str = "null",
+        silent: bool = False,
+        show_s: int = SHOW_S,
+    ) -> Path:
         # Both sources are the same on every run: a fractal zoom, and noise that swells.
-        show = f"mandelbrot=s=320x240:r=25:end_scale=0.01:end_pts=200,trim=0:{SHOW_S}"
+        show = f"mandelbrot=s=320x240:r=25:end_scale=0.01:end_pts=200,trim=0:{show_s}"
         sound = "anoisesrc=c=pink:seed=7:r=48000,tremolo=f=0.7:d=0.9,"
-        sound += f"aphaser=speed=0.3,atrim=0:{SHOW_S}"
+        sound += f"aphaser=speed=0.3,atrim=0:{show_s}"
         graph = f"{show},setsar=1[sv];{sound}[sa];"
         if intro:
             graph += (
-                f"testsrc2=s=320x240:r=25:d={INTRO_S},setsar=1[iv];"
-                f"sine=f=440:r=48000:d={INTRO_S}[ia];"
+                f"testsrc2=s=320x240:r=25:d={intro},setsar=1[iv];"
+                f"sine=f=440:r=48000:d={intro}[ia];"
                 "[iv][ia][sv][sa]concat=n=2:v=1:a=1[cv][a];"
             )
         else:
             graph += "[sv]null[cv];[sa]anull[a];"
         path = tmp_path / name
         command = ["ffmpeg", "-v", "error", "-y", "-filter_complex", f"{graph}[cv]{look}[v]"]
-        command += ["-map", "[v]", "-map", "[a]", "-c:v", "mpeg4", "-q:v", "6", *options]
+        # Without the filter, as -an does not leave out what is mapped from one.
+        command[-1] += ";[a]anullsink" if silent else ""
+        command += [
+            "-map",
+            "[v]",
+            *([] if silent else ["-map", "[a]"]),
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "6",
+            *options,
+        ]
         _ = subprocess.run([*command, str(path)], check=True)
         return path
 
@@ -313,7 +331,7 @@ def test_an_intro_is_measured_to_the_frame(make_video: MakeVideo) -> None:
     plain = make_video("plain.mkv")
     # Another container, size, brightness and sound codec, and timestamps that do not start at 0.
     look = "scale=240:180,lutyuv=y=val*0.8+20"
-    other = make_video("intro.ts", "-c:a", "aac", intro=True, look=look)
+    other = make_video("intro.ts", "-c:a", "aac", intro=INTRO_S, look=look)
     assert offset_between(plain, other) == pytest.approx(INTRO_S, abs=0.03)
     assert offset_between(other, plain) == pytest.approx(-INTRO_S, abs=0.03)
 
@@ -321,8 +339,8 @@ def test_an_intro_is_measured_to_the_frame(make_video: MakeVideo) -> None:
 @pytest.mark.ffmpeg
 @pytest.mark.usefixtures("_at_once")
 def test_pictures_are_compared_without_sound(make_video: MakeVideo) -> None:
-    plain = make_video("plain.mkv", "-an")
-    other = make_video("intro.mp4", intro=True)
+    plain = make_video("plain.mkv", silent=True)
+    other = make_video("intro.mp4", intro=INTRO_S)
     assert offset_between(plain, other) == pytest.approx(INTRO_S, abs=0.03)
 
 
@@ -331,23 +349,69 @@ def test_files_of_the_same_length_only_have_their_sound_compared(
     make_video: MakeVideo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     excerpt = ("-t", "14")
-    a, b = make_video("a.mkv", *excerpt), make_video("b.mkv", *excerpt, intro=True)
+    a, b = make_video("a.mkv", *excerpt), make_video("b.mkv", *excerpt, intro=INTRO_S)
     assert offset_between(a, b) == pytest.approx(INTRO_S, abs=0.03)
-    copy, silent = make_video("copy.mkv", *excerpt), make_video("silent.mkv", *excerpt, "-an")
+    copy, silent = make_video("copy.mkv", *excerpt), make_video("silent.mkv", *excerpt, silent=True)
 
     def no_pictures(*_args: object) -> None:
         pytest.fail("Decoded pictures")
 
     monkeypatch.setattr(Decoder, "pictures", no_pictures)
+    assert offset_between(a, silent) == 0.0  # A few seconds of pictures are enough.
     monkeypatch.setattr(Decoder, "fine_pictures", no_pictures)
     assert offset_between(a, copy) == 0.0
-    assert offset_between(a, silent) == 0.0
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize("silent", [False, True])
+def test_a_few_frames_more_at_the_start_are_found(make_video: MakeVideo, silent: bool) -> None:
+    plain = make_video("plain.mkv", silent=silent, show_s=32)
+    for frames in (1, 2, 13):
+        more = frames / 25
+        longer = make_video("longer.mkv", intro=more, silent=silent, show_s=32)
+        assert offset_between(plain, longer) == pytest.approx(more, abs=0.01)
+        assert offset_between(longer, plain) == pytest.approx(-more, abs=0.01)
+
+
+@pytest.mark.ffmpeg
+def test_silent_files_of_the_same_length_can_start_differently(make_video: MakeVideo) -> None:
+    a = make_video("a.mkv", "-t", "14", silent=True)
+    b = make_video("b.mkv", "-t", "14", intro=1.52, silent=True)
+    assert offset_between(a, b) == pytest.approx(1.52, abs=0.01)
+
+
+@pytest.mark.parametrize(
+    ("at_places", "expected"),
+    [
+        ([0.0], 0.0),
+        ([0.04, 0.045], 0.045),
+        ([None, 0.04, 0.04], 0.04),
+        ([0.08, 0.04, 0.08], 0.08),
+        ([0.04, 0.0], 0.0),
+        ([0.04, 0.12, -0.08], None),  # No two agree.
+        ([None, 0.04, None], None),
+    ],
+)
+def test_a_small_offset_must_be_seen_twice(
+    monkeypatch: pytest.MonkeyPatch, at_places: list[float | None], expected: float | None
+) -> None:
+    source = Source(Path("a.mkv"), None, True, False, 0.0, 0.0)
+    remaining = iter(at_places)
+
+    def refine_at(*_args: object) -> float | None:
+        return next(remaining)
+
+    monkeypatch.setattr(aligning, "_refine_at", refine_at)
+    decoder = Decoder("ffmpeg", lambda: False)
+    places = [float(i) for i in range(len(at_places))]
+    assert aligning._refine_near(decoder, source, source, places) == expected
+    assert next(remaining, "all used") == "all used"
 
 
 @pytest.mark.ffmpeg
 @pytest.mark.usefixtures("_at_once")
 def test_lining_up_can_be_cancelled(make_video: MakeVideo) -> None:
-    a, b = make_video("a.mkv"), make_video("b.mkv", intro=True)
+    a, b = make_video("a.mkv"), make_video("b.mkv", intro=INTRO_S)
     with pytest.raises(AligningCancelled):
         _ = find_offset("ffprobe", "ffmpeg", a, b, lambda: True)
 
@@ -358,7 +422,7 @@ def test_lining_up_can_be_cancelled(make_video: MakeVideo) -> None:
 def test_the_lengths_say_where_else_to_look(
     make_video: MakeVideo, monkeypatch: pytest.MonkeyPatch, other: str
 ) -> None:
-    plain, longer = make_video("plain.mkv"), make_video(other, "-c:a", "aac", intro=True)
+    plain, longer = make_video("plain.mkv"), make_video(other, "-c:a", "aac", intro=INTRO_S)
     # The start of the longer file is all intro, and nothing more of it is read.
     monkeypatch.setattr(aligning, "SOUND_SEARCHES_S", (4,))
     monkeypatch.setattr(aligning, "LENGTH_CHECKS_S", (4,))
