@@ -17,8 +17,8 @@ length, holds there; only when neither does is more read from the start. Last, a
 pictures around the place found give the offset to the frame, as sound can be some frames off the
 picture and says nothing about frames.
 
-The two files are read one after the other, never at once: they are often on the same hard disk,
-which would then spend most of the time moving between them.
+The two files are read at once only when they are known to be on different disks, otherwise one
+after the other: a hard disk with both would spend most of the time moving between them.
 """
 
 import math
@@ -28,12 +28,15 @@ import threading
 import time
 from array import array
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from itertools import accumulate
 from pathlib import Path
 from types import TracebackType
 from typing import Self, cast
 
+from videx_collector.disks import on_different_disks
 from videx_collector.inspection.ffprobe import InspectionError, run_ffprobe
 
 type Cancelled = Callable[[], bool]
@@ -142,11 +145,11 @@ def find_offset(
 ) -> float | None:
     """How many seconds later ``right`` shows what ``left`` shows, negative when it is earlier:
     0 when they already line up, None when they have nothing in common that could be found."""
-    a, b = _source(ffprobe, left), _source(ffprobe, right)
+    decoder = Decoder(ffmpeg, cancelled, at_once=on_different_disks(left, right))
+    a, b = decoder.both(lambda: _source(ffprobe, left), lambda: _source(ffprobe, right))
     longer = None
     if a.duration is not None and b.duration is not None:
         longer = b.duration - a.duration
-    decoder = Decoder(ffmpeg, cancelled)
     by_sound = a.has_sound and b.has_sound
     if not by_sound and longer is not None and abs(longer) < SAME_LENGTH_S:
         return 0.0
@@ -175,7 +178,7 @@ def _search(
         return _search_sound(decoder, left, right, longer)
     found = None
     for length in PICTURE_SEARCHES_S:
-        found = match(decoder.pictures(left, length), decoder.pictures(right, length))
+        found = match(*decoder.both(*(partial(decoder.pictures, s, length) for s in (left, right))))
         if found is not None and _agree(found, longer):
             break
     return found
@@ -187,7 +190,7 @@ def _search_sound(
     found = None
     with SoundFromStart(decoder, left) as a, SoundFromStart(decoder, right) as b:
         for length in SOUND_SEARCHES_S:
-            found = match(a.up_to(length), b.up_to(length))
+            found = match(*decoder.both(partial(a.up_to, length), partial(b.up_to, length)))
             if found is not None and _agree(found, longer):
                 break
             if length == SOUND_SEARCHES_S[0]:
@@ -230,7 +233,7 @@ def _check(
     parts = ((left, a * TICK_S, CHECK_S), (right, b * TICK_S, CHECK_S + 2 * CHECK_REACH_S))
     if any(s.duration is not None and start + length > s.duration for s, start, length in parts):
         return None
-    found = match(*(decoder.sound(*part) for part in parts))
+    found = match(*decoder.both(*(partial(decoder.sound, *part) for part in parts)))
     if found is None:
         return None
     found = Match(found.offset + b - a, tuple(piece + a for piece in found.pieces))
@@ -389,11 +392,34 @@ def _sound_track(data: bytes) -> Track:
 
 class Decoder:
     """Decodes parts of files into tracks. ``AligningError`` when ffmpeg fails or takes too long,
-    ``AligningCancelled`` once ``cancelled`` says so."""
+    ``AligningCancelled`` once ``cancelled`` says so. ``at_once`` lets it read two files at the
+    same time."""
 
-    def __init__(self, ffmpeg: str, cancelled: Cancelled) -> None:
+    def __init__(self, ffmpeg: str, cancelled: Cancelled, *, at_once: bool = False) -> None:
         self.ffmpeg = ffmpeg
-        self.cancelled = cancelled
+        self.at_once = at_once
+        self._failed = threading.Event()
+        self.cancelled = lambda: self._failed.is_set() or cancelled()
+
+    def both[T](self, left: Callable[[], T], right: Callable[[], T]) -> tuple[T, T]:
+        """What reading each file gives. When one fails while both are read, the other stops."""
+        if not self.at_once:
+            return left(), right()
+
+        def reading(read: Callable[[], T]) -> T:
+            try:
+                return read()
+            except BaseException:
+                self._failed.set()
+                raise
+
+        with ThreadPoolExecutor(1, thread_name_prefix="align") as pool:
+            other = pool.submit(reading, right)
+            try:
+                return reading(left), other.result()
+            except AligningCancelled:
+                _ = other.result()  # When its failure stopped the left one, that is the error.
+                raise
 
     def run(self, arguments: Sequence[str]) -> _Reading:
         return _Reading(self.ffmpeg, arguments, self.cancelled)
@@ -467,7 +493,7 @@ class SoundFromStart:
             self.reading.__exit__(kind, error, trace)
 
     def up_to(self, length: float) -> Track:
-        if self.reading is None:  # Not before, or both files would be read at once.
+        if self.reading is None:  # Not before, as the other file may have to be read first.
             source = self.source
             reading = ["-t", str(SOUND_SEARCHES_S[-1]), "-vn", "-sn", "-dn", "-i", str(source.path)]
             self.reading = self.decoder.run([*reading, *_sound_output(source.video_start)])
@@ -564,8 +590,10 @@ def _refine(decoder: Decoder, left: Source, right: Source, found: Match) -> floa
     for place in dict.fromkeys(places):
         start = place * TICK_S
         begin = max(0.0, start + found.offset * TICK_S - FINE_REACH_S)
-        a = decoder.fine_pictures(left, start, FINE_LENGTH_S)
-        b = decoder.fine_pictures(right, begin, FINE_LENGTH_S + 2 * FINE_REACH_S)
+        a, b = decoder.both(
+            partial(decoder.fine_pictures, left, start, FINE_LENGTH_S),
+            partial(decoder.fine_pictures, right, begin, FINE_LENGTH_S + 2 * FINE_REACH_S),
+        )
         moved = fine_offset(a, b)
         if moved is not None:
             return begin + moved / FINE_RATE - start

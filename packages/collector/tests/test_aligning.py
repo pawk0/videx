@@ -3,6 +3,8 @@
 import random
 import shutil
 import subprocess
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -133,6 +135,60 @@ def test_an_ffmpeg_that_cannot_start_is_reported(tmp_path: Path) -> None:
         _ = decoder.sound(Source(tmp_path / "a.mkv", None, True, False, 0.0, 0.0), 0, 30)
 
 
+# ------------------------------------------------------------ both files at once
+
+
+@pytest.mark.parametrize("at_once", [False, True])
+def test_both_files_are_read_at_once_only_when_allowed(at_once: bool) -> None:
+    decoder = Decoder("ffmpeg", lambda: False, at_once=at_once)
+    running: list[str] = []
+    together: list[bool] = []
+    meet = threading.Barrier(2)
+
+    def read(name: str) -> str:
+        running.append(name)
+        if at_once:
+            _ = meet.wait(10)
+        together.append(len(running) == 2)
+        if not at_once:
+            running.remove(name)
+        return name
+
+    assert decoder.both(lambda: read("left"), lambda: read("right")) == ("left", "right")
+    assert together == [at_once, at_once]
+
+
+@pytest.mark.parametrize("failing", ["left", "right"])
+def test_a_file_that_fails_stops_the_other(failing: str) -> None:
+    decoder = Decoder("ffmpeg", lambda: False, at_once=True)
+    stopped: list[str] = []
+
+    def read(name: str) -> None:
+        if name == failing:
+            raise AligningError(f"{name} failed")
+        deadline = time.monotonic() + 10
+        while not decoder.cancelled():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        stopped.append(name)
+        raise AligningCancelled
+
+    with pytest.raises(AligningError, match=f"{failing} failed"):
+        _ = decoder.both(lambda: read("left"), lambda: read("right"))
+    assert stopped == ["right" if failing == "left" else "left"]
+
+
+def test_cancelling_stops_both_files() -> None:
+    decoder = Decoder("ffmpeg", lambda: True, at_once=True)
+
+    def read() -> None:
+        assert decoder.cancelled()
+        raise AligningCancelled
+
+    with pytest.raises(AligningCancelled):
+        _ = decoder.both(read, read)
+
+
 # ------------------------------------------------------------ how much is read
 
 OPENING, EXTRA, SHOW_REST = noise(11, 500), noise(12, 900), noise(13, 6000)
@@ -237,11 +293,22 @@ def make_video(tmp_path: Path) -> MakeVideo:
     return make
 
 
+@pytest.fixture(params=[False, True], ids=["one by one", "at once"])
+def _at_once(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    different = bool(request.param)
+
+    def on_different_disks(_one: Path, _other: Path) -> bool:
+        return different
+
+    monkeypatch.setattr(aligning, "on_different_disks", on_different_disks)
+
+
 def offset_between(left: Path, right: Path) -> float | None:
     return find_offset("ffprobe", "ffmpeg", left, right, lambda: False)
 
 
 @pytest.mark.ffmpeg
+@pytest.mark.usefixtures("_at_once")
 def test_an_intro_is_measured_to_the_frame(make_video: MakeVideo) -> None:
     plain = make_video("plain.mkv")
     # Another container, size, brightness and sound codec, and timestamps that do not start at 0.
@@ -252,6 +319,7 @@ def test_an_intro_is_measured_to_the_frame(make_video: MakeVideo) -> None:
 
 
 @pytest.mark.ffmpeg
+@pytest.mark.usefixtures("_at_once")
 def test_pictures_are_compared_without_sound(make_video: MakeVideo) -> None:
     plain = make_video("plain.mkv", "-an")
     other = make_video("intro.mp4", intro=True)
@@ -277,6 +345,7 @@ def test_files_of_the_same_length_only_have_their_sound_compared(
 
 
 @pytest.mark.ffmpeg
+@pytest.mark.usefixtures("_at_once")
 def test_lining_up_can_be_cancelled(make_video: MakeVideo) -> None:
     a, b = make_video("a.mkv"), make_video("b.mkv", intro=True)
     with pytest.raises(AligningCancelled):
@@ -284,6 +353,7 @@ def test_lining_up_can_be_cancelled(make_video: MakeVideo) -> None:
 
 
 @pytest.mark.ffmpeg
+@pytest.mark.usefixtures("_at_once")
 @pytest.mark.parametrize("other", ["intro.mkv", "intro.mp4", "intro.ts"])
 def test_the_lengths_say_where_else_to_look(
     make_video: MakeVideo, monkeypatch: pytest.MonkeyPatch, other: str
