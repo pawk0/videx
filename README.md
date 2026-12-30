@@ -91,6 +91,8 @@ The collector opens two files in an external viewer, [video-compare](https://git
 
 On Windows, each new viewer window opens where the last one was, even on another display, and is maximized or made full screen again if the last one was. Videos of another shape than the window get bars rather than being stretched, which needs video-compare 20260502 or later; add `-x stretch` to **Arguments** to fill the window instead.
 
+When one of the files has an extra intro, or both have different ones, the collector finds where they line up from their sound (or their pictures, when there is no sound) and has video-compare play the scenes they share side by side. This needs `ffmpeg`, which normally comes with `ffprobe`. The line at the bottom of the collector says how much was skipped, or that nothing in common was found; adjust with `+` and `-` in video-compare. Untick **Skip an intro that only one of the files has** under **Settings → Comparing** to turn it off.
+
 - In the collector, select two files, right-click, and choose **Compare side by side**.
 - In the browser catalog, the **Compare** panel of a video has **▶ beside #N** links, and so does each suggested video under **Identify this file** on an unidentified file's page. On Windows, click **Open links here** under **Settings → Comparing** once so these links open in the collector. It finds the files among those already in its list, otherwise in the **Library folders** set there (by identity tag or a known filename, and exact size), and asks when it cannot. Nothing about where files are is saved. Links work while a batch is being collected, too: the result shows on its own line under the progress, and **Stop looking** ends a slow folder search without stopping the batch.
 
