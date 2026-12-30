@@ -16,6 +16,7 @@ from videx_collector.aligning import (
     AligningCancelled,
     AligningError,
     Decoder,
+    SoundFromStart,
     Source,
     Track,
     find_ffmpeg,
@@ -129,54 +130,77 @@ def test_ffmpeg_beside_ffprobe_is_preferred(
 def test_an_ffmpeg_that_cannot_start_is_reported(tmp_path: Path) -> None:
     decoder = Decoder(str(tmp_path / "no-ffmpeg"), lambda: False)
     with pytest.raises(AligningError, match="could not run"):
-        _ = decoder.sound(Source(tmp_path / "a.mkv", None, True, False, 0.0, 0.0), 30)
+        _ = decoder.sound(Source(tmp_path / "a.mkv", None, True, False, 0.0, 0.0), 0, 30)
 
 
 # ------------------------------------------------------------ how much is read
 
-OPENING, EXTRA, REST = noise(11, 500), noise(12, 900), noise(13, 6000)
+OPENING, EXTRA, SHOW_REST = noise(11, 500), noise(12, 900), noise(13, 6000)
+LONG = OPENING + SHOW_REST  # 325 seconds.
 
 
 @pytest.mark.parametrize(
-    ("before", "after", "searched", "offset"),
+    ("right", "searched", "checked", "offset"),
     [
-        ([], [], [30], 0.0),
-        (EXTRA[:200], [], [30], 10.0),
-        (EXTRA, [], [30, 90], 45.0),  # The first part of the right file is all extra.
-        # Both start with the same 25 seconds, so a short part would say they line up.
-        (OPENING + EXTRA, [], [30, 90, 300], 45.0),
-        # Longer at the end as well, so the lengths cannot confirm it.
-        (EXTRA[:200], EXTRA, [30, 90, 300], 10.0),
+        (LONG, [30], [], 0.0),
+        (EXTRA[:200] + LONG, [30], [], 10.0),
+        # The first part of the right file is all extra, but the lengths say where to look.
+        (EXTRA + LONG, [30], [60], 45.0),
+        # Both start with the same 25 seconds, so a short part says they line up.
+        (OPENING + EXTRA + SHOW_REST, [30], [150, 60], 45.0),
+        # The same 100 seconds.
+        (LONG[:2000] + EXTRA + LONG[2000:], [30], [150, 60, 150], 45.0),
+        # Longer at the end as well, so the lengths cannot confirm what the start says.
+        (EXTRA[:200] + LONG + EXTRA, [30], [150, 300], 10.0),
+        # Neither the start nor the lengths say where to look.
+        (EXTRA + LONG + EXTRA[:200], [30, 90, 300], [60, 150], 45.0),
+        (noise(14, 6500), [30, 90, 300], [60, 150], None),
+        # Ends before the last place to check, and 115 seconds before the other file.
+        (EXTRA[:200] + LONG[:4000], [30, 90, 300], [150, 60 + 115, 150 + 115], 10.0),
     ],
 )
+@pytest.mark.parametrize("swapped", [False, True])
 def test_no_more_is_read_than_settles_it(
     monkeypatch: pytest.MonkeyPatch,
-    before: list[tuple[float, ...]],
-    after: list[tuple[float, ...]],
+    right: list[tuple[float, ...]],
     searched: list[int],
-    offset: float,
+    checked: list[int],
+    offset: float | None,
+    swapped: bool,
 ) -> None:
-    show = OPENING + REST
-    rows = {"a.mkv": show, "b.mkv": before + (REST if len(before) > 900 else show) + after}
-    lengths: list[float] = []
+    rows = {"a.mkv": LONG, "b.mkv": right}
+    searches: list[float] = []
+    places: list[tuple[str, float]] = []
 
     def source(_ffprobe: str, path: Path) -> Source:
         return Source(path, len(rows[path.name]) * TICK_S, True, False, 0.0, 0.0)
 
-    def sound(_self: Decoder, source: Source, length: float) -> Track:
-        if source.path.name == "a.mkv":
-            lengths.append(length)
-        return track(rows[source.path.name][: round(length / TICK_S)])
+    def up_to(self: SoundFromStart, length: float) -> Track:
+        if self.source.path.name == "a.mkv":
+            searches.append(length)
+        return track(rows[self.source.path.name][: round(length / TICK_S)])
+
+    def sound(_self: Decoder, source: Source, start: float, length: float) -> Track:
+        places.append((source.path.name, start))
+        first = round(start / TICK_S)
+        return track(rows[source.path.name][first : first + round(length / TICK_S)])
 
     def fine_pictures(*_args: object) -> list[bytes]:
         return []
 
     monkeypatch.setattr(aligning, "_source", source)
+    monkeypatch.setattr(SoundFromStart, "up_to", up_to)
     monkeypatch.setattr(Decoder, "sound", sound)
     monkeypatch.setattr(Decoder, "fine_pictures", fine_pictures)
-    found = find_offset("ffprobe", "ffmpeg", Path("a.mkv"), Path("b.mkv"), lambda: False)
-    assert found == pytest.approx(offset)
-    assert lengths == searched
+    names = ("b.mkv", "a.mkv") if swapped else ("a.mkv", "b.mkv")
+    found = find_offset("ffprobe", "ffmpeg", Path(names[0]), Path(names[1]), lambda: False)
+    expected = -offset if swapped and offset is not None else offset
+    assert found == (None if expected is None else pytest.approx(expected))
+    assert searches == searched
+    # The file without the extra part is read at the places themselves, or up to 2 s before.
+    assert [round(start) for name, start in places if name == "a.mkv"] == [
+        place - 2 * swapped for place in checked
+    ]
 
 
 # ------------------------------------------------------------ real files
@@ -257,3 +281,48 @@ def test_lining_up_can_be_cancelled(make_video: MakeVideo) -> None:
     a, b = make_video("a.mkv"), make_video("b.mkv", intro=True)
     with pytest.raises(AligningCancelled):
         _ = find_offset("ffprobe", "ffmpeg", a, b, lambda: True)
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize("other", ["intro.mkv", "intro.mp4", "intro.ts"])
+def test_the_lengths_say_where_else_to_look(
+    make_video: MakeVideo, monkeypatch: pytest.MonkeyPatch, other: str
+) -> None:
+    plain, longer = make_video("plain.mkv"), make_video(other, "-c:a", "aac", intro=True)
+    # The start of the longer file is all intro, and nothing more of it is read.
+    monkeypatch.setattr(aligning, "SOUND_SEARCHES_S", (4,))
+    monkeypatch.setattr(aligning, "LENGTH_CHECKS_S", (4,))
+    monkeypatch.setattr(aligning, "CHECK_S", 9)
+    assert offset_between(plain, longer) == pytest.approx(INTRO_S, abs=0.03)
+    assert offset_between(longer, plain) == pytest.approx(-INTRO_S, abs=0.03)
+
+
+@pytest.mark.ffmpeg
+def test_sound_is_read_on_from_where_it_stopped(make_video: MakeVideo) -> None:
+    source = Source(make_video("plain.mkv"), None, True, False, 0.0, 0.0)
+    decoder = Decoder("ffmpeg", lambda: False)
+    with SoundFromStart(decoder, source) as parts, SoundFromStart(decoder, source) as whole:
+        first = parts.up_to(5)
+        reading = parts.reading
+        # Averaging, and comparing with what came before, each take some off.
+        assert first.ticks == round(5 / TICK_S) - (aligning.SPAN - 1) - aligning.SPAN
+        assert parts.up_to(12) == whole.up_to(12)
+        assert parts.reading is reading
+        # The file ends before.
+        assert parts.up_to(60).ticks == pytest.approx(SHOW_S / TICK_S, abs=20)
+    assert reading is not None and reading.process.returncode is not None
+
+
+@pytest.mark.ffmpeg
+def test_a_file_that_cannot_be_read_is_reported(tmp_path: Path) -> None:
+    path = tmp_path / "a.mkv"
+    _ = path.write_bytes(b"not a video")
+    source = Source(path, None, True, False, 0.0, 0.0)
+    decoder = Decoder("ffmpeg", lambda: False)
+    with (
+        SoundFromStart(decoder, source) as sound,
+        pytest.raises(AligningError, match="could not read"),
+    ):
+        _ = sound.up_to(30)
+    # Further on in a file whose start was read, it only means that nothing is found there.
+    assert decoder.sound(source, 60, 20).ticks == 0

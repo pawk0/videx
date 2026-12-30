@@ -10,31 +10,47 @@ changes much of it, and what stands still leaves only noise.
 Every offset is then tried: at the right one, piece after piece of the two tracks has mostly the
 same bits. Sound is tried first, since it decodes a hundred times faster than pictures; pictures
 stand in for files without it. Reading either means reading all of that part of the file, which
-takes a hard disk several seconds for a few minutes of video. So a short part is tried first, and
-is enough when the offset found accounts for the whole difference in length. Last, a few seconds
-of pictures around the place found give the offset to the frame, as sound can be some frames off
-the picture and says nothing about frames.
+takes a hard disk or a network drive several seconds for a few minutes of video. So a short part is
+tried first, and is enough when the offset found accounts for the whole difference in length.
+Otherwise short parts further on are compared, to see whether that offset, or the difference in
+length, holds there; only when neither does is more read from the start. Last, a few seconds of
+pictures around the place found give the offset to the frame, as sound can be some frames off the
+picture and says nothing about frames.
+
+The two files are read one after the other, never at once: they are often on the same hard disk,
+which would then spend most of the time moving between them.
 """
 
 import math
 import shutil
 import subprocess
+import threading
 import time
 from array import array
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from itertools import accumulate
 from pathlib import Path
-from typing import cast
+from types import TracebackType
+from typing import Self, cast
 
 from videx_collector.inspection.ffprobe import InspectionError, run_ffprobe
 
 type Cancelled = Callable[[], bool]
 
 # How much of the start of each file is searched, in seconds: more only when less does not settle
-# it. Each search starts over, but what it reads again is still in the system's cache.
+# it. A search of sound reads on from where the last one stopped. One of pictures starts over, but
+# takes far longer to decode than to read, so there are fewer.
 SOUND_SEARCHES_S = (30, 90, 300)
-PICTURE_SEARCHES_S = (60, 180)  # Fewer, as pictures take far longer to decode.
+PICTURE_SEARCHES_S = (60, 180)
+# After the first search of sound, an offset is checked in short parts this far into what both
+# files have, in seconds. One found at the start must hold at both later places, so that it holds
+# for most of what the last search would read. The difference in length must hold at one of the
+# earlier ones: two, as both files can start with the same opening.
+FOUND_CHECKS_S = (150, 300)
+LENGTH_CHECKS_S = (60, 150)
+CHECK_S = 20  # The length of those parts.
+CHECK_REACH_S = 2  # How much more of the right file is read on either side.
 # How far the offset may be from the difference in length to account for it. Sound and picture
 # seldom end together.
 LENGTH_SLACK_S = 1.0
@@ -51,6 +67,8 @@ NEAR = 20  # Ticks: offsets this close to the best one are the same finding, not
 
 SAMPLE_RATE = 4000
 BAND_EDGES = (200, 350, 500, 700, 950, 1250, 1600)  # Hz, between the bands.
+BANDS = len(BAND_EDGES) + 1
+SOUND_BYTES_S = SAMPLE_RATE * BANDS * 2  # 16-bit samples.
 CELLS = (9, 6)
 
 # The fine search, in pictures around a matching piece.
@@ -67,6 +85,7 @@ UNSURE_S = 0.1  # Offsets below this need pictures: encoders delay sound by as m
 MPEGTS_EARLIER_S = 10.0
 
 PROCESS_TIMEOUT_S = 90.0
+EXIT_TIMEOUT_S = 5.0  # For ffmpeg to exit once it has closed its output.
 POLL_S = 0.2
 
 
@@ -152,17 +171,70 @@ def _search(
     A match in a short part can be misleading, as when both start with the same opening and one
     goes on with something extra. Then ``longer``, how much longer the right file is, does not
     agree with it."""
-    read = decoder.sound if by_sound else decoder.pictures
+    if by_sound:
+        return _search_sound(decoder, left, right, longer)
     found = None
-    for length in SOUND_SEARCHES_S if by_sound else PICTURE_SEARCHES_S:
-        found = match(read(left, length), read(right, length))
-        if (
-            found is not None
-            and longer is not None
-            and abs(found.offset * TICK_S - longer) < LENGTH_SLACK_S
-        ):
+    for length in PICTURE_SEARCHES_S:
+        found = match(decoder.pictures(left, length), decoder.pictures(right, length))
+        if found is not None and _agree(found, longer):
             break
     return found
+
+
+def _search_sound(
+    decoder: Decoder, left: Source, right: Source, longer: float | None
+) -> Match | None:
+    found = None
+    with SoundFromStart(decoder, left) as a, SoundFromStart(decoder, right) as b:
+        for length in SOUND_SEARCHES_S:
+            found = match(a.up_to(length), b.up_to(length))
+            if found is not None and _agree(found, longer):
+                break
+            if length == SOUND_SEARCHES_S[0]:
+                settled = _check_further_on(decoder, left, right, found, longer)
+                if settled is not None:
+                    return settled
+    return found
+
+
+def _agree(found: Match, seconds: float | None) -> bool:
+    return seconds is not None and abs(found.offset * TICK_S - seconds) < LENGTH_SLACK_S
+
+
+def _check_further_on(
+    decoder: Decoder, left: Source, right: Source, found: Match | None, longer: float | None
+) -> Match | None:
+    """The match at the offset ``found`` at the start, or else at the one the lengths suggest, if
+    short parts further on confirm it."""
+    if found is not None:
+        offset = found.offset * TICK_S
+        if all(_check(decoder, left, right, offset, place) for place in FOUND_CHECKS_S):
+            return found
+    if longer is not None:
+        for place in LENGTH_CHECKS_S:
+            there = _check(decoder, left, right, longer, place)
+            if there is not None:
+                return there
+    return None
+
+
+def _check(
+    decoder: Decoder, left: Source, right: Source, offset: float, place: float
+) -> Match | None:
+    """The match ``place`` seconds into what both files have when ``right`` is ``offset`` seconds
+    later; None when they do not match at that offset there, or one of them has ended."""
+    # In ticks, so that what is found counts from the start of the files.
+    at, shift = round(place / TICK_S), round(offset / TICK_S)
+    a = at + max(0, -shift)
+    b = at + max(0, shift) - round(CHECK_REACH_S / TICK_S)
+    parts = ((left, a * TICK_S, CHECK_S), (right, b * TICK_S, CHECK_S + 2 * CHECK_REACH_S))
+    if any(s.duration is not None and start + length > s.duration for s, start, length in parts):
+        return None
+    found = match(*(decoder.sound(*part) for part in parts))
+    if found is None:
+        return None
+    found = Match(found.offset + b - a, tuple(piece + a for piece in found.pieces))
+    return found if _agree(found, offset) else None
 
 
 # ---------------------------------------------------------------- reading the files
@@ -220,21 +292,17 @@ def _is_cover(stream: dict[str, object]) -> bool:
     )
 
 
-class Decoder:
-    """Decodes parts of files into tracks. ``AligningError`` when ffmpeg fails or takes too long,
-    ``AligningCancelled`` once ``cancelled`` says so."""
+class _Reading:
+    """A running ffmpeg, whose output is read as far as asked. With nobody reading, ffmpeg soon
+    waits, and so reads no more of the file. Leaving the ``with`` block stops it."""
 
-    def __init__(self, ffmpeg: str, cancelled: Cancelled) -> None:
-        self.ffmpeg = ffmpeg
-        self.cancelled = cancelled
-
-    def _run(self, arguments: Sequence[str]) -> bytes:
+    def __init__(self, ffmpeg: str, arguments: Sequence[str], cancelled: Cancelled) -> None:
         # -copyts: otherwise ffmpeg moves the timestamps, for some formats by the start of the
         # streams it reads rather than of the file.
-        argv = [self.ffmpeg, "-v", "error", "-nostdin", "-copyts", *arguments, "pipe:1"]
-        deadline = time.monotonic() + PROCESS_TIMEOUT_S
+        argv = [ffmpeg, "-v", "error", "-nostdin", "-copyts", *arguments, "pipe:1"]
+        self.cancelled = cancelled
         try:
-            process = subprocess.Popen(
+            self.process = subprocess.Popen(
                 argv,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -243,48 +311,101 @@ class Decoder:
             )
         except OSError as exc:
             raise AligningError(f"ffmpeg could not run: {exc}") from exc
-        with process:
-            while True:
-                try:
-                    data, _ = process.communicate(timeout=POLL_S)
-                    break
-                except subprocess.TimeoutExpired:
-                    if self.cancelled():
-                        process.kill()
-                        raise AligningCancelled from None
-                    if time.monotonic() > deadline:
-                        process.kill()
-                        raise AligningError("reading the files took too long") from None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        self.process.kill()
+        self.process.__exit__(kind, error, trace)  # Closes the pipe and waits.
+
+    def read(self, size: int = -1) -> bytes:
+        """The next ``size`` bytes, fewer when the output ends before; by default, all of it."""
+        pipe = self.process.stdout
+        assert pipe is not None
+        got: list[bytes] = []
+        # On a thread, as a read from a pipe cannot be given a time limit on every system.
+        reader = threading.Thread(target=lambda: got.append(pipe.read(size)), daemon=True)
+        reader.start()
+        deadline = time.monotonic() + PROCESS_TIMEOUT_S
+        while True:
+            reader.join(POLL_S)
+            if not reader.is_alive():
+                break
+            late = time.monotonic() > deadline
+            if late or self.cancelled():
+                self.process.kill()
+                reader.join()  # The pipe is closed now.
+                if late:
+                    raise AligningError("reading the files took too long")
+                raise AligningCancelled
         if self.cancelled():
             raise AligningCancelled
-        # A file that is damaged further on still gives what came before.
-        if process.returncode != 0 and not data:
-            raise AligningError("ffmpeg could not read the files")
-        return data
+        return b"".join(got)
 
-    def sound(self, source: Source, length: float) -> Track:
-        bands = len(BAND_EDGES) + 1
-        labels = "".join(f"[b{i}]" for i in range(bands))
-        filters = (
-            f"[0:a:0]asetpts=PTS-({source.video_start})/TB,"
-            f"aresample={SAMPLE_RATE}:async=1:first_pts=0,aformat=channel_layouts=mono,"
-            f"acrossover=split={' '.join(map(str, BAND_EDGES))}{labels};"
-            f"{labels}amerge=inputs={bands}[out]"
-        )
-        reading = ["-t", str(length), "-vn", "-sn", "-dn", "-i", str(source.path)]
-        output = ["-filter_complex", filters, "-map", "[out]", "-f", "s16le"]
-        data = self._run([*reading, *output])
-        samples = array("h")
-        samples.frombytes(data[: len(data) - len(data) % (2 * bands)])
-        step = round(SAMPLE_RATE * TICK_S)
-        loudness: list[list[int]] = []
-        for band in range(bands):
-            channel = samples[band::bands]
-            chunks = (channel[i : i + step] for i in range(0, len(channel) - step + 1, step))
-            loudness.append([int(math.sumprod(chunk, chunk)) for chunk in chunks])
-        # Loudness is judged by ratio, so quiet and loud bands count the same.
-        levels = [[math.log(1 + e) if e else None for e in _average(band)] for band in loudness]
-        return track(zip(*levels, strict=True))
+    def check_some(self, data: bytes) -> None:
+        """``AligningError`` when ffmpeg failed without giving any ``data``. A file that is
+        damaged further on still gives what came before."""
+        if data:
+            return
+        try:
+            failed = self.process.wait(EXIT_TIMEOUT_S) != 0
+        except subprocess.TimeoutExpired:
+            failed = True
+        if failed:
+            raise AligningError("ffmpeg could not read the files")
+
+
+def _sound_output(zero: float) -> list[str]:
+    """ffmpeg's options for the sound of each band, counting time from the timestamp ``zero``."""
+    labels = "".join(f"[b{i}]" for i in range(BANDS))
+    filters = (
+        f"[0:a:0]asetpts=PTS-({zero})/TB,"
+        f"aresample={SAMPLE_RATE}:async=1:first_pts=0,aformat=channel_layouts=mono,"
+        f"acrossover=split={' '.join(map(str, BAND_EDGES))}{labels};"
+        f"{labels}amerge=inputs={BANDS}[out]"
+    )
+    return ["-filter_complex", filters, "-map", "[out]", "-f", "s16le"]
+
+
+def _sound_track(data: bytes) -> Track:
+    samples = array("h")
+    samples.frombytes(data[: len(data) - len(data) % (2 * BANDS)])
+    step = round(SAMPLE_RATE * TICK_S)
+    loudness: list[list[int]] = []
+    for band in range(BANDS):
+        channel = samples[band::BANDS]
+        chunks = (channel[i : i + step] for i in range(0, len(channel) - step + 1, step))
+        loudness.append([int(math.sumprod(chunk, chunk)) for chunk in chunks])
+    # Loudness is judged by ratio, so quiet and loud bands count the same.
+    levels = [[math.log(1 + e) if e else None for e in _average(band)] for band in loudness]
+    return track(zip(*levels, strict=True))
+
+
+class Decoder:
+    """Decodes parts of files into tracks. ``AligningError`` when ffmpeg fails or takes too long,
+    ``AligningCancelled`` once ``cancelled`` says so."""
+
+    def __init__(self, ffmpeg: str, cancelled: Cancelled) -> None:
+        self.ffmpeg = ffmpeg
+        self.cancelled = cancelled
+
+    def run(self, arguments: Sequence[str]) -> _Reading:
+        return _Reading(self.ffmpeg, arguments, self.cancelled)
+
+    def sound(self, source: Source, start: float, length: float) -> Track:
+        """The sound of a part further on; an empty track when it cannot be read there."""
+        earlier, begin, options = _reading_at(source, start, length)
+        options += ["-vn", "-sn", "-dn", "-i", str(source.path)]
+        with self.run([*options, *_sound_output(source.video_start + begin)]) as reading:
+            data = reading.read()
+        first = round(earlier * SAMPLE_RATE) * BANDS * 2
+        return _sound_track(data[first : first + round(length * SOUND_BYTES_S)])
 
     def pictures(self, source: Source, length: float) -> Track:
         frames = self._frames(source, 0, length, round(1 / TICK_S), CELLS)
@@ -299,20 +420,60 @@ class Decoder:
     ) -> list[bytes]:
         """Tiny grey pictures at a fixed rate, whatever the frame rate of the file."""
         width, height = size
-        earlier = min(start, MPEGTS_EARLIER_S) if source.is_mpegts else 0.0
-        begin = start - earlier
+        earlier, begin, options = _reading_at(source, start, length)
         filters = (
             f"setpts=PTS-({source.video_start + begin})/TB,"
             f"scale={width}:{height}:flags=area,format=gray,fps={rate}:start_time=0"
         )
-        seek = max(0.0, begin + source.video_start - source.start)
-        reading = ["-ss", f"{seek:.3f}", "-t", f"{length + earlier:.3f}", "-an", "-sn", "-dn"]
-        output = ["-map", "0:V:0", "-vf", filters, "-f", "rawvideo"]
-        data = self._run([*reading, "-i", str(source.path), *output])
+        options += ["-an", "-sn", "-dn", "-i", str(source.path)]
+        with self.run([*options, "-map", "0:V:0", "-vf", filters, "-f", "rawvideo"]) as reading:
+            data = reading.read()
+            reading.check_some(data)
         step = width * height
         first, count = round(earlier * rate), round(length * rate)
         frames = [data[i : i + step] for i in range(0, len(data) - step + 1, step)]
         return frames[first : first + count]
+
+
+def _reading_at(source: Source, start: float, length: float) -> tuple[float, float, list[str]]:
+    """How much before ``start`` to begin, where that is, and ffmpeg's options to read there."""
+    earlier = min(start, MPEGTS_EARLIER_S) if source.is_mpegts else 0.0
+    begin = start - earlier
+    seek = max(0.0, begin + source.video_start - source.start)
+    return earlier, begin, ["-ss", f"{seek:.3f}", "-t", f"{length + earlier:.3f}"]
+
+
+class SoundFromStart:
+    """The sound at the start of a file, read on from where the last search stopped: opening the
+    file again would read it all again when nothing keeps it in memory, as on some network
+    drives. Leaving the ``with`` block stops reading."""
+
+    def __init__(self, decoder: Decoder, source: Source) -> None:
+        self.decoder = decoder
+        self.source = source
+        self.data = b""
+        self.reading: _Reading | None = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        if self.reading is not None:
+            self.reading.__exit__(kind, error, trace)
+
+    def up_to(self, length: float) -> Track:
+        if self.reading is None:  # Not before, or both files would be read at once.
+            source = self.source
+            reading = ["-t", str(SOUND_SEARCHES_S[-1]), "-vn", "-sn", "-dn", "-i", str(source.path)]
+            self.reading = self.decoder.run([*reading, *_sound_output(source.video_start)])
+        self.data += self.reading.read(round(length * SOUND_BYTES_S) - len(self.data))
+        self.reading.check_some(self.data)
+        return _sound_track(self.data)
 
 
 # ---------------------------------------------------------------- tracks
