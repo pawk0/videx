@@ -144,11 +144,11 @@ def collect_batch(client: VidexClient, job: CollectJob, emit: Emit, cancelled: C
     read), and at the end. ``Collected`` for a file therefore comes when its group is sent.
     Cancelling stops before the next file; files already prepared are still sent.
 
-    Progress counts only bytes actually read, so files known to the cache do not distort the
-    rate and time-left estimate."""
-    started = time.monotonic()
+    Progress counts only bytes actually read, and time only from the end of the check, so
+    neither files known to the cache nor a slow check distort the rate and time-left estimate."""
     to_read = job.bytes_to_read(cancelled, emit)
     total = sum(to_read)
+    started = time.monotonic()  # Not before the check, which reads nothing.
     finished_bytes = 0
     pending: list[tuple[int, CollectedFile]] = []
 
