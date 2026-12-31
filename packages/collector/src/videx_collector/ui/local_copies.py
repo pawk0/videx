@@ -42,6 +42,7 @@ from videx_collector.ui import tasks
 from videx_collector.ui.desktop import VIDEO_FILE_FILTER, open_with_default_app
 from videx_collector.ui.settings import Settings
 from videx_collector.ui.text import format_bytes
+from videx_collector.upright import upright
 from videx_collector.viewer_windows import Placement, ViewerWindows, window_system
 
 VIEWER_CHECK_MS = 3000  # A viewer that fails to open a file usually exits within this time.
@@ -185,8 +186,7 @@ class LocalCopies(QObject):
 
         def lined_up(value: tuple[float, str]) -> None:
             offset, note = value
-            shifted = shift(argv, offset) if offset else argv
-            _ = self._open_viewer(shifted, left, right, [note, *notes] if note else notes)
+            _ = self._open_viewer(argv, left, right, [note, *notes] if note else notes, offset)
 
         self._look(
             "compare",
@@ -199,10 +199,13 @@ class LocalCopies(QObject):
         self.stop_button.setText(OPEN_AS_THEY_ARE)
         return True
 
-    def _open_viewer(self, argv: list[str], left: Path, right: Path, notes: list[str]) -> bool:
+    def _open_viewer(
+        self, argv: list[str], left: Path, right: Path, notes: list[str], offset: float = 0.0
+    ) -> bool:
         program = argv[0]
+        filters = upright(argv, find_ffprobe(self.settings.ffprobe), left, right)
         try:
-            viewer = launch(keep_aspect(argv))
+            viewer = launch(keep_aspect(shift(argv, offset, filters)))
         except OSError as exc:
             QMessageBox.warning(
                 self.window,

@@ -21,6 +21,7 @@ HELP_TIMEOUT = 3.0  # Seconds video-compare may take to print its help.
 # file may hold any of them.
 SHIFT_OPTIONS = ("-t", "--time-shift", "-o", "--options-file")
 FILTER_OPTIONS = ("-i", "--filters", "-l", "--left-filters", "-r", "--right-filters")
+AUTO_FILTER_OPTIONS = ("--no-auto-filters", "-o", "--options-file")
 SKIP_FROM_S = 2.0  # Shorter starts are not worth skipping: the viewer is through them at once.
 SKIP_MARGIN_S = 0.5  # Kept before the place where the files line up.
 # Console viewers would otherwise open an empty console window on Windows.
@@ -74,9 +75,17 @@ def can_shift(argv: Sequence[str]) -> bool:
     return _is_video_compare(program) and not _has_option(arguments, SHIFT_OPTIONS)
 
 
-def shift(argv: Sequence[str], offset: float) -> list[str]:
+def can_filter(argv: Sequence[str]) -> bool:
+    """Whether the viewer takes filters, and the configured arguments leave them to it."""
+    program, *arguments = argv
+    taken = (*FILTER_OPTIONS, *AUTO_FILTER_OPTIONS)
+    return _is_video_compare(program) and not _has_option(arguments, taken)
+
+
+def shift(argv: Sequence[str], offset: float, filters: tuple[str, str] | None = None) -> list[str]:
     """``argv`` for a video-compare that shows the right file ``offset`` seconds further on than
-    the left one, or the left one further on when it is negative.
+    the left one, or the left one further on when it is negative. ``filters`` for the left and
+    the right file take the place of the viewer's automatic ones (see ``upright``).
 
     With the shift alone, the viewer would first play through all the extra seconds, scaling and
     showing them. So a filter drops them, unless filters are configured, which it would replace.
@@ -84,12 +93,37 @@ def shift(argv: Sequence[str], offset: float) -> list[str]:
     of the file, and would add the shift twice when seeking. Files whose timestamps do not start
     at 0 only have less dropped."""
     program, *arguments = argv
-    options = ["--time-shift", f"{offset:.3f}"]
+    options = ["--time-shift", f"{offset:.3f}"] if offset else []
+    left, right = filters or ("", "")
     if abs(offset) >= SKIP_FROM_S and not _has_option(arguments, FILTER_OPTIONS):
-        side = "--right-filters" if offset > 0 else "--left-filters"
-        start = abs(offset) - SKIP_MARGIN_S
-        options += [side, f"select='lt(n,1)+gte(t,{start:.3f})'"]
+        skip = f"select='lt(n,1)+gte(t,{abs(offset) - SKIP_MARGIN_S:.3f})'"
+        if offset > 0:
+            right = f"{skip},{right}" if right else skip
+        else:
+            left = f"{skip},{left}" if left else skip
+    if filters is not None:
+        options.append("--no-auto-filters")
+    if left:
+        options += ["--left-filters", left]
+    if right:
+        options += ["--right-filters", right]
     return [program, *options, *arguments]
+
+
+def _help(program: str) -> bytes:
+    """What the viewer prints for ``--help``; nothing when it cannot be asked."""
+    try:
+        return subprocess.run(
+            [program, "--help"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=HELP_TIMEOUT,
+            check=False,
+            creationflags=_NO_CONSOLE,
+        ).stdout
+    except OSError, subprocess.TimeoutExpired:
+        return b""  # Starting it reports what is wrong.
 
 
 def keep_aspect(argv: Sequence[str]) -> list[str]:
@@ -102,19 +136,7 @@ def keep_aspect(argv: Sequence[str]) -> list[str]:
     program, *arguments = argv
     if not _is_video_compare(program):
         return list(argv)
-    try:
-        shown = subprocess.run(
-            [program, "--help"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=HELP_TIMEOUT,
-            check=False,
-            creationflags=_NO_CONSOLE,
-        ).stdout
-    except OSError, subprocess.TimeoutExpired:
-        return list(argv)  # Starting it reports what is wrong.
-    if b"--aspect-view-mode" not in shown:
+    if b"--aspect-view-mode" not in _help(program):
         return list(argv)
     return [program, "--aspect-view-mode", "original", *arguments]
 

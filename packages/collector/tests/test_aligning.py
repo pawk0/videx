@@ -345,6 +345,17 @@ def test_pictures_are_compared_without_sound(make_video: MakeVideo) -> None:
 
 
 @pytest.mark.ffmpeg
+def test_an_angle_that_players_ignore_does_not_tilt_the_pictures(
+    make_video: MakeVideo, tmp_path: Path
+) -> None:
+    plain = make_video("plain.mp4", silent=True)
+    other, tilted = make_video("intro.mp4", intro=INTRO_S, silent=True), tmp_path / "tilted.mp4"
+    turn = ["ffmpeg", "-v", "error", "-display_rotation", "-18", "-i", str(other), "-c", "copy"]
+    _ = subprocess.run([*turn, str(tilted)], check=True)
+    assert offset_between(plain, tilted) == pytest.approx(INTRO_S, abs=0.03)
+
+
+@pytest.mark.ffmpeg
 def test_files_of_the_same_length_only_have_their_sound_compared(
     make_video: MakeVideo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
