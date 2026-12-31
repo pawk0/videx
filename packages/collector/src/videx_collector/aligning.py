@@ -38,6 +38,7 @@ from typing import Self, cast
 
 from videx_collector.disks import on_different_disks
 from videx_collector.inspection.ffprobe import InspectionError, run_ffprobe
+from videx_collector.inspection.metadata import is_tilted
 
 type Cancelled = Callable[[], bool]
 
@@ -132,6 +133,8 @@ class Source:
     # from the start of the video, as the viewer's do.
     start: float
     video_start: float
+    # Whether ffmpeg would tilt the pictures, by an angle in the metadata that players ignore.
+    tilted: bool = False
 
 
 def find_ffmpeg(ffprobe: str) -> str | None:
@@ -263,6 +266,7 @@ def _number(value: object) -> float | None:
 def _source(ffprobe: str, path: Path) -> Source:
     entries = (
         "format=format_name,duration,start_time:stream=codec_type,start_time:stream_disposition"
+        ":stream_side_data=rotation"
     )
     try:
         report = run_ffprobe(ffprobe, ["-show_entries", entries, str(path)], timeout=30)
@@ -292,6 +296,7 @@ def parse_source(path: Path, report: object) -> Source:
         is_mpegts,
         start,
         start if video_start is None else video_start,
+        is_tilted(video),
     )
 
 
@@ -458,6 +463,8 @@ class Decoder:
             f"setpts=PTS-({source.video_start + begin})/TB,"
             f"scale={width}:{height}:flags=area,format=gray,fps={rate}:start_time=0"
         )
+        if source.tilted:
+            options.append("-noautorotate")
         options += ["-an", "-sn", "-dn", "-i", str(source.path)]
         with self.run([*options, "-map", "0:V:0", "-vf", filters, "-f", "rawvideo"]) as reading:
             data = reading.read()

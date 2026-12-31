@@ -176,6 +176,26 @@ def test_the_viewer_is_told_to_skip_the_extra_start(offset: float, options: list
     assert shift(["video-compare", "a", "b"], offset) == ["video-compare", *options, "a", "b"]
 
 
+def test_the_viewer_gets_filters_in_place_of_its_own() -> None:
+    argv, skip = ["video-compare", "a", "b"], "select='lt(n,1)+gte(t,39.500)'"
+    assert shift(argv, 0) == argv
+    assert shift(argv, 0, ("bwdif", "")) == [
+        "video-compare",
+        "--no-auto-filters",
+        *("--left-filters", "bwdif"),
+        *("a", "b"),
+    ]
+    assert shift(argv, 40, ("bwdif", "hflip"))[3:-2] == [
+        "--no-auto-filters",
+        *("--left-filters", "bwdif"),
+        *("--right-filters", f"{skip},hflip"),
+    ]
+    assert shift(argv, -40, ("bwdif", ""))[3:-2] == [
+        "--no-auto-filters",
+        *("--left-filters", f"{skip},bwdif"),
+    ]
+
+
 @pytest.mark.parametrize("configured", [["-l", "yadif"], ["-ryadif"], ["--filters=yadif"]])
 def test_configured_filters_are_not_replaced(configured: list[str]) -> None:
     argv = shift(["video-compare", *configured, "a", "b"], 40)

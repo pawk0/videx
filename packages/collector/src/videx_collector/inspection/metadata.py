@@ -148,7 +148,7 @@ def primary_stream(data: object) -> JsonObject | None:
     return select_primary_stream(as_list(as_object(data).get("streams")))
 
 
-def _sample_aspect_ratio(stream: JsonObject) -> Fraction | None:
+def sample_aspect_ratio(stream: JsonObject) -> Fraction | None:
     raw = stream.get("sample_aspect_ratio")
     if not isinstance(raw, str) or ":" not in raw:
         return Fraction(1)
@@ -164,7 +164,7 @@ def _sample_aspect_ratio(stream: JsonObject) -> Fraction | None:
     return Fraction(n, d)
 
 
-def _rotation(stream: JsonObject) -> float | None:
+def rotation(stream: JsonObject) -> float | None:
     for raw in as_list(stream.get("side_data_list")):
         side = as_object(raw)
         if "rotation" in side:
@@ -181,19 +181,25 @@ def _rotation(stream: JsonObject) -> float | None:
     return 0.0
 
 
+def is_tilted(stream: JsonObject) -> bool:
+    """Whether the metadata turns the picture by something else than quarter turns."""
+    angle = rotation(stream)
+    return angle is not None and angle % 90 != 0
+
+
 def display_dimensions(stream: JsonObject) -> tuple[int, int] | None:
     width, height = as_int(stream.get("width")), as_int(stream.get("height"))
     if width is None or height is None or width <= 0 or height <= 0:
         return None
-    sar = _sample_aspect_ratio(stream)
-    rotation = _rotation(stream)
-    if sar is None or rotation is None:
+    sar = sample_aspect_ratio(stream)
+    turned = rotation(stream)
+    if sar is None or turned is None:
         return None
-    if rotation % 90 != 0:
+    if turned % 90 != 0:
         return None
     display_w = Fraction(width) * sar
     display_h = Fraction(height)
-    if int(rotation) % 180 != 0:
+    if int(turned) % 180 != 0:
         display_w, display_h = display_h, display_w
     w, h = round_half_up(display_w), round_half_up(display_h)
     if w <= 0 or h <= 0:
