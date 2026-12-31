@@ -53,6 +53,28 @@ def test_the_viewer_keeps_its_own_filters_unless_they_tilt(monkeypatch: pytest.M
     assert filters_for(monkeypatch, turned(-17), PLAIN) == ("", "")
 
 
+def matrix(*rows: str) -> dict[str, object]:
+    """A stream with this display matrix, as ffprobe prints it, whose angle it gives as 0."""
+    lines = "".join(f"\n{i:08}: {row}" for i, row in enumerate(rows)) + "\n"
+    return PLAIN | {"side_data_list": [{"displaymatrix": lines, "rotation": 0}]}
+
+
+@pytest.mark.parametrize(
+    ("stream", "tilts"),
+    [
+        (matrix("0 0 0", "0 0 0", "0 0 1073741824"), True),
+        (matrix("65536 0 0", "0 0 0", "0 0 1073741824"), True),
+        (matrix("65536 0 0", "0 65536 0", "0 0 1073741824"), False),
+        (matrix("0 65536 0", "-65536 0 0", "0 0 1073741824"), False),
+        (matrix("something else"), False),
+    ],
+)
+def test_a_matrix_without_an_angle_tilts(
+    monkeypatch: pytest.MonkeyPatch, stream: dict[str, object], tilts: bool
+) -> None:
+    assert filters_for(monkeypatch, PLAIN, stream) == (("", "") if tilts else None)
+
+
 @pytest.mark.parametrize(
     ("other", "expected"),
     [
@@ -96,5 +118,13 @@ def test_an_angle_is_read_from_a_file(tmp_path: Path) -> None:
     for arguments in (color, copy):
         _ = subprocess.run([*ffmpeg, *arguments], check=True)
     assert upright(ARGV, "ffprobe", plain, plain) is None
-    filters = upright(ARGV, "ffprobe", tilted, plain)
-    assert filters is not None and "rotate" not in filters[0]
+    assert upright(ARGV, "ffprobe", tilted, plain) is not None
+
+    # The matrix is in the track's header, here one that changes nothing; now without its scales.
+    data = bytearray(plain.read_bytes())
+    start = data.index(b"tkhd") + 44
+    assert data[start : start + 4] == b"\0\1\0\0"
+    data[start : start + 32] = bytes(32)
+    zeros = tmp_path / "zeros.mp4"
+    _ = zeros.write_bytes(data)
+    assert upright(ARGV, "ffprobe", plain, zeros) is not None

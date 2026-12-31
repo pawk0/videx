@@ -2,9 +2,11 @@
 
 A video's metadata can hold an angle to turn the picture by when it is shown. Phones write quarter
 turns, which every player follows. Some files hold another angle, such as 18 degrees, which players
-ignore, but video-compare tilts the picture by it. It can only be told to leave out all its
-automatic filters, for both files. So it is, and given the others as filters of its own: the same
-ones, in the same order, as its ``VideoFilterer`` adds. Tone mapping is not among those left out.
+ignore, but video-compare tilts the picture by it. Others hold a matrix of zeros, which has no
+angle: ffprobe calls it 0, but video-compare makes a number of it that also tilts the picture by
+some 18 degrees. It can only be told to leave out all its automatic filters, for both files. So it
+is, and given the others as filters of its own: the same ones, in the same order, as its
+``VideoFilterer`` adds. Tone mapping is not among those left out.
 """
 
 from collections.abc import Sequence
@@ -16,6 +18,8 @@ from videx_collector.inspection.ffprobe import InspectionError, run_ffprobe
 from videx_collector.inspection.metadata import (
     INTERLACED_FIELD_ORDERS,
     JsonObject,
+    as_list,
+    as_object,
     is_tilted,
     primary_stream,
     rotation,
@@ -25,7 +29,7 @@ from videx_collector.inspection.metadata import (
 PROBE_TIMEOUT_S = 3.0  # The window waits for it. A file is left to the viewer when it is slower.
 ENTRIES = (
     "stream=codec_type,sample_aspect_ratio,field_order,color_space,color_range,r_frame_rate"
-    ":stream_disposition=default,attached_pic:stream_side_data=rotation"
+    ":stream_disposition=default,attached_pic:stream_side_data=rotation,displaymatrix"
 )
 NEARLY = 1  # Degrees an angle may be off a quarter turn to be meant as one: ffprobe cuts decimals.
 TURNS = {90: ["transpose=clock"], 180: ["hflip", "vflip"], 270: ["transpose=cclock"]}
@@ -50,7 +54,27 @@ def upright(
             return None
         streams.append(stream)
     a, b = streams
-    return (_filters(a, b), _filters(b, a)) if is_tilted(a) or is_tilted(b) else None
+    return (_filters(a, b), _filters(b, a)) if _tilts(a) or _tilts(b) else None
+
+
+def _tilts(stream: JsonObject) -> bool:
+    """Whether the viewer would tilt the picture."""
+    return is_tilted(stream) or any(
+        _has_no_angle(as_object(side).get("displaymatrix"))
+        for side in as_list(stream.get("side_data_list"))
+    )
+
+
+def _has_no_angle(matrix: object) -> bool:
+    """Whether FFmpeg finds no angle in a display matrix: it scales the width or height to 0.
+
+    ffprobe prints it in three lines, each with a line number and three whole numbers."""
+    if not isinstance(matrix, str):
+        return False
+    rows = [line.partition(":")[2].split() for line in matrix.strip().splitlines()]
+    if len(rows) != 3 or any(len(row) != 3 for row in rows):
+        return False
+    return any(rows[0][column] == rows[1][column] == "0" for column in (0, 1))
 
 
 def quarter_turn(stream: JsonObject) -> int:
