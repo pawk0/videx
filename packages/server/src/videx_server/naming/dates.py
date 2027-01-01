@@ -4,7 +4,7 @@ Recognized are a year, month, and day in these forms, where ``-`` stands for any
 
 - ``2024-05-12`` and ``20240512``
 - ``12-05-2024``, read as day first and as month first
-- ``24-05-12`` (not with spaces), read as year, day, or month first
+- ``24-05-12`` and ``24 05 12``, read as year, day, or month first
 - ``12 May 2024``, ``May 12th, 2024``, and ``2024 May 12``, with English month names
 
 Anything less, such as ``May 2024``, is no date here, nor is ``240512``, which may as well be a
@@ -45,7 +45,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (_pattern(rf"({_YEAR}){_GAP}{_MONTH}{_GAP}{_DAY}"), ("ymd",)),
     (_pattern(rf"(\d\d?)(?P<s>[{_DASHES}._])(\d\d?)(?P=s)({_YEAR})"), ("dmy", "mdy")),
     (_pattern(rf"(\d\d)(?P<s> )(\d\d)(?P=s)({_YEAR})"), ("dmy", "mdy")),
-    (_pattern(rf"(\d\d)(?P<s>[{_DASHES}._])(\d\d)(?P=s)(\d\d)"), ("ymd", "dmy", "mdy")),
+    (_pattern(rf"(\d\d)(?P<s>[{_DASHES}._ ])(\d\d)(?P=s)(\d\d)"), ("ymd", "dmy", "mdy")),
 )
 
 
