@@ -19,7 +19,14 @@
     ["Don´t Stop.mp4", "Don't Stop.mkv"],
     ["Donʼt Stop.mp4", "Dont Stop.mkv"],
     ["Talk — Live.mp4", "Talk - Live.mkv"],
-    ["Talk–Live.mp4", "Talk Live.mkv"]
+    ["Talk–Live.mp4", "Talk Live.mkv"],
+    ["Team Meeting 2024-05-12.mp4", "Team.Meeting.20240512.mkv"],
+    ["Team Meeting 2024-05-12.mp4", "Team Meeting 12 May 2024.mkv"],
+    ["Team Meeting 2024-05-12.mp4", "Team Meeting 12.05.2024.mkv"],
+    ["Team Meeting 2024-05-12.mp4", "Team Meeting 05-12-2024.mkv"],
+    ["Team Meeting 2024-05-12.mp4", "Team.Meeting.24.05.12.1080p.mkv"],
+    ["Team Meeting 2024-05-12.mp4", "Team Meeting [2024-05-12].mkv"],
+    ["Team Meeting 2024-05-12.mp4", "Team Meeting.mkv"]
   ],
   "different": [
     ["Concert Live Part 1.mp4", "Concert Live Part 2.mp4"],
@@ -30,7 +37,13 @@
     ["Lecture Part II.mp4", "Lecture Part III.mp4"],
     ["Cooking Pasta.mp4", "Cleaning the Garage.mp4"],
     ["abc.mp4", "xyz video of something long and unrelated.mp4"],
-    ["Spider-Man 2.mp4", "Spiderman 3.mkv"]
+    ["Spider-Man 2.mp4", "Spiderman 3.mkv"],
+    ["Team Meeting 2024-05-12.mp4", "Team Meeting 2024-05-13.mkv"],
+    ["Team Meeting 2024-05-12.mp4", "Team Meeting 2024-12-05.mkv"],
+    ["Team Meeting 2024-05-12.mp4", "Team Meeting 12 May 2023.mkv"],
+    ["Team Meeting 20240512.mp4", "Team Meeting 20240513.mkv"],
+    ["Team Meeting [2024-05-12].mp4", "Team Meeting [2024-05-13].mkv"],
+    ["Team Meeting 2024-05-12.mp4", "Garden Party 2024-05-12.mkv"]
   ],
   "rankings": [
     {
@@ -47,6 +60,11 @@
       "file": "Big.Trip.Vlog.Part.2.1080p.WEB-DL.mkv",
       "videos": ["Big Trip Vlog Part 1", "Big Trip Vlog Part 2", "Big Trip Vlog Part 3"],
       "best": "Big Trip Vlog Part 2"
+    },
+    {
+      "file": "Team Meeting 05.12.2024.mkv",
+      "videos": ["Team Meeting 12.05.2024", "Team Meeting 05.12.2024", "Team Meeting 06.12.2024"],
+      "best": "Team Meeting 05.12.2024"
     }
   ]
 }

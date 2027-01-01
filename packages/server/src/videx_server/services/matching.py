@@ -14,11 +14,15 @@ Scoring, one combined score compared with ``THRESHOLD``:
   ``Part II``). Dashes and other punctuation separate words. A word joined by a hyphen or
   apostrophe is compared both split and joined, so ``Spider-Man`` matches ``Spider Man`` and
   ``Spiderman``.
+  A full date gets one spelling too (``2024-05-12``, ``20240512``, ``12 May 2024``; see
+  ``naming/dates.py``), also as a bracketed tag of its own. One that can be read in several ways,
+  such as ``05.12.2024``, is compared in each of them.
   Similarity blends a character ratio (the better of in-order and sorted words) with a word
   overlap in which words rare in the catalog count more and longer words may differ by a typo.
-  Conflicting episode, part, or other sequence numbers cut it by more than half; conflicting
-  years reduce it. Without video stream or fingerprint evidence a candidate needs
-  ``NAME_FLOOR`` on names alone, so duration supports a name match but never makes one.
+  Conflicting episode, part, or other sequence numbers or dates cut it by more than half;
+  conflicting years reduce it, and so, slightly, do dates that are only the same when one is read
+  day first and the other month first. Without video stream or fingerprint evidence a candidate
+  needs ``NAME_FLOOR`` on names alone, so duration supports a name match but never makes one.
 - Duration, -0.2 to +0.2: full bonus within 2 seconds or 2 percent, fading to nothing at three
   times that tolerance; a penalty when one duration is less than half the other. Durations equal
   to the millisecond (the precision the file page shows) are named a match rather than similar:
@@ -49,6 +53,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from functools import lru_cache
 from threading import Lock
 from typing import Any, Literal
@@ -64,6 +69,7 @@ from videx_server.db.models import (
     OperationReceipt,
     Video,
 )
+from videx_server.naming.dates import Reading, find_date
 from videx_server.naming.engine import split_extension
 
 THRESHOLD = 0.6
@@ -87,6 +93,9 @@ HASH_BONUS = 1.0
 SIZE_BONUS = 0.6
 SEQUENCE_CONFLICT = 0.45
 YEAR_CONFLICT = 0.6
+# Two ambiguous dates that agree only when their parts are in different orders: names in one
+# catalog mostly keep to one order, so 05.12.2024 and 12.05.2024 are more likely two days.
+DATE_ORDER_CONFLICT = 0.8
 FINGERPRINT_CONFLICT = 0.5
 
 type Kind = Literal["video", "provisional_file"]
@@ -205,6 +214,7 @@ _PART_WORDS = {
 }
 _PART_RE = re.compile(rf"({'|'.join(_PART_WORDS)})(\d{{1,3}})")
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9}
+_DATE_MARK = "datemark"  # Stands for the date found in a name until its words are read.
 _YEAR_RE = re.compile(r"(?:19|20)\d\d")
 _CAMEL_RE = re.compile(r"(?<=[a-z])(?=[A-Z])")
 
@@ -218,6 +228,8 @@ class Name:
     episode: tuple[int | None, int] | None = None
     part: int | None = None
     year: int | None = None
+    day: date | None = None
+    day_order: str | None = None  # How the date was read, when there are several ways.
     numbers: frozenset[int] = frozenset()
     loose: tuple[str, ...] = ()  # Words long enough to match despite a typo.
 
@@ -237,33 +249,47 @@ def _loose_words(token: str) -> tuple[str, ...]:
 
 @lru_cache(maxsize=NAME_CACHE_SIZE)
 def name_forms(name: str, *, has_extension: bool = True) -> tuple[Name, ...]:
-    """A name normalized for comparison, in one or two forms.
+    """A name normalized for comparison, in one or more forms.
 
     Words joined by a hyphen or apostrophe give two forms, with the parts separate and joined
     ("spider man", "spiderman"; "don t", "dont"), so that either spelling elsewhere matches.
+    A date that can be read in several ways gives each form once for every way.
     Callers compare every form and keep the best. The result depends only on the arguments, so a
     remembered one never goes stale.
     """
     stem = split_extension(name)[0] if has_extension else name
-    stem = _COPY_SUFFIX_RE.sub("", _TAG_RE.sub(" ", stem))
+    stem = _COPY_SUFFIX_RE.sub("", _TAG_RE.sub(_tag_date, stem))
+    readings: tuple[Reading | None, ...] = (None,)
+    if found := find_date(stem):  # Before "5.1.2024" loses its "5.1" as an audio label.
+        readings = found.readings
+        stem = f"{stem[: found.start]} {_DATE_MARK} {stem[found.end :]}"
     stem = _CAMEL_RE.sub(" ", _DOTTED_NOISE_RE.sub(" ", stem))
     stem = _APOSTROPHE_RE.sub("'", stem)
     variants = [stem]
     if _JOINER_RE.search(stem):
         variants = [_JOINER_RE.sub(" ", stem), _JOINER_RE.sub("", stem)]
     forms: dict[str, Name] = {}
-    for variant in variants:
-        form = _normalize_stem(variant)
-        forms.setdefault(form.text, form)
+    for reading in readings:
+        for variant in variants:
+            form = _normalize_stem(variant, reading)
+            forms.setdefault(form.text, form)
     return tuple(f for f in forms.values() if f.text) or tuple(forms.values())[:1]
 
 
 def normalize(name: str, *, has_extension: bool = True) -> Name:
-    """The first form of ``name_forms``: any compound's parts kept separate."""
+    """The first form of ``name_forms``: any compound's parts kept separate, and a date read in
+    the likeliest way."""
     return name_forms(name, has_extension=has_extension)[0]
 
 
-def _normalize_stem(stem: str) -> Name:
+def _tag_date(tag: re.Match[str]) -> str:
+    """What a bracketed tag leaves in the name: nothing, unless it is a date."""
+    content = tag[0][1:-1].strip()
+    found = find_date(content)
+    return f" {content} " if found and found.end - found.start == len(content) else " "
+
+
+def _normalize_stem(stem: str, reading: Reading | None) -> Name:
     if not stem.isascii():  # ASCII has nothing to decompose.
         stem = unicodedata.normalize("NFKD", stem)
         stem = "".join(c for c in stem if not unicodedata.combining(c))
@@ -276,10 +302,13 @@ def _normalize_stem(stem: str) -> Name:
     numbers: set[int] = set()
     previous = ""
     for token in raw:
-        if token in _NOISE_WORDS or _NOISE_RE.fullmatch(token):
+        if reading is not None and token == _DATE_MARK:
+            year = reading.day.year
+            tokens += [str(year), f"{reading.day:%m-%d}"]  # The year alone matches "Talk 2024".
+        elif token in _NOISE_WORDS or _NOISE_RE.fullmatch(token):
             previous = ""
             continue
-        if m := _EPISODE_RE.fullmatch(token):
+        elif m := _EPISODE_RE.fullmatch(token):
             season, number = (m[1], m[2]) if m[1] else (m[3], m[4]) if m[3] else (None, m[5])
             episode = (None if season is None else int(season), int(number))
             tokens += [f"s{episode[0]}", f"e{episode[1]}"] if season else [f"e{episode[1]}"]
@@ -302,11 +331,19 @@ def _normalize_stem(stem: str) -> Name:
         else:
             tokens.append(_PART_WORDS.get(token, token))
         previous = token
-    return Name.of(tokens, episode=episode, part=part, year=year, numbers=frozenset(numbers))
+    return Name.of(
+        tokens,
+        episode=episode,
+        part=part,
+        year=year,
+        day=reading and reading.day,
+        day_order=reading and reading.order,
+        numbers=frozenset(numbers),
+    )
 
 
 def _conflict(a: Name, b: Name) -> float:
-    """Multiplier below 1 when both names carry different sequence numbers or years."""
+    """Multiplier below 1 when both names carry different sequence numbers, dates, or years."""
     if a.episode is not None and b.episode is not None:
         seasons_differ = None not in (a.episode[0], b.episode[0]) and a.episode[0] != b.episode[0]
         if seasons_differ or a.episode[1] != b.episode[1]:
@@ -315,6 +352,11 @@ def _conflict(a: Name, b: Name) -> float:
         return SEQUENCE_CONFLICT
     if a.numbers and b.numbers and a.numbers != b.numbers:
         return SEQUENCE_CONFLICT
+    if a.day is not None and b.day is not None:
+        if a.day != b.day:
+            return SEQUENCE_CONFLICT
+        same_order = None in (a.day_order, b.day_order) or a.day_order == b.day_order
+        return 1.0 if same_order else DATE_ORDER_CONFLICT
     if a.year is not None and b.year is not None and a.year != b.year:
         return YEAR_CONFLICT
     return 1.0
@@ -452,8 +494,8 @@ class VideoStream:
 class Candidate:
     kind: Kind
     id: int
-    titles: dict[str, Name] = field(default_factory=dict)  # Forms by text, deduplicated.
-    names: dict[str, Name] = field(default_factory=dict)
+    titles: set[Name] = field(default_factory=set)  # All forms, deduplicated.
+    names: set[Name] = field(default_factory=set)
     documents: list[frozenset[str]] = field(default_factory=list)  # Words of each distinct name.
     durations: list[int] = field(default_factory=list)
     streams: list[VideoStream] = field(default_factory=list)
@@ -462,7 +504,7 @@ class Candidate:
     byte_size: int | None = None
 
     def all_names(self) -> list[Name]:
-        return [*self.names.values(), *self.titles.values()]
+        return [*self.names, *self.titles]
 
     def add_title(self, forms: tuple[Name, ...]) -> None:
         self._add(self.titles, forms)
@@ -470,12 +512,11 @@ class Candidate:
     def add_name(self, forms: tuple[Name, ...]) -> None:
         self._add(self.names, forms)
 
-    def _add(self, target: dict[str, Name], forms: tuple[Name, ...]) -> None:
-        new = [f for f in forms if f.text and f.text not in target]
+    def _add(self, target: set[Name], forms: tuple[Name, ...]) -> None:
+        new = [f for f in forms if f.text and f not in target]
         if not new:
             return
-        for form in new:
-            target[form.text] = form
+        target.update(new)
         self.documents.append(frozenset().union(*(f.tokens for f in new)))
 
     def add_duration(self, duration_us: int | None) -> None:
@@ -569,7 +610,7 @@ class Index:
 
     def suggest(self, query: Query, limit: int = 20) -> list[Suggestion]:
         forms = (form for filename in query.filenames for form in name_forms(filename))
-        names = list({n.text: n for n in forms if n.text}.values())
+        names = list({n for n in forms if n.text})
         near = near_words((t for n in names for t in n.loose), self._loose)
         related = self._related(names, query.stream, near)
         scored = [s for c in related if (s := self._score(query, names, c, near))]
@@ -590,8 +631,8 @@ class Index:
         if candidate.kind == "provisional_file" and candidate.id == query.exclude_file_id:
             return None
         reasons: list[Reason] = []
-        title = self._best(names, candidate.titles.values(), near)
-        filename = self._best(names, candidate.names.values(), near)
+        title = self._best(names, candidate.titles, near)
+        filename = self._best(names, candidate.names, near)
         if title >= NAME_FLOOR:
             reasons.append("title_similarity")
         if filename >= NAME_FLOOR:

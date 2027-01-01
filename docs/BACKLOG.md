@@ -8,7 +8,7 @@ details may have changed.
 Scoring lives in `packages/server/src/videx_server/services/matching.py`; its weights and
 thresholds were set on synthetic names (`fixtures/filenames/matching.json`). When a real
 filename is misranked, add the pair or ranking there first, then adjust. Language-specific
-episode/part words (only English ones are recognized) are a likely first addition.
+episode/part words and month names (only English ones are recognized) are a likely first addition.
 
 ## Update the possible-match index instead of reloading it
 
