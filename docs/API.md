@@ -2,7 +2,7 @@
 
 Status: agreed API contracts for the initial version; implemented as Pydantic models in `packages/contracts` and routes in `packages/server`. Section 12 points to the follow-on specifications written alongside the code.
 
-Last updated: 2026-12-22
+Last updated: 2027-01-01
 
 This document translates [DESIGN.md](DESIGN.md) and [SCHEMA.md](SCHEMA.md) into the initial collector/server contract and the application commands used by the browser catalog. It states payloads, protocol, and errors; the behavior behind them is in DESIGN.md, which takes precedence, and is linked rather than repeated. Database models remain private to the server; request and response models are separate Pydantic contracts.
 
@@ -119,7 +119,7 @@ Ordinary edits require `expected_revision` on the owner. An actual change to fie
 
 | Method and route | Input | Response |
 |---|---|---|
-| `GET /videos` | Optional `q`, `clip_classification`, `source_missing`, `limit`, `cursor` | Page of `VideoSummary` |
+| `GET /videos` | Optional `q`, `clip_classification`, `source_missing`, `not_wanted`, `limit`, `cursor` | Page of `VideoSummary` |
 | `GET /videos/{video_id}` | — | `Video` |
 | `GET /videos/{video_id}/references` | `limit`, `cursor` | Page of incoming `VideoReference` |
 | `GET /files` | Optional `q`, `video_id`, `unassigned`, `assessment`, `provisional`, `origin_id`, `detection`, `limit`, `cursor` | Page of `FileSummary` |
@@ -131,13 +131,13 @@ Ordinary edits require `expected_revision` on the owner. An actual change to fie
 | `POST /identifications` | `fingerprint: Fingerprint`, `filename` | Identification result below; read-only, no receipt |
 | `POST /identification-batches` | `items`: 1–100 `/identifications` bodies | `{items}`: one identification result per item, in order; read-only, no receipt |
 
-All routes in this and subsequent tables have the `/api/v1` prefix. Boolean filters accept `true`/`false`; incompatible filters, such as `video_id` together with `unassigned=true`, return 422. `source_missing=true` means clips without a source, not every video with a null source. `q` searches video names for videos and encountered names for files; it never means an exact byte match. `detection` takes one detected-issue code and returns the files that have it and have not dismissed it.
+All routes in this and subsequent tables have the `/api/v1` prefix. Boolean filters accept `true`/`false`; incompatible filters, such as `video_id` together with `unassigned=true`, return 422. `source_missing=true` means clips without a source, not every video with a null source. `not_wanted` selects videos by [that mark](DESIGN.md#videos-not-wanted), which a new video never has; it is set with a `PATCH`. `q` searches video names for videos and encountered names for files; it never means an exact byte match. `detection` takes one detected-issue code and returns the files that have it and have not dismissed it.
 
 Pages have `{items: [...], next_cursor: string|null}` with default limit 50 and maximum 200. Use ascending ID order, history order `(completed_at, event_id)`, and case-sensitive lexical order for restorable filenames. Reference order is `(kind, owner_id, occurrence_id)` with null occurrence first. Opaque cursors bind the ordering and filters; invalid/mismatched cursors return `422 invalid_cursor`. Pages are current reads, not a frozen catalog snapshot. Hint candidates are returned in ID order; no candidate is silently selected when multiple hashes share a prefix. Prefix lookup is catalog-wide over every record with a full hash, including hash-only provisional records. Each candidate carries its `video_id`, so the caller compares it with the tag's video itself.
 
 Resource shapes:
 
-- `VideoSummary`: `id`, `revision`, `name`, `clip_classification`, `source_video_id`.
+- `VideoSummary`: `id`, `revision`, `name`, `clip_classification`, `source_video_id`, `not_wanted: boolean`.
 - `Video`: all summary fields plus `notes`, `components: Component[]` in position order. File variants are retrieved through `/files?video_id=…`.
 - `VideoReference`: `kind: assigned_file|clip_source|component`, `owner_id`, `occurrence_id: integer|null` (only component references have an occurrence ID).
 - `FileSummary`: `id`, `revision`, `video_id`, `fingerprint: PartialFingerprint`, `is_provisional`, `assessment`, `derivation_type`, `technical`, `flaws`, `probe_checks: ChecksRun|null`, `read_checks: ChecksRun|null`, `detections_complete: boolean|null`, `detections: Detection[]`. `probe_checks` and `read_checks` are the last run stored for each group of checks, null while that group never ran; `detections_complete` says whether both groups ran every check. The three are null together when no set was ever recorded. `detections` is sorted by code and includes dismissed ones.
@@ -169,7 +169,7 @@ Identification does not return possible matches, which are reviewed on a file's 
 | Method and route | Request fields beyond `operation_id` | Result / operation kind |
 |---|---|---|
 | `POST /videos` | `name`; optional `notes=null`, `clip_classification=unknown`, `source_video_id=null`, `components=[]` | `{video_id, revision}` / `video.create.v1` |
-| `PATCH /videos/{video_id}` | `expected_revision`; optional `name`, `notes`, `clip_classification`, `source_video_id`, `components` | `{video_id, revision}` / `video.edit.v1` |
+| `PATCH /videos/{video_id}` | `expected_revision`; optional `name`, `notes`, `clip_classification`, `source_video_id`, `not_wanted`, `components` | `{video_id, revision}` / `video.edit.v1` |
 | `DELETE /videos/{video_id}` | JSON body `expected_revision` | `{video_id, deleted: true}` / `video.delete.v1` |
 | `POST /files` | Manual entry: optional `video_id=null`, `fingerprint` (all null by default), `technical`, `assessment=unreviewed`, `derivation_type=null`, `parent_file_ids=[]`, `notes=null`, `flaws=null`, `filenames=[]`, `origins=[]` | `{file_id, revision}` / `file.create.v1` |
 | `PATCH /files/{file_id}` | `expected_revision`; optional `video_id`, `fingerprint`, `technical`, `derivation_type`, `parent_file_ids`, `notes`, `flaws` | `{file_id, revision}` / `file.edit.v1` |

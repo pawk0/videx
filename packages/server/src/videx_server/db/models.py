@@ -21,6 +21,7 @@ from sqlalchemy import (
     Text,
     TypeDecorator,
     UniqueConstraint,
+    exists,
     or_,
 )
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -92,6 +93,37 @@ class Video(Base):
         ForeignKey("videos.id", ondelete="RESTRICT")
     )
     revision: Mapped[int] = mapped_column(Integer, default=1)
+
+    # Owned by the video and loaded with it; use ``not_wanted``.
+    unwanted: Mapped[UnwantedVideo | None] = relationship(
+        lazy="joined", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    @hybrid_property
+    def not_wanted(self) -> bool:
+        """Marked as not wanted; also usable in queries (``Video.not_wanted``)."""
+        return self.unwanted is not None
+
+    @not_wanted.inplace.setter
+    def _set_not_wanted(self, value: bool) -> None:
+        if value != self.not_wanted:
+            self.unwanted = UnwantedVideo() if value else None
+
+    @not_wanted.inplace.expression
+    @classmethod
+    def _not_wanted_expression(cls) -> ColumnElement[bool]:
+        return exists().where(UnwantedVideo.video_id == cls.id)
+
+
+class UnwantedVideo(Base):
+    """A video the user decided against, so that no copy of it is wanted. Kept apart from
+    ``videos`` so adding it needed no table rebuild."""
+
+    __tablename__ = "unwanted_videos"
+
+    video_id: Mapped[int] = mapped_column(
+        ForeignKey("videos.id", ondelete="CASCADE"), primary_key=True
+    )
 
 
 class VideoComponent(Base):

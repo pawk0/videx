@@ -102,15 +102,27 @@ def list_videos(
     q_: Annotated[str | None, Query(alias="q")] = None,
     clip_classification: str | None = None,
     source_missing: str | None = None,
+    not_wanted: str | None = None,
     limit: Limit = reads.DEFAULT_LIMIT,
     cursor: str | None = None,
 ) -> JSONResponse:
     classification = _one_of("clip_classification", clip_classification, CLIP_CLASSIFICATIONS)
     missing = bool_param("source_missing", source_missing)
-    filters: JsonValue = {"q": q_, "clip_classification": classification, "source_missing": missing}
+    unwanted = bool_param("not_wanted", not_wanted)
+    filters: JsonValue = {
+        "q": q_,
+        "clip_classification": classification,
+        "source_missing": missing,
+        "not_wanted": unwanted,
+    }
     with services.database.read() as session:
         page = reads.list_videos(
-            session, _page("videos.id", filters, limit, cursor), q_, classification, missing
+            session,
+            _page("videos.id", filters, limit, cursor),
+            q_,
+            classification,
+            missing,
+            unwanted,
         )
         return json_response(page)
 

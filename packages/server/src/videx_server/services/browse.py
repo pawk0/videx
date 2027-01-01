@@ -279,11 +279,24 @@ CLIP_FILTERS: dict[str, str] = {
 }
 
 
-def _filter_clip[*Ts](stmt: Select[*Ts], text: str | None, clip: str | None) -> Select[*Ts]:
-    """The video list's search and clip filter."""
-    if clip == WITHOUT_SOURCE:
-        return filter_videos(stmt, text, None, source_missing=True)
-    return filter_videos(stmt, text, clip, None)
+@dataclass(frozen=True, slots=True)
+class VideoFilters:
+    """The video list's search and filters on the videos themselves, which combine freely with
+    a filter on their files. ``clip`` is a key of ``CLIP_FILTERS``."""
+
+    text: str | None = None
+    clip: str | None = None
+    not_wanted: bool | None = None
+
+    def apply[*Ts](self, stmt: Select[*Ts]) -> Select[*Ts]:
+        sourceless = self.clip == WITHOUT_SOURCE
+        return filter_videos(
+            stmt,
+            self.text,
+            None if sourceless else self.clip,
+            source_missing=True if sourceless else None,
+            not_wanted=self.not_wanted,
+        )
 
 
 _ORIGIN_FILE_COUNT = (
@@ -553,14 +566,11 @@ def unidentified_ids(
 
 
 def to_compare_ids(
-    session: Session,
-    text: str | None = None,
-    clip: str | None = None,
-    listing: Listing | None = None,
+    session: Session, filters: VideoFilters, listing: Listing | None = None
 ) -> list[int]:
-    """The videos with files to compare that match the video list's search and clip filter, all
-    pages, sorted when ``listing`` is given."""
-    stmt = _filter_clip(select(Video.id), text, clip).where(_TO_COMPARE)
+    """The videos with files to compare that match ``filters``, all pages, sorted when
+    ``listing`` is given."""
+    stmt = filters.apply(select(Video.id)).where(_TO_COMPARE)
     if listing is not None:
         stmt = _ordered(stmt, listing, COMPARE_SORTS[listing.sort], Video.id)
     return list(session.scalars(stmt))
@@ -569,12 +579,10 @@ def to_compare_ids(
 def browse_videos(
     session: Session,
     listing: Listing,
-    *,
-    text: str | None = None,
-    clip: str | None = None,
+    filters: VideoFilters,
     file_filter: str | None = None,
 ) -> BrowsePage[r.VideoSummary]:
-    stmt = _filter_clip(select(Video), text, clip)
+    stmt = filters.apply(select(Video))
     stmt = _filter_video_files(stmt, file_filter)
     rows, total, page = _browse(session, stmt, listing, COMPARE_SORTS[listing.sort], Video.id)
     return BrowsePage([s.video_summary(v) for v in rows], total, page, listing.per_page)
@@ -865,8 +873,9 @@ def attention_counts(session: Session) -> AttentionCounts:
     def files(**filters: Any) -> int:
         return _count(session, FileFilters(**filters).apply(select(File.id)))
 
-    def videos(file_filter: str) -> int:
-        return _count(session, _filter_video_files(select(Video.id), file_filter))
+    def videos(file_filter: str | None, **filters: Any) -> int:
+        stmt = VideoFilters(**filters).apply(select(Video.id))
+        return _count(session, _filter_video_files(stmt, file_filter))
 
     return AttentionCounts(
         videos=_count(session, select(Video.id)),
@@ -875,11 +884,10 @@ def attention_counts(session: Session) -> AttentionCounts:
         unreviewed=files(assessment="unreviewed"),
         provisional=files(provisional=True),
         needs_upgrade=files(assessment="needs_upgrade"),
-        clips_without_source=_count(
-            session, filter_videos(select(Video.id), None, None, source_missing=True)
-        ),
+        # A video not wanted needs neither its source found nor a file to keep.
+        clips_without_source=videos(None, clip=WITHOUT_SOURCE, not_wanted=False),
         to_compare=videos("to_compare"),
-        no_accepted=videos("no_accepted"),
+        no_accepted=videos("no_accepted", not_wanted=False),
         with_issues=files(assessment=IN_USE, issue=ANY_ISSUE),
         outdated_checks=files(assessment=IN_USE, checks="outdated"),
     )

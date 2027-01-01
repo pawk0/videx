@@ -85,6 +85,8 @@ def videos(session: Session, text: str) -> list[Choice]:
         detail = f"{count} file{'' if count == 1 else 's'}"
         if video.clip_classification == "clip":
             detail += " · clip"
+        if video.not_wanted:
+            detail += " · not wanted"
         out.append(Choice(video_label(video.id, video.name), detail))
     return out
 

@@ -23,6 +23,9 @@
 {% macro provisional_tag() -%}
 <span class="tag">provisional</span>
 {%- endmacro %}
+{% macro not_wanted_tag() -%}
+<span class="tag" title="Marked as not wanted: no copy of this video is wanted">not wanted</span>
+{%- endmacro %}
 {% macro video_link(id, name="") -%}
 <a href="/videos/{{ id }}">v{{ id }}{% if name %} {{ name }}{% endif %}</a>
 {%- endmacro %}

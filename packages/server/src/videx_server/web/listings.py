@@ -38,9 +38,33 @@ def _issue_param(value: str | None) -> str | None:
     return value if value in (browse.ANY_ISSUE, browse.NO_ISSUE, *DETECTION_CODES) else None
 
 
-def clip_param(value: str | None) -> str | None:
+def _clip_param(value: str | None) -> str | None:
     """The video list's ``clip`` filter, or ``None`` for anything unknown."""
     return value if value in browse.CLIP_FILTERS else None
+
+
+# The video list's ``wanted`` filter's values, as the ``not_wanted`` flag they stand for.
+WANTED_FILTERS = {"yes": False, "no": True}
+
+
+def video_filters(get: Callable[[str], str | None]) -> browse.VideoFilters:
+    """The video list's filters on the videos themselves, from query parameters; anything
+    unknown is ignored."""
+    return browse.VideoFilters(
+        text=get("q") or None,
+        clip=_clip_param(get("clip")),
+        not_wanted=WANTED_FILTERS.get(get("wanted") or ""),
+    )
+
+
+def video_filter_params(filters: browse.VideoFilters) -> dict[str, object]:
+    """Query parameters that reproduce ``filters``."""
+    wanted = next((k for k, v in WANTED_FILTERS.items() if v == filters.not_wanted), None)
+    return {
+        "q": filters.text,
+        "clip": filters.clip,
+        "wanted": None if filters.not_wanted is None else wanted,
+    }
 
 
 # The ``fingerprint`` filter's values, as the ``provisional`` flag they stand for.

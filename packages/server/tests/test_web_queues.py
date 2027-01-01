@@ -41,7 +41,7 @@ def link(page: str, label: str) -> str:
 def assess(client: TestClient, api: Api, page: str, file_id: int, assessment: str) -> str:
     """Set a file's assessment with the forms of ``page``, and the address it comes back to."""
     csrf = re.search(r'name="csrf_token" value="([^"]+)"', page)
-    back = re.search(r'name="back" value="([^"]+)"', page)
+    back = re.search(r'/assessment".*?name="back" value="([^"]+)"', page, re.DOTALL)
     assert csrf and back, page
     response = client.post(
         f"/files/{file_id}/assessment",

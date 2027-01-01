@@ -50,6 +50,7 @@ def _video_state(video: Video, components: list[VideoComponent]) -> dict[str, Js
         "notes": video.notes,
         "clip_classification": video.clip_classification,
         "source_video_id": video.source_video_id,
+        "not_wanted": video.not_wanted,
         "components": _components(components),
     }
 
@@ -210,6 +211,7 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:
         else duplicate.clip_classification
     )
     source = s_source if s_source is not None else d_source
+    not_wanted = survivor.not_wanted or duplicate.not_wanted
     notes = survivor.notes if not _blank(survivor.notes) else duplicate.notes
     move_components = not s_components and bool(d_components)
     final_components = d_components if move_components else s_components
@@ -239,6 +241,7 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:
             "notes": notes,
             "clip_classification": classification,
             "source_video_id": source,
+            "not_wanted": not_wanted,
             "components": [
                 {
                     "component_video_id": r.component_video_id,
@@ -287,6 +290,7 @@ def plan_merge_video(session: Session, params: MergeVideoParams) -> Plan:
         survivor.notes = notes
         survivor.clip_classification = classification
         survivor.source_video_id = source
+        survivor.not_wanted = not_wanted
         bump(session, survivor)
         session.flush()
         session.delete(duplicate)

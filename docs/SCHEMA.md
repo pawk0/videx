@@ -1,6 +1,6 @@
 # Videx — database schema
 
-Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, the video stream size by `0007`, the `unreadable` code by `0008`, the `repeated_video` code by `0009`, the `full_hash` index by `0010`, saved review queues by `0011`, the date each file was added by `0012`, and the ignored phrases by `0013`.
+Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, the video stream size by `0007`, the `unreadable` code by `0008`, the `repeated_video` code by `0009`, the `full_hash` index by `0010`, saved review queues by `0011`, the date each file was added by `0012`, the ignored phrases by `0013`, and videos not wanted by `0014`.
 
 Last updated: 2027-01-01
 
@@ -29,6 +29,7 @@ erDiagram
     videos ||--o{ video_components : "owns ordered entries"
     videos ||--o{ video_components : "referenced component"
     videos o|--o{ videos : "clip source"
+    videos ||--o| unwanted_videos : "not wanted"
     files ||--o{ file_parents : "output"
     files ||--o{ file_parents : "input"
     files ||--o{ file_filenames : "known names"
@@ -60,6 +61,14 @@ The diagram shows foreign-key relationships, not automatic inference.
 Database checks: `source_video_id IS NULL OR clip_classification = 'clip'`; source cannot equal `id`. The rules for changing a clip's classification are in [DESIGN.md](DESIGN.md#clips). Placeholder source videos are ordinary videos with minimal information; no placeholder flag is needed.
 
 Index `source_video_id` for reverse clip lookup. No separate compilation flag: composition is optional, and a title/notes can describe a compilation before components are known.
+
+### `unwanted_videos`
+
+| Column | Type | Meaning / constraint |
+|---|---|---|
+| `video_id` | integer PK, FK → videos | Video marked as not wanted; CASCADE |
+
+A row marks the video as [not wanted](DESIGN.md#videos-not-wanted); removing the mark deletes it. Kept in a table of its own so adding it needed no rebuild of `videos`. It counts as a field of the video: setting or removing it is an ordinary video edit that increments the video's revision.
 
 ### `video_components`
 
@@ -323,7 +332,7 @@ Each recipe is one write transaction. It checks the receipt first, then any subm
 2. **Replace with** ([rules](DESIGN.md#assessment-and-replacement)): require the same non-NULL video assignment; save every status change of the proposal together.
 3. **Keep encode and supersede source:** require re-encode and a known direct parent; set child kept and parent superseded together.
 4. **Merge provisional into complete** ([rules](DESIGN.md#identification-workflow)): union filenames/origins/confirmed name associations; keep the survivor's detected issues (a provisional record has none) and apply an included collection's set; write the resolved fields; redirect rename events and incoming/outgoing parent links; deduplicate links; validate the final graph and limits; delete provisional record only after references are moved.
-5. **Merge duplicate video** ([rules](DESIGN.md#merging-duplicate-videos)): reassign files, clip-source links, and incoming component entries to the survivor; move the duplicate's component entries when the survivor has none, otherwise delete them as identical; fill the survivor's empty values; bump every changed record's revision; delete the duplicate; validate the final video graph.
+5. **Merge duplicate video** ([rules](DESIGN.md#merging-duplicate-videos)): reassign files, clip-source links, and incoming component entries to the survivor; move the duplicate's component entries when the survivor has none, otherwise delete them as identical; fill the survivor's empty values and mark it not wanted if either was; bump every changed record's revision; delete the duplicate; validate the final video graph.
 6. **Report successful rename:** validate submitted file identity and event; insert both names and event.
 7. **Dismiss or restore a detected issue:** require that the file currently has the code; set `dismissed`; increment the revision only if it changed.
 
