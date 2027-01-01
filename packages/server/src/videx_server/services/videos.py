@@ -149,6 +149,9 @@ def edit_video(session: Session, video_id: int, command: VideoEdit) -> VideoResu
         video.clip_classification = classification
         video.source_video_id = source
         changed = True
+    if command.not_wanted is not None and command.not_wanted != video.not_wanted:
+        video.not_wanted = command.not_wanted
+        changed = True
     session.flush()
     if "components" in fields and command.components is not None:
         changed = _replace_components(session, video, command.components) or changed

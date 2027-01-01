@@ -16,11 +16,12 @@ from sqlalchemy.orm import Session
 from videx_server.db.models import ReviewQueue
 from videx_server.services import browse, queues
 from videx_server.web.listings import (
-    clip_param,
     file_filter_params,
     file_filters,
     int_param,
     sort_params,
+    video_filter_params,
+    video_filters,
 )
 from videx_server.web.templating import query_url
 
@@ -96,32 +97,30 @@ class VideosToCompare(QueuedList):
     KIND: ClassVar[str] = "compare"
     PATH: ClassVar[str] = "/videos"
     listing: browse.Listing
-    text: str | None
-    clip: str | None
+    filters: browse.VideoFilters
 
     @classmethod
     @override
     def parse(cls, get: Callable[[str], str | None]) -> Self:
         listing = browse.Listing.parse(browse.COMPARE_SORTS, get("sort"), get("dir"), None, None)
-        return cls(listing, get("q") or None, clip_param(get("clip")))
+        return cls(listing, video_filters(get))
 
     @property
     @override
     def params(self) -> dict[str, object]:
         return {
-            "q": self.text,
-            "clip": self.clip,
+            **video_filter_params(self.filters),
             "files": "to_compare",
             **sort_params(self.listing),
         }
 
     @override
     def items(self, session: Session) -> list[int]:
-        return browse.to_compare_ids(session, self.text, self.clip, self.listing)
+        return browse.to_compare_ids(session, self.filters, self.listing)
 
     @override
     def waiting(self, session: Session) -> set[int]:
-        return set(browse.to_compare_ids(session, self.text, self.clip))
+        return set(browse.to_compare_ids(session, self.filters))
 
 
 LISTS: dict[str, type[QueuedList]] = {

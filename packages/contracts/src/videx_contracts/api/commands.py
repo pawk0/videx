@@ -111,13 +111,14 @@ class VideoCreate(Mutation):
 
 class VideoEdit(RevisionedMutation, PatchContract):
     not_nullable: ClassVar[frozenset[str]] = frozenset(
-        {"name", "clip_classification", "components"}
+        {"name", "clip_classification", "not_wanted", "components"}
     )
 
     name: NonBlank | None = None
     notes: Text | None = None
     clip_classification: ClipClassification | None = None
     source_video_id: Id | None = None
+    not_wanted: bool | None = None
     components: list[ComponentInput] | None = None
 
     @model_validator(mode="after")

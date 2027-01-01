@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import association_fields, hidden, options, origin_list, origin_warnings, picker, preview_fields, provisional_tag, queue_field, queue_nav, resolution, video_link, watch_links with context %}
+{% from "macros.html" import association_fields, hidden, not_wanted_tag, options, origin_list, origin_warnings, picker, preview_fields, provisional_tag, queue_field, queue_nav, resolution, video_link, watch_links with context %}
 {% set pv = file.technical.primary_video %}
 {% block title %}File #{{ file.id }}{% if file.filenames %} {{ file.filenames[0] }}{% endif %}{% endblock %}
 {% block content %}
@@ -23,7 +23,7 @@
 <h1 class="wrap"><span class="muted">File #{{ file.id }}</span>{% if file.filenames %} {{ file.filenames[0] }}{% endif %}</h1>
 <p>
   <span class="pill a-{{ file.assessment }}">{{ file.assessment | assessment_label }}</span>{% if file.is_provisional %} {{ provisional_tag() }}{% endif %}
-  {% if video %}Video: {{ video_link(video.id, video.name) }}{% else %}<span class="muted">Unidentified (no video assigned)</span>{% endif %}
+  {% if video %}Video: {{ video_link(video.id, video.name) }}{% if video.not_wanted %} {{ not_wanted_tag() }}{% endif %}{% else %}<span class="muted">Unidentified (no video assigned)</span>{% endif %}
   {% if added %}· <span{% if added.estimated %} title="{{ ESTIMATED_ADDED }}"{% endif %}>Added {{ "about " if added.estimated }}{{ added.added_at | ts }}</span>{% endif %}
   · Revision {{ file.revision }}
   · <a href="videx-collector://play?file={{ file.id }}" title="Opens this file in the default video player on this computer, through the Videx Collector">▶ Play</a>
@@ -64,7 +64,7 @@
     <tr>
       {% set href = ("/videos/" if m.kind == "video" else "/files/") ~ m.id %}
       <td><a href="{{ href }}">{{ m.ref }}</a></td>
-      <td class="wrap main"><a href="{{ href }}">{{ m.label }}</a></td>
+      <td class="wrap main"><a href="{{ href }}">{{ m.label }}</a>{% if m.not_wanted %} {{ not_wanted_tag() }}{% endif %}</td>
       <td class="muted">{{ m.extra }}</td>
       <td>{{ m.score }}%</td>
       <td>{{ m.reasons | join(", ") }}</td>

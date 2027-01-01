@@ -30,6 +30,7 @@ def suggested_matches(session: Session, indexes: IndexCache, file: File) -> list
     suggested_files = [x.id for x in suggestions if x.kind != "video"]
     video_names = q.video_names(session, suggested_videos)
     counts = q.file_counts(session, suggested_videos)
+    not_wanted = q.not_wanted_videos(session, suggested_videos)
     # The decisions offered beside Assign: replace an accepted file, or, when there is
     # none, keep this one and reject the unreviewed ones it was watched beside.
     reviewable = q.files_with_assessments(
@@ -54,6 +55,7 @@ def suggested_matches(session: Session, indexes: IndexCache, file: File) -> list
                 "ref": ref,
                 "label": label,
                 "extra": extra,
+                "not_wanted": suggestion.kind == "video" and suggestion.id in not_wanted,
                 "score": round(suggestion.score * 100),
                 # Files to watch this one beside in the collector (docs/DESIGN.md
                 # "Comparing local copies"): the video's accepted ones, or its

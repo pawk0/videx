@@ -58,6 +58,7 @@ class VideoSummary(Contract):
     name: str
     clip_classification: ClipClassification
     source_video_id: Id | None
+    not_wanted: bool
 
 
 class Video(VideoSummary):

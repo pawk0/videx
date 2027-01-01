@@ -79,14 +79,20 @@ def _merge[T: (r.VideoSummary, r.FileSummary)](
 def _videos(session: Session, text: str, number: int | None, limit: int) -> Group:
     video = None if number is None else session.get(Video, number)
     direct = [] if video is None else [s.video_summary(video)]
-    page = browse.browse_videos(session, replace(_BY_NAME, per_page=limit), text=text)
+    page = browse.browse_videos(
+        session, replace(_BY_NAME, per_page=limit), browse.VideoFilters(text)
+    )
     shown, more = _merge(direct, page, limit)
     counts = q.file_counts(session, (v.id for v in shown))
     hits = [
         Hit(
             v.id,
             pick.video_label(v.id, v.name),
-            [_count(counts[v.id], "file"), *(["clip"] if v.clip_classification == "clip" else [])],
+            [
+                _count(counts[v.id], "file"),
+                *(["clip"] if v.clip_classification == "clip" else []),
+                *(["not wanted"] if v.not_wanted else []),
+            ],
         )
         for v in shown
     ]

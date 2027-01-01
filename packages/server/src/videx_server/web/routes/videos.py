@@ -16,10 +16,11 @@ from videx_server.services import serialize as s
 from videx_server.web.comparison import comparison
 from videx_server.web.forms import Form, field_error
 from videx_server.web.listings import (
-    clip_param,
     int_param,
     listing_params,
     sort_params,
+    video_filter_params,
+    video_filters,
     video_list_title,
 )
 from videx_server.web.queues import VideosToCompare, queue_param
@@ -40,8 +41,7 @@ router = APIRouter()
 async def videos_page(request: Request) -> Response:
     user = await run_in_threadpool(require_user, request)
     params = request.query_params
-    text = params.get("q") or None
-    clip = clip_param(params.get("clip"))
+    filters = video_filters(params.get)
     file_filter = params.get("files") or None
     if file_filter not in browse.VIDEO_FILE_FILTERS:
         file_filter = None
@@ -64,13 +64,7 @@ async def videos_page(request: Request) -> Response:
         dict[int, int],
         dict[int, browse.NewestFile],
     ]:
-        page = browse.browse_videos(
-            session,
-            listing,
-            text=text,
-            clip=clip,
-            file_filter=file_filter,
-        )
+        page = browse.browse_videos(session, listing, filters, file_filter)
         ids = [v.id for v in page.items]
         gaps = browse.file_gaps(session, ids) if comparing else {}
         sizes = browse.unreviewed_sizes(session, ids) if comparing else {}
@@ -79,11 +73,7 @@ async def videos_page(request: Request) -> Response:
         return page, browse.assessment_counts(session, ids), gaps, sizes, same, newest
 
     result, counts, gaps, sizes, same_streams, newest_files = await read(request, load)
-    filters: dict[str, object] = {
-        "q": text,
-        "clip": clip,
-        "files": file_filter,
-    }
+    filter_params = {**video_filter_params(filters), "files": file_filter}
     return render(
         request,
         "videos.html",
@@ -92,18 +82,19 @@ async def videos_page(request: Request) -> Response:
             "page": result,
             "counts": counts,
             "listing": listing,
-            "params": listing_params(listing, filters),
-            "q": text,
-            "clip": clip,
+            "params": listing_params(listing, filter_params),
+            "q": filters.text,
+            "clip": filters.clip,
+            "wanted": filter_params["wanted"],
             "clip_filters": browse.CLIP_FILTERS,
-            "title": video_list_title(clip, file_filter),
+            "title": video_list_title(filters.clip, file_filter),
             "file_filter": file_filter,
             "file_filters": browse.VIDEO_FILE_FILTERS,
             "gaps": gaps,
             "unreviewed_sizes": sizes,
             "same_streams": same_streams,
             "newest_files": newest_files,
-            "start_queue": VideosToCompare(listing, text, clip).start_fields if comparing else None,
+            "start_queue": VideosToCompare(listing, filters).start_fields if comparing else None,
         },
     )
 
@@ -161,6 +152,7 @@ async def video_page(request: Request, video_id: int) -> Response:
             ],
             "added": q.additions_of_files(session, by_id),
             "file_count": len(video_files),
+            "not_rejected_count": sum(f.assessment != "rejected" for f in video_files),
             "rejected_count": sum(f.assessment == "rejected" for f in video_files),
             "show_all": show_all,
             "listing": listing,
@@ -214,7 +206,7 @@ async def _edit_video(
         fields,
         lambda session, command: videos.edit_video(session, video_id, command),
     )
-    return see_other(f"/videos/{video_id}")
+    return see_other(local_path(form.get("back"), f"/videos/{video_id}"))
 
 
 @router.post("/videos/{video_id}/edit")
@@ -226,6 +218,14 @@ async def video_edit(request: Request, video_id: int) -> Response:
         "clip_classification": form.get("clip_classification"),
         "source_video_id": form.reference("source_video_id"),
     }
+    return await _edit_video(request, form, video_id, fields)
+
+
+@router.post("/videos/{video_id}/wanted")
+async def video_wanted(request: Request, video_id: int) -> Response:
+    """Mark the video as not wanted, or as wanted again; nothing else changes."""
+    _, form = await checked_form(request)
+    fields = {"not_wanted": form.get("not_wanted") == "1"}
     return await _edit_video(request, form, video_id, fields)
 
 

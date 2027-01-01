@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{% from "macros.html" import added_day, added_hint, assessment_summary, hidden, listing_fields, more_filters, options, pager, picker, sort_th, start_queue_form, video_link with context %}
+{% from "macros.html" import added_day, added_hint, assessment_summary, hidden, listing_fields, more_filters, not_wanted_tag, options, pager, picker, sort_th, start_queue_form, video_link with context %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 <h1>{{ title }}</h1>
 <form method="get" action="/videos" class="filters">
   <input type="search" name="q" value="{{ q or '' }}" placeholder="Search names">
-  {{ more_filters([clip, file_filter] | select | list | length) }}
+  {{ more_filters([clip, file_filter, wanted] | select | list | length) }}
   <div class="folded">
   <label>Clip: <select name="clip">
     <option value="">Any</option>
@@ -15,10 +15,14 @@
     <option value="">Any</option>
     {{ options(file_filters, file_filter) }}
   </select></label>
+  <label>Wanted: <select name="wanted">
+    <option value="">Any</option>
+    {{ options({"yes": "Yes", "no": "No"}, wanted) }}
+  </select></label>
   {{ listing_fields(listing) }}
   </div>
   <button type="submit">Filter</button>
-  {% if q or clip or file_filter %}<a href="{{ query_url('/videos', params, q=none, clip=none, files=none) }}">Clear filters</a>{% endif %}
+  {% if q or clip or file_filter or wanted %}<a href="{{ query_url('/videos', params, q=none, clip=none, files=none, wanted=none) }}">Clear filters</a>{% endif %}
 </form>
 {% if start_queue and page.items %}
 <p class="start-queue">{{ start_queue_form(user, start_queue, page.items[0].id, "Compare one by one") }} <span class="muted">Goes through this list in its order; once a video has no files left to compare, it moves on to the next.</span></p>
@@ -31,7 +35,7 @@
   {% for v in page.items %}
     <tr>
       <td>{{ video_link(v.id) }}</td>
-      <td class="main"><a href="/videos/{{ v.id }}">{{ v.name }}</a></td>
+      <td class="main"><a href="/videos/{{ v.id }}">{{ v.name }}</a>{% if v.not_wanted %} {{ not_wanted_tag() }}{% endif %}</td>
       <td data-label="Clip">{{ v.clip_classification | clip_label }}</td>
       <td data-label="Source">{% if v.source_video_id %}{{ video_link(v.source_video_id) }}{% endif %}</td>
       <td data-label="Files">{% set n = counts[v.id].values() | sum %}{% if n %}<a href="/files?video={{ v.id }}">{{ n }}</a>{% else %}<span class="muted">0</span>{% endif %}</td>

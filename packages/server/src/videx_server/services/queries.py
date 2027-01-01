@@ -18,6 +18,7 @@ from videx_server.db.models import (
     Origin,
     OriginWarning,
     RenameEvent,
+    UnwantedVideo,
     Video,
     VideoComponent,
 )
@@ -193,6 +194,16 @@ def video_names(session: Session, video_ids: Iterable[int | None]) -> dict[int, 
         return {}
     rows = session.execute(select(Video.id, Video.name).where(Video.id.in_(ids)))
     return {row.id: row.name for row in rows}
+
+
+def not_wanted_videos(session: Session, video_ids: Iterable[int]) -> set[int]:
+    """Which of the given videos are marked as not wanted, in one query."""
+    ids = sorted(set(video_ids))
+    if not ids:
+        return set()
+    return set(
+        session.scalars(select(UnwantedVideo.video_id).where(UnwantedVideo.video_id.in_(ids)))
+    )
 
 
 def file_counts(session: Session, video_ids: Iterable[int]) -> dict[int, int]:

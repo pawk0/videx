@@ -81,6 +81,7 @@ def video_summary(video: m.Video) -> r.VideoSummary:
         name=video.name,
         clip_classification=cast(ClipClassification, video.clip_classification),
         source_video_id=video.source_video_id,
+        not_wanted=video.not_wanted,
     )
 
 

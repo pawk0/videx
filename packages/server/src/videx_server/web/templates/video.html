@@ -1,14 +1,30 @@
 {% extends "base.html" %}
-{% from "macros.html" import added_cell, added_column_hint, file_link, group_class, group_letter, hidden, issue_list, options, origin_warnings, picker, preview_fields, queue_nav, resolution, sort_th, video_link, watch_links with context %}
+{% from "macros.html" import added_cell, added_column_hint, file_link, group_class, group_letter, hidden, issue_list, not_wanted_tag, options, origin_warnings, picker, preview_fields, queue_nav, resolution, sort_th, video_link, watch_links with context %}
 {% block title %}v{{ video.id }} {{ video.name }}{% endblock %}
 {% block content %}
-<h1><span class="muted">v{{ video.id }}</span> {{ video.name }}</h1>
+<h1><span class="muted">v{{ video.id }}</span> {{ video.name }}{% if video.not_wanted %} {{ not_wanted_tag() }}{% endif %}</h1>
 <p class="muted">
   Clip: {{ video.clip_classification | clip_label }}
   {% if source %} · Source: {{ video_link(source.id, source.name) }}{% elif video.clip_classification == "clip" %} · Source unknown{% endif %}
   · Revision {{ video.revision }}
 </p>
 {% if video.notes %}<p class="notes">{{ video.notes }}</p>{% endif %}
+{% set wanted_form %}
+<form method="post" action="/videos/{{ video.id }}/wanted" class="inline">
+  {{ hidden(user, video.revision) }}
+  <input type="hidden" name="not_wanted" value="{{ '0' if video.not_wanted else '1' }}">
+  {% if queue %}<input type="hidden" name="back" value="{{ queue.item_url(video.id) }}">{% endif %}
+  <button type="submit" class="small plain" title="{{ 'Removes the mark' if video.not_wanted else 'For a video you want no copy of: the overview stops listing it as having no accepted file or no known source. Its files and their assessments stay as they are.' }}">{{ "Wanted again" if video.not_wanted else "Mark as not wanted" }}</button>
+</form>
+{% endset %}
+{% if video.not_wanted %}
+<div class="note">
+  <span>No copy of this video is wanted.{% if not_rejected_count %} <a href="/files?video={{ video.id }}" title="Opens the video's files in the file list, where several can be rejected at once">{{ not_rejected_count }} of its files</a> {{ "is" if not_rejected_count == 1 else "are" }} not rejected.{% endif %}</span>
+  {{ wanted_form }}
+</div>
+{% else %}
+<p>{{ wanted_form }}</p>
+{% endif %}
 
 {% if position %}
 {{ queue_nav(queue, position, "Videos with files to compare", "Videos to compare", "No more videos to compare") }}

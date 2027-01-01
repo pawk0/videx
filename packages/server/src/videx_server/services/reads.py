@@ -88,6 +88,7 @@ def filter_videos[*Ts](
     text: str | None,
     clip_classification: str | None,
     source_missing: bool | None,
+    not_wanted: bool | None,
 ) -> Select[*Ts]:
     """Apply the video listing filters shared by the API and the browser catalog."""
     if text:
@@ -99,6 +100,8 @@ def filter_videos[*Ts](
         stmt = stmt.where(missing)
     elif source_missing is False:
         stmt = stmt.where(~missing)
+    if not_wanted is not None:
+        stmt = stmt.where(Video.not_wanted if not_wanted else ~Video.not_wanted)
     return stmt
 
 
@@ -108,9 +111,10 @@ def list_videos(
     text: str | None,
     clip_classification: str | None,
     source_missing: bool | None,
+    not_wanted: bool | None,
 ) -> r.Page[r.VideoSummary]:
     stmt = select(Video).where(Video.id > _id_after(page)).order_by(Video.id)
-    stmt = filter_videos(stmt, text, clip_classification, source_missing)
+    stmt = filter_videos(stmt, text, clip_classification, source_missing, not_wanted)
     rows, cursor = _page_by_id(session, stmt, page)
     return r.Page[r.VideoSummary].model_construct(
         items=[s.video_summary(v) for v in rows], next_cursor=cursor
