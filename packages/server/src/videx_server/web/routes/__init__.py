@@ -15,6 +15,7 @@ from videx_server.web.routes import (
     catalog,
     files,
     identify,
+    ignored_phrases,
     origins,
     queues,
     search,
@@ -25,7 +26,18 @@ from videx_server.web.session import current_user
 from videx_server.web.templating import HERE, render
 
 router = APIRouter(include_in_schema=False)
-for part in (sign_in, catalog, videos, files, identify, origins, actions, queues, search):
+for part in (
+    sign_in,
+    catalog,
+    videos,
+    files,
+    identify,
+    origins,
+    ignored_phrases,
+    actions,
+    queues,
+    search,
+):
     router.include_router(part.router)
 
 

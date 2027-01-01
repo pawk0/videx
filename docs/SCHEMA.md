@@ -1,8 +1,8 @@
 # Videx — database schema
 
-Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, the video stream size by `0007`, the `unreadable` code by `0008`, the `repeated_video` code by `0009`, the `full_hash` index by `0010`, saved review queues by `0011`, and the date each file was added by `0012`.
+Status: agreed schema for the initial version; implemented in `packages/server/src/videx_server/db/models.py` with the initial Alembic migration. Detected issues were added by the `0002` migration, the `timestamp_gaps` code by `0003`, the `missing_fragments` and `continuity_breaks` codes by `0004`, the video stream size by `0007`, the `unreadable` code by `0008`, the `repeated_video` code by `0009`, the `full_hash` index by `0010`, saved review queues by `0011`, the date each file was added by `0012`, and the ignored phrases by `0013`.
 
-Last updated: 2026-12-27
+Last updated: 2027-01-01
 
 This document translates [DESIGN.md](DESIGN.md) into tables, constraints, and transaction boundaries. It states how rules are stored and enforced; the rules themselves are in DESIGN.md, which takes precedence, and are linked rather than repeated. Agreed decisions are listed in section 9. SQLAlchemy defines persistence models, Pydantic defines separate API contracts, and Alembic manages schema changes.
 
@@ -255,6 +255,18 @@ Which commands get a receipt, when it is looked up, and what a replay returns ar
 Receipts are operational deduplication records, kept indefinitely, not an encounter log or general audit trail: store neither raw request bodies nor per-encounter timestamps. No foreign keys from historical result JSON: deleting a record must not permit an old retry to recreate it.
 
 Because every catalog change adds a receipt, the latest one also tells whether the catalog changed: the server keeps its index of possible matches in memory until there is a newer receipt. A change to the catalog must therefore never be saved without one.
+
+### `ignored_phrases`
+
+[Phrases left out](DESIGN.md#ignored-phrases) when names are compared for possible matches.
+
+| Column | Type | Meaning / constraint |
+|---|---|---|
+| `id` | integer PK | Phrase number, never reused, so an old page cannot remove another phrase |
+| `phrase` | text UQ | As entered, without surrounding whitespace; nonblank |
+| `added_at` | timestamp | When it was added |
+
+The application refuses a phrase equivalent to a listed one; the unique constraint covers only the exact text. Changes get receipts like any catalog change, which also makes the server load its index of possible matches again.
 
 ### `review_queues`
 
