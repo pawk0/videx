@@ -1,6 +1,7 @@
 """Possible-match scoring (services/matching.py) and how the file page exposes it."""
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,19 @@ def test_best_title_ranks_first(case: dict[str, Any]) -> None:
         pytest.param("GardenTourPart2.mp4", {"text": "garden tour part 2"}, id="camel case"),
         pytest.param("Talk Ep 7.mp4", {"text": "talk e7", "episode": (None, 7)}, id="ep word"),
         pytest.param("Talk 2021 3.mp4", {"year": 2021, "numbers": frozenset({3})}, id="year"),
+        pytest.param(
+            "Talk_20240512_143005.mp4",
+            {
+                "text": "talk 2024 05-12 143005",
+                "year": 2024,
+                "day": date(2024, 5, 12),
+                "numbers": frozenset({143005}),
+            },
+            id="date and time",
+        ),
+        pytest.param("Talk 5.1.2024.mp4", {"text": "talk 2024 01-05"}, id="date, not audio"),
+        pytest.param("Talk.2019.5.1.mp4", {"text": "talk 2019"}, id="audio, not date"),
+        pytest.param("Talk [v2 2024-05-12].mp4", {"text": "talk"}, id="tag with more than a date"),
     ],
 )
 def test_normalize_reads_markers(name: str, expected: dict[str, object]) -> None:
@@ -122,6 +136,9 @@ APOSTROPHES = {
         pytest.param("Directors' Cut.mp4", ["directors cut"], id="apostrophe after word"),
         pytest.param("Show.S02E05.WEB-DL.mkv", ["show s2 e5"], id="identical forms merged"),
         pytest.param("2019-2020 Season.mp4", ["2019 2020 season"], id="digits not joined"),
+        pytest.param(
+            "Talk 05.12.2024.mp4", ["talk 2024 12-05", "talk 2024 05-12"], id="ambiguous date"
+        ),
     ],
 )
 def test_name_forms(name: str, forms: list[str]) -> None:
@@ -155,6 +172,18 @@ def test_rare_shared_words_count_more_than_common_ones() -> None:
     rare = name_similarity(query, m.normalize("paris trip.mp4"), weights)
     common = name_similarity(query, m.normalize("rome vlog.mp4"), weights)
     assert rare > common
+
+
+def test_ambiguous_dates_in_opposite_orders_match_less() -> None:
+    written = "Talk 05.12.2024.mp4"
+    assert similarity(written, "Talk 05-12-2024.mp4") == 1.0
+    assert similarity(written, "Talk 2024-05-12.mp4") == 1.0
+    assert similarity(written, "Talk 2024-12-05.mp4") == 1.0
+    assert similarity(written, "Talk 12.05.2024.mp4") == m.DATE_ORDER_CONFLICT
+    # One name known both ways still matches fully: neither form hides the other.
+    both = video(1, "Talk 12.05.2024", names=["Talk 2024-05-12.mp4"])
+    assert m.Index([both]).suggest(m.Query([written]))[0].score == 1.0
+    assert m.Index([both]).suggest(m.Query(["Talk 2024-12-05.mp4", written]))[0].score == 1.0
 
 
 def test_duration_is_graded_and_conflicts_are_penalized() -> None:
