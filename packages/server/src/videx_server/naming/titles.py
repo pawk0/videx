@@ -6,6 +6,7 @@ import unicodedata
 from itertools import pairwise
 
 from videx_server.naming.engine import split_extension
+from videx_server.naming.ignored import remove_phrases
 
 _TAG_RE = re.compile(r"\[[^\[\]]*\]")
 # The number a downloader adds to a repeated filename: "Name (1)", "Name(1)". At most two digits,
@@ -33,10 +34,12 @@ def plain_title(filename: str) -> str:
     return " ".join(_TAG_RE.sub(" ", stem).split())
 
 
-def suggested_title(filename: str) -> str:
+def suggested_title(filename: str, ignored: re.Pattern[str] | None = None) -> str:
     """``plain_title`` tidied: ``file.name—something.mkv`` gives ``File Name-Something``.
 
     - A downloader's duplicate number at the end, such as ``(1)``, is removed.
+    - Phrases that ``ignored`` matches (``ignored_pattern``) are removed, unless nothing else is
+      left.
     - Dashes become ``-`` and curly quotes straight ones.
     - Underscores become spaces. Dots do too when nothing else separates the words, so
       ``Mr. Smith`` keeps its dot.
@@ -45,6 +48,9 @@ def suggested_title(filename: str) -> str:
     """
     title = unicodedata.normalize("NFC", plain_title(filename))
     title = _DUPLICATE_RE.sub("", title)
+    if ignored is not None:
+        shorter = remove_phrases(title, ignored)
+        title = shorter if _WORD_RE.search(shorter) else title
     title = _DASH_RE.sub("-", title).translate(_QUOTES)
     if " " not in title and "_" not in title:
         title = _DOT_RE.sub(lambda m: m[1] or " ", title)

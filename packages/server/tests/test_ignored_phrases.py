@@ -124,6 +124,19 @@ def test_adding_and_removing_a_phrase_changes_the_matches(client: TestClient, ap
     assert matches() == {kettle}
 
 
+def test_new_video_name_leaves_out_the_phrase(client: TestClient, api: Api) -> None:
+    name = f"{SITE} - Zebra"
+    file_id = api.mutate(
+        "POST", "/files", fingerprint=fingerprint(HASH_A), filenames=[f"{name}.mp4"]
+    )["file_id"]
+    csrf = sign_in(client)
+    assert f'<input name="name" value="{name}"' in client.get(f"/files/{file_id}").text
+    change(client, csrf, phrase=SITE)
+    page = client.get(f"/files/{file_id}").text
+    assert '<input name="name" value="Zebra"' in page
+    assert f'data-swap-name="{name}"' in page  # One click gives the name as in the file.
+
+
 def test_a_provisional_record_is_compared_without_the_phrase(client: TestClient, api: Api) -> None:
     record = api.mutate("POST", "/files", filenames=[f"{SITE} Kettle.mp4"])["file_id"]
     file_id = api.mutate(

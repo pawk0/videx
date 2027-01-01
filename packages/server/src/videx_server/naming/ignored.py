@@ -1,6 +1,6 @@
-"""Phrases left out when names are compared, such as text a website adds to every filename
-(docs/DESIGN.md "Ignored phrases"). They only affect possible matches
-(services/matching.py), never a stored or proposed filename."""
+"""Phrases left out of names, such as text a website adds to every filename (docs/DESIGN.md
+"Ignored phrases"). They only affect possible matches (services/matching.py) and the name
+suggested for a new video (``naming/titles.py``), never a stored or proposed filename."""
 
 import re
 import unicodedata
@@ -18,6 +18,15 @@ _WORD_RE = re.compile(r"[^\W_]+")
 _CAMEL = rf"(?-i:{CAMEL_RE.pattern})"
 _START = rf"(?:(?<![^\W_])(?<![^\W\d_]')|{_CAMEL})"
 _END = rf"(?:(?![^\W_])(?!'[^\W\d_])|{_CAMEL})"
+
+_GAP = "\0"  # Stands for a removed phrase; no filename or title has one.
+_SEPARATORS = r"[\s_,;:|~\-\u2010-\u2015\u2212\u2022]*"
+_GAP_OR_PARENTHESES = rf"(?:{_GAP}|\({_SEPARATORS}{_GAP}(?:{_SEPARATORS}{_GAP})*{_SEPARATORS}\))"
+# Dots count only right beside a phrase, so that "Mr. Smith Jr. - Blah" keeps them.
+_GAPS_RE = re.compile(
+    rf"(?P<before>{_SEPARATORS}\.*){_GAP_OR_PARENTHESES}"
+    rf"(?:{_SEPARATORS}\.*{_GAP_OR_PARENTHESES})*(?P<after>\.*{_SEPARATORS})"
+)
 
 
 def fold(text: str) -> str:
@@ -52,3 +61,31 @@ def ignored_pattern(phrases: Iterable[str]) -> re.Pattern[str] | None:
     if not patterns:
         return None
     return re.compile(f"{_START}(?:{'|'.join(patterns)}){_END}", re.IGNORECASE)
+
+
+def remove_phrases(name: str, ignored: re.Pattern[str]) -> str:
+    """``name`` without the phrases ``ignored`` matches and the separators they leave behind, but
+    otherwise as written: ``Blah - Garden Tour`` gives ``Garden Tour``."""
+    # The pattern is for folded text, so note which character each folded one comes from.
+    folded: list[str] = []
+    sources: list[int] = []
+    for position, char in enumerate(name):
+        for part in fold(char):
+            folded.append(part)
+            sources.append(position)
+    sources.append(len(name))
+    marked = ""
+    end = 0
+    for match in ignored.finditer("".join(folded)):
+        marked += name[end : sources[match.start()]] + _GAP
+        end = sources[match.end()]
+    return _GAPS_RE.sub(_close_gap, marked + name[end:])
+
+
+def _close_gap(gap: re.Match[str]) -> str:
+    """The separator that stays where phrases were: none at either end of the name or next to a
+    parenthesis, else the longer of the two around them."""
+    before, after = gap.string[: gap.start()], gap.string[gap.end() :]
+    if not before or not after or before[-1] in "([{" or after[0] in ")]}":
+        return ""
+    return max(gap["before"], gap["after"], key=len)
