@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "macros.html" import hidden with context %}
+{% block title %}Ignored phrases{% endblock %}
+{% block content %}
+{% if back %}<p><a href="{{ back }}">← Back</a></p>{% endif %}
+<h1>Ignored phrases</h1>
+<p class="muted">Text that websites add to filenames makes unrelated files look alike. The phrases listed here are left out of filenames and video titles when looking for possible matches, and nowhere else: recorded filenames, renaming, and search are not affected.</p>
+
+<section class="panel">
+  <form method="post" action="/ignored-phrases" class="inline">
+    {{ hidden(user) }}<input type="hidden" name="back" value="{{ back }}">
+    <label>Phrase <input name="phrase" size="40" required autocomplete="off" spellcheck="false" placeholder="Such as: Video Featured Blah"></label>
+    <button type="submit">Ignore</button>
+  </form>
+  <p class="muted small">Ignored anywhere in a name, as whole words, whatever the letter case, accents, and separators: “Channel 7” also covers “channel_7”, but not “Channel 70”. Avoid phrases that could be a title, since a name with nothing else in it matches nothing. Text in [brackets] is always ignored.</p>
+</section>
+
+<table class="cards">
+  <thead><tr><th>Phrase</th><th>Added</th><th></th></tr></thead>
+  <tbody>
+  {% for p in phrases %}
+  <tr>
+    <td class="wrap main">{{ p.phrase }}</td>
+    <td class="nowrap" data-label="Added">{{ p.added_at | ts }}</td>
+    <td>
+      <form method="post" action="/ignored-phrases/{{ p.id }}/remove" class="inline">
+        {{ hidden(user) }}<input type="hidden" name="back" value="{{ back }}">
+        <button type="submit" class="small plain" aria-label="Remove {{ p.phrase }}">Remove</button>
+      </form>
+    </td>
+  </tr>
+  {% else %}<tr><td colspan="3" class="muted">No phrases are ignored.</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% endblock %}
