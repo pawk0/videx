@@ -97,6 +97,7 @@
   </table>
   <p class="muted small">“Assign &amp; keep, reject …” after watching: an accepted file is replaced through a preview of every status change, which you confirm; unreviewed files are rejected at once. “Assign &amp; keep” and “Assign &amp; reject” leave the video's other files as they are.</p>
   {% else %}<p class="muted">No possible matches found.</p>{% endif %}
+  <p class="muted small">Does a website's text in the filenames mislead the matches? Add it to the <a href="/ignored-phrases?back={{ own_page | urlencode }}">ignored phrases</a>.</p>
   <div class="actions assign-by-hand">
     <form method="post" action="/files/{{ file.id }}/assign" class="inline existing-video">
       {{ hidden(user, file.revision) }}{{ queue_field(queue) }}

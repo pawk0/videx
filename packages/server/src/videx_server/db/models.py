@@ -427,6 +427,21 @@ class OperationReceipt(Base):
     result_json: Mapped[str] = mapped_column(Text)
 
 
+class IgnoredPhrase(Base):
+    """Text left out of names when they are compared for possible matches."""
+
+    __tablename__ = "ignored_phrases"
+    __table_args__ = (
+        CheckConstraint("length(trim(phrase)) > 0", name="phrase_nonblank"),
+        UniqueConstraint("phrase"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    phrase: Mapped[str] = mapped_column(Text)
+    added_at: Mapped[datetime] = mapped_column(UtcMicros)
+
+
 class BrowserSession(Base):
     __tablename__ = "browser_sessions"
     __table_args__ = (

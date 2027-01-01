@@ -32,3 +32,6 @@ WEB_KEEP_ONE = "web.video.keep_one.v1"
 WEB_ASSIGN_DECIDE = "web.file.assign_decide.v1"
 # Browser-only: the warning shown with every file from an origin (services/origins.py).
 WEB_ORIGIN_WARNING = "web.origin.warning.v1"
+# Browser-only: the phrases left out when names are compared (services/ignored_phrases.py).
+WEB_IGNORED_PHRASE_ADD = "web.ignored_phrase.add.v1"
+WEB_IGNORED_PHRASE_REMOVE = "web.ignored_phrase.remove.v1"

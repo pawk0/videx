@@ -14,6 +14,8 @@ Scoring, one combined score compared with ``THRESHOLD``:
   ``Part II``). Dashes and other punctuation separate words. A word joined by a hyphen or
   apostrophe is compared both split and joined, so ``Spider-Man`` matches ``Spider Man`` and
   ``Spiderman``.
+  Phrases listed as ignored (see ``naming/ignored.py``) are left out, so that text a website adds
+  to every filename does not make its files look alike.
   A full date gets one spelling too (``2024-05-12``, ``20240512``, ``12 May 2024``; see
   ``naming/dates.py``), also as a bracketed tag of its own. One that can be read in several ways,
   such as ``05.12.2024``, is compared in each of them.
@@ -49,7 +51,6 @@ remembered between loads (``name_forms``), since normalizing is most of the work
 
 import math
 import re
-import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -66,11 +67,13 @@ from videx_server.db.models import (
     File,
     FileFilename,
     FileVideoStream,
+    IgnoredPhrase,
     OperationReceipt,
     Video,
 )
 from videx_server.naming.dates import Reading, find_date
 from videx_server.naming.engine import split_extension
+from videx_server.naming.ignored import CAMEL_RE, fold, ignored_pattern
 
 THRESHOLD = 0.6
 # Without video stream or fingerprint evidence, names must be at least this similar:
@@ -130,9 +133,6 @@ _COPY_SUFFIX_RE = re.compile(r"(?:\s*-\s*copy|\s*\(\d{1,2}\))+\s*$", re.IGNORECA
 _DOTTED_NOISE_RE = re.compile(
     r"(?<![^\W_])(?:[hx]\.26[45]|(?:ddp?|aac)?[257]\.[01])(?![^\W_])", re.IGNORECASE
 )
-# Apostrophe-like marks. They are unified before Unicode decomposition, which would otherwise
-# turn an acute accent (U+00B4) used as an apostrophe into a space and split the word.
-_APOSTROPHE_RE = re.compile("[`\u00b4\u02b9\u02bb\u02bc\u02bd\u2018\u2019\u201b\u2032]")
 # A hyphen or apostrophe between two letters joins a compound: "Spider-Man", "Rock'n'Roll".
 _JOINER_RE = re.compile(r"(?<=[^\W\d_])['\u2010\u2011-](?=[^\W\d_])")
 _TOKEN_RE = re.compile(r"[^\W_]+")
@@ -216,7 +216,6 @@ _PART_RE = re.compile(rf"({'|'.join(_PART_WORDS)})(\d{{1,3}})")
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9}
 _DATE_MARK = "datemark"  # Stands for the date found in a name until its words are read.
 _YEAR_RE = re.compile(r"(?:19|20)\d\d")
-_CAMEL_RE = re.compile(r"(?<=[a-z])(?=[A-Z])")
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,23 +247,28 @@ def _loose_words(token: str) -> tuple[str, ...]:
 
 
 @lru_cache(maxsize=NAME_CACHE_SIZE)
-def name_forms(name: str, *, has_extension: bool = True) -> tuple[Name, ...]:
+def name_forms(
+    name: str, *, has_extension: bool = True, ignored: re.Pattern[str] | None = None
+) -> tuple[Name, ...]:
     """A name normalized for comparison, in one or more forms.
 
     Words joined by a hyphen or apostrophe give two forms, with the parts separate and joined
     ("spider man", "spiderman"; "don t", "dont"), so that either spelling elsewhere matches.
     A date that can be read in several ways gives each form once for every way.
+    ``ignored`` matches the phrases to leave out (``ignored_pattern``).
     Callers compare every form and keep the best. The result depends only on the arguments, so a
     remembered one never goes stale.
     """
     stem = split_extension(name)[0] if has_extension else name
-    stem = _COPY_SUFFIX_RE.sub("", _TAG_RE.sub(_tag_date, stem))
+    stem = _TAG_RE.sub(_tag_date, fold(stem))
+    if ignored is not None:  # Before its numbers can be read as part of a date.
+        stem = ignored.sub(" ", stem)
+    stem = _COPY_SUFFIX_RE.sub("", stem)
     readings: tuple[Reading | None, ...] = (None,)
     if found := find_date(stem):  # Before "5.1.2024" loses its "5.1" as an audio label.
         readings = found.readings
         stem = f"{stem[: found.start]} {_DATE_MARK} {stem[found.end :]}"
-    stem = _CAMEL_RE.sub(" ", _DOTTED_NOISE_RE.sub(" ", stem))
-    stem = _APOSTROPHE_RE.sub("'", stem)
+    stem = CAMEL_RE.sub(" ", _DOTTED_NOISE_RE.sub(" ", stem))
     variants = [stem]
     if _JOINER_RE.search(stem):
         variants = [_JOINER_RE.sub(" ", stem), _JOINER_RE.sub("", stem)]
@@ -290,9 +294,6 @@ def _tag_date(tag: re.Match[str]) -> str:
 
 
 def _normalize_stem(stem: str, reading: Reading | None) -> Name:
-    if not stem.isascii():  # ASCII has nothing to decompose.
-        stem = unicodedata.normalize("NFKD", stem)
-        stem = "".join(c for c in stem if not unicodedata.combining(c))
     raw: list[str] = _TOKEN_RE.findall(stem.casefold().replace("'", ""))
 
     tokens: list[str] = []
@@ -583,8 +584,9 @@ class Index:
     Provisional records are always scored, since a hash or size can match on its own.
     """
 
-    def __init__(self, candidates: list[Candidate]) -> None:
+    def __init__(self, candidates: list[Candidate], ignored: re.Pattern[str] | None = None) -> None:
         self.candidates = candidates
+        self._ignored = ignored  # Left out of the candidates' names already.
         self._postings: dict[str, set[int]] = defaultdict(set)
         self._by_stream_size: dict[int, set[int]] = defaultdict(set)
         for position, candidate in enumerate(candidates):
@@ -609,7 +611,11 @@ class Index:
         return [self.candidates[i] for i in sorted(positions)]
 
     def suggest(self, query: Query, limit: int = 20) -> list[Suggestion]:
-        forms = (form for filename in query.filenames for form in name_forms(filename))
+        forms = (
+            form
+            for filename in query.filenames
+            for form in name_forms(filename, ignored=self._ignored)
+        )
         names = list({n for n in forms if n.text})
         near = near_words((t for n in names for t in n.loose), self._loose)
         related = self._related(names, query.stream, near)
@@ -672,18 +678,20 @@ class Index:
 
 
 def load_index(session: Session) -> Index:
-    """Load every video and provisional record with their names and durations, in four queries."""
+    """Load every video and provisional record with their names and durations, without
+    the ignored phrases, in five queries."""
+    ignored = ignored_pattern(session.scalars(select(IgnoredPhrase.phrase)))
     videos: dict[int, Candidate] = {}
     for video_id, name in session.execute(select(Video.id, Video.name)):
         videos[video_id] = Candidate("video", video_id)
-        videos[video_id].add_title(name_forms(name, has_extension=False))
+        videos[video_id].add_title(name_forms(name, has_extension=False, ignored=ignored))
     for video_id, filename in session.execute(
         select(File.video_id, FileFilename.filename)
         .join(FileFilename, FileFilename.file_id == File.id)
         .where(File.video_id.is_not(None))
     ):
         if video_id in videos:
-            videos[video_id].add_name(name_forms(filename))
+            videos[video_id].add_name(name_forms(filename, ignored=ignored))
     for video_id, duration, codec, stream_bytes in session.execute(
         select(File.video_id, File.duration_us, File.video_codec, FileVideoStream.byte_size)
         .outerjoin(FileVideoStream, FileVideoStream.file_id == File.id)
@@ -710,8 +718,8 @@ def load_index(session: Session) -> Index:
         .join(File, File.id == FileFilename.file_id)
         .where(File.is_provisional)
     ):
-        provisional[file_id].add_name(name_forms(filename))
-    return Index([*videos.values(), *provisional.values()])
+        provisional[file_id].add_name(name_forms(filename, ignored=ignored))
+    return Index([*videos.values(), *provisional.values()], ignored)
 
 
 class IndexCache:

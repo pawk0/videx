@@ -380,7 +380,19 @@ Possible matches use filename/title similarity, duration, and the size of the vi
 
 Names with different full dates count as different recordings, like different episode or part numbers. A date is recognized however it is written: `2024-05-12`, `20240512`, `12.05.2024`, `24-05-12`, `24 05 12`, or `12 May 2024` with an English month name. One that can be read in several ways, such as `05.12.2024`, matches each of them, but two such dates match best when both are read in the same order. Bracketed tags are ignored in comparisons, except one holding just a date.
 
+Text that a website adds to every filename would make its files look alike, so the user can list [ignored phrases](#ignored-phrases).
+
 Otherwise codec and resolution are not considered: another encode of the same video often differs in them, and unrelated videos often share them. File size is compared only with provisional records. Exact ranking and thresholds remain implementation details to refine using real filenames and metadata.
+
+#### Ignored phrases
+
+The browser catalog has one list of phrases, such as `Video Featured Blah`, that are left out of filenames and video titles when they are compared for possible matches, and nowhere else: recorded filenames, renaming, and search are not affected. An unidentified file's page links to the list, and the list links back.
+
+- **What is left out.** A phrase is ignored anywhere in a name, whatever its letter case, accents, and separators, also within CamelCase, but only as whole words: `Channel 7` covers `channel_7` and not `Channel 70`. A name with nothing else in it matches nothing by name.
+- **Edits.** Phrases are added and removed one at a time, and the next page shows possible matches accordingly. A phrase without letters or digits, one with brackets (bracketed tags are ignored already), and one that only repeats a listed phrase in another spelling are refused.
+- **Chosen by the user.** Videx does not guess phrases from text that many names share, since that may as well be the name of a series.
+
+#### Provisional records
 
 When a collected file appears related to a provisional record, offer to complete that record with user confirmation, supplying the full hash and byte size. A matching manually entered hash without size may suggest a candidate but does not bypass this confirmation. If a hash or size already known on the provisional record contradicts the collected fingerprint, block completion or merge: they describe different bytes. When the manual value was a mistake, correct it on the provisional record first. Never merge records automatically based only on filename or metadata similarity.
 
