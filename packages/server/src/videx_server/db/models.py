@@ -428,7 +428,7 @@ class OperationReceipt(Base):
 
 
 class IgnoredPhrase(Base):
-    """Text left out of names when they are compared for possible matches."""
+    """Text left out of names for possible matches and new videos."""
 
     __tablename__ = "ignored_phrases"
     __table_args__ = (

@@ -267,7 +267,7 @@ Because every catalog change adds a receipt, the latest one also tells whether t
 
 ### `ignored_phrases`
 
-[Phrases left out](DESIGN.md#ignored-phrases) when names are compared for possible matches.
+[Phrases left out](DESIGN.md#ignored-phrases) of possible matches and of the name suggested for a new video.
 
 | Column | Type | Meaning / constraint |
 |---|---|---|

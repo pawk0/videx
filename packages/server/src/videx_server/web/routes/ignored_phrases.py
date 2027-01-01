@@ -1,4 +1,4 @@
-"""The phrases left out when names are compared: the list, and adding and removing one."""
+"""The phrases left out of matches and new video names: the list, and adding and removing one."""
 
 from urllib.parse import urlencode
 

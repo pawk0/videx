@@ -12,7 +12,7 @@ from videx_server.db.models import File, FileAddition, Video
 from videx_server.errors import not_found
 from videx_server.naming import titles
 from videx_server.receipts import kinds
-from videx_server.services import browse, bulk, files
+from videx_server.services import browse, bulk, files, ignored_phrases
 from videx_server.services import queries as q
 from videx_server.services import serialize as s
 from videx_server.web.forms import Form, field_error
@@ -157,7 +157,7 @@ async def file_page(request: Request, file_id: int) -> Response:
             matches = suggested_matches(session, services_of(request).match_indexes, file)
             names = q.filenames_of(session, file.id)
             if names:
-                new_video_name = titles.suggested_title(names[0])
+                new_video_name = titles.suggested_title(names[0], ignored_phrases.pattern(session))
                 plain_video_name = titles.plain_title(names[0])
         return {
             "queue": queue,

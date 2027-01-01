@@ -67,13 +67,13 @@ from videx_server.db.models import (
     File,
     FileFilename,
     FileVideoStream,
-    IgnoredPhrase,
     OperationReceipt,
     Video,
 )
 from videx_server.naming.dates import Reading, find_date
 from videx_server.naming.engine import split_extension
-from videx_server.naming.ignored import CAMEL_RE, fold, ignored_pattern
+from videx_server.naming.ignored import CAMEL_RE, fold
+from videx_server.services import ignored_phrases
 
 THRESHOLD = 0.6
 # Without video stream or fingerprint evidence, names must be at least this similar:
@@ -255,7 +255,7 @@ def name_forms(
     Words joined by a hyphen or apostrophe give two forms, with the parts separate and joined
     ("spider man", "spiderman"; "don t", "dont"), so that either spelling elsewhere matches.
     A date that can be read in several ways gives each form once for every way.
-    ``ignored`` matches the phrases to leave out (``ignored_pattern``).
+    ``ignored`` matches the phrases to leave out (``naming.ignored.ignored_pattern``).
     Callers compare every form and keep the best. The result depends only on the arguments, so a
     remembered one never goes stale.
     """
@@ -680,7 +680,7 @@ class Index:
 def load_index(session: Session) -> Index:
     """Load every video and provisional record with their names and durations, without
     the ignored phrases, in five queries."""
-    ignored = ignored_pattern(session.scalars(select(IgnoredPhrase.phrase)))
+    ignored = ignored_phrases.pattern(session)
     videos: dict[int, Candidate] = {}
     for video_id, name in session.execute(select(Video.id, Video.name)):
         videos[video_id] = Candidate("video", video_id)

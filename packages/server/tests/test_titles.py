@@ -1,5 +1,6 @@
 import pytest
 
+from videx_server.naming.ignored import ignored_pattern
 from videx_server.naming.titles import plain_title, suggested_title
 
 
@@ -37,6 +38,42 @@ from videx_server.naming.titles import plain_title, suggested_title
 )
 def test_suggested_title(filename: str, title: str) -> None:
     assert suggested_title(filename) == title
+
+
+@pytest.mark.parametrize(
+    ("filename", "title"),
+    [
+        ("Video Featured Blah Garden Tour.mp4", "Garden Tour"),
+        ("Video Featured Blah - Garden Tour.mp4", "Garden Tour"),
+        ("Garden Tour - video.featured.blah (1).mp4", "Garden Tour"),
+        ("Garden Tour (Video Featured Blah).mp4", "Garden Tour"),
+        ("Garden Tour (Video Featured Blah 2019).mp4", "Garden Tour (2019)"),
+        ("VideoFeaturedBlahGarden Tour.mp4", "Garden Tour"),
+        ("Video Featured Blah - Channel 7 - Garden Tour.mp4", "Garden Tour"),
+        # One separator stays between what is left.
+        ("Garden Video Featured Blah Tour.mp4", "Garden Tour"),
+        ("Garden - Video Featured Blah - Tour.mp4", "Garden - Tour"),
+        ("Garden \u2014 Video Featured Blah Tour.mp4", "Garden - Tour"),
+        ("Garden Video Featured Blah - Channel 7 Tour.mp4", "Garden Tour"),
+        # The rest is tidied as if the phrase had not been there.
+        ("video.featured.blah.garden.tour.mp4", "Garden Tour"),
+        ("garden.video.featured.blah.tour.mp4", "Garden Tour"),
+        ("Video Featured Blah - garden.tour.mp4", "Garden Tour"),
+        ("Video Featured Blah garden tour.mp4", "Garden Tour"),
+        # Accents and punctuation of the rest stay.
+        ("Cafe\u0301 \u2026 Tour Site\u0301.mp4", "Caf\u00e9 \u2026 Tour"),
+        ("Mr. Smith Jr. - Video Featured Blah.mp4", "Mr. Smith Jr."),
+        ("What Now? Video Featured Blah.mp4", "What Now?"),
+        # Nothing else is left.
+        ("Video Featured Blah.mp4", "Video Featured Blah"),
+        ("Video Featured Blah - Channel 7.mp4", "Video Featured Blah - Channel 7"),
+        # Not the phrase.
+        ("Channel 70 Garden.mp4", "Channel 70 Garden"),
+    ],
+)
+def test_suggested_title_leaves_out_ignored_phrases(filename: str, title: str) -> None:
+    ignored = ignored_pattern(["Video Featured Blah", "Channel 7", "Site"])
+    assert suggested_title(filename, ignored) == title
 
 
 def test_plain_title_keeps_the_name_as_written() -> None:
