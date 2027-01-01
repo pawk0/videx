@@ -835,6 +835,29 @@ def test_video_page_compares_unreviewed_with_kept(client: TestClient, api: Api) 
     assert preview.status_code == 200, preview.text
 
 
+def test_compare_legend_is_the_same_with_and_without_accepted_files(
+    client: TestClient, api: Api
+) -> None:
+    # Different words can wrap to a different number of lines, which moves the table when going
+    # through the compare queue.
+    def legend(assessment: str, n: int) -> str:
+        video = api.mutate("POST", "/videos", name=f"Video {n}")["video_id"]
+        for i, value in enumerate([assessment, "unreviewed"]):
+            api.mutate(
+                "POST",
+                "/files",
+                fingerprint=fingerprint(f"{n + i:064x}", 1000 * (n + i)),
+                filenames=[f"f{n + i}.mkv"],
+                video_id=video,
+                assessment=value,
+            )
+        panel = client.get(f"/videos/{video}").text.split('id="compare"', 1)[1]
+        return panel.split("<table>", 1)[0]
+
+    sign_in(client)
+    assert legend("kept", 1) == legend("unreviewed", 3)
+
+
 def test_video_page_compares_unreviewed_files_with_each_other(client: TestClient, api: Api) -> None:
     def add(video: int, n: int, assessment: str = "unreviewed") -> int:
         return api.mutate(
@@ -859,7 +882,7 @@ def test_video_page_compares_unreviewed_files_with_each_other(client: TestClient
 
     page = client.get(f"/videos/{video}").text
     assert 'id="compare"' in page
-    assert "none accepted yet" in page
+    assert "or each other if none is accepted" in page
     assert f"Keep #{second}, reject the others" in page
     assert 'name="replacement_file_id"' not in page
     # With nothing accepted, each file can be watched beside each of the others.
@@ -1058,7 +1081,7 @@ def test_compare_panel_flags_codecs_unlike_every_file_compared_with(
     sign_in(client)
 
     page = client.get(f"/videos/{video}").text
-    assert "or a codec or scan type unlike, every accepted file" in page
+    assert "or a codec or scan type unlike, every file it is judged against" in page
     assert flags(video) == {hevc: f"#{kept} is h264"}
 
     # A codec shared with any one of the files compared with is enough.
